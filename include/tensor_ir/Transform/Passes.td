@@ -326,7 +326,7 @@ def HostToObjectPass : Pass<"tir-host-to-object", "ModuleOp"> {
   let description = [{
     This pass translates the host program to a native relocatable object
     and embeds the ELF binary as an MLIR ASM Resource. The
-    ASM resource is referenced via an attribute,
+    ASM resource is referenced via an attribute, 
     'nv_tensor_ir.host_object', on the top-level ModuleOp.
 
     By default, the pass retains the MLIR LLVMIR functions

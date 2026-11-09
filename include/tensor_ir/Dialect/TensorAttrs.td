@@ -37,11 +37,9 @@ def IntegerOverflowAttr
   let assemblyFormat = "`<` $value `>`";
 }
 
-
 class TensorIRAttr<string name, string attrMnemonic, list<Trait> traits=[]> : AttrDef<TensorIR_Dialect, name, traits> {
   let mnemonic = attrMnemonic;
 }
-
 
 def TensorSourceAttr : TensorIRAttr<"TensorSource", "tensor_source",
     [DeclareAttrInterfaceMethods<LayoutSourceAttrInterface>]> {

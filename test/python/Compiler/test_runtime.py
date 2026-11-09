@@ -258,8 +258,6 @@ def test_remark_category_options() -> None:
         with pytest.raises(ValueError, match="Unknown TensorIR compile option remarks"):
             tensor_ir_runtime._make_compile_options(remarks=value)
 
-
-
 def test_compile_apis_accept_mlir_module_objects(monkeypatch) -> None:
     calls = []
     native_program = _FakeNativeArtifact()

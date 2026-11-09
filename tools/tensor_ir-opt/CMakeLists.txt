@@ -33,7 +33,6 @@ set(TENSOR_IR_OPT_LIBS
   MLIRVectorDialect
   )
 
-
 if(TENSOR_IR_INCLUDE_TESTS)
   list(APPEND TENSOR_IR_OPT_LIBS
     NVTensorIR::TestAnalysis

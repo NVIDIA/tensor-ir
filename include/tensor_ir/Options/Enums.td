@@ -87,5 +87,4 @@ def AutoGdcInsertionEnum : CompilerOptionEnum<
          "dependent grids are triggered implicitly when predecessors exit">]> {
 }
 
-
 #endif // TENSORIR_OPTIONS_ENUMS

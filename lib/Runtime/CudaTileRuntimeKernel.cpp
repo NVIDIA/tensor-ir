@@ -264,9 +264,8 @@ int32_t launchNative(void *userData, uint32_t ordinal,
     context.status = Status::InvalidArgument(
         "Invalid native host kernel ordinal or launch configuration");
   } else {
-    context.status =
-        launchCudaKernel(context.kernel, context.stream, *config,
-                         const_cast<void **>(params), context.usesPDL);
+    context.status = launchCudaKernel(context.kernel, context.stream, *config,
+                                      const_cast<void **>(params), context.usesPDL);
   }
   return context.status.ok() ? 0 : -3;
 }

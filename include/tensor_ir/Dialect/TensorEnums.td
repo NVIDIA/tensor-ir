@@ -230,5 +230,4 @@ def DimState : I32EnumAttr<
   }];
 }
 
-
 #endif  // TENSORIR_DIALECT_TENSORENUMS_TD

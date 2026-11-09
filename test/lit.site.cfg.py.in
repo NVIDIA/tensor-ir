@@ -22,7 +22,6 @@ config.tensor_ir_excludes = [
     entry for entry in "@TENSOR_IR_LIT_EXCLUDES@".split(";") if entry
 ]
 
-
 if not hasattr(config, "tensor_ir_oss_layout"):
     config.tensor_ir_oss_layout = True
 if not hasattr(config, "cuda_toolkit_path"):

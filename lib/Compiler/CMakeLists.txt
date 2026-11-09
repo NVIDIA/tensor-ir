@@ -38,7 +38,6 @@ add_tensor_ir_library(NVTensorIRCudaTilePipelines
     NVTensorIR::Transform
 )
 
-
 add_tensor_ir_library(NVTensorIRCompiler STATIC
   Compiler.cpp
   CudaTile/CudaTileCompiler.cpp

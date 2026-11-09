@@ -57,7 +57,6 @@ static void registerCheckedPipeline(
 
 namespace mlir::nv_tensor_ir::test {
 void registerTestLoweringPipelines() {
-
   // Layout propagation pipeline
   // Pass ordering is critical and must be preserved. Passes compute the
   // layout-propagation analyses on demand:

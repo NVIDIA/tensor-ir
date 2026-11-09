@@ -319,7 +319,6 @@ nv_tensor_ir.graph @binary_different_inputs(%a: tensor<4x16xf32> {nv_tensor_ir.s
     results %out : tensor<4x16xf32>
 }
 
-
 // -----
 
 // Transpose + original creates composite with different strides (same tensor_id)

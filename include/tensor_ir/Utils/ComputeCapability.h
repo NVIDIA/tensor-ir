@@ -97,7 +97,6 @@ inline bool isBlackwellFamily(ComputeCapability cc) {
       cc == ComputeCapability::Sm121;
   return isFamily;
 }
-
 } // namespace mlir::nv_tensor_ir
 
 #endif // TENSOR_IR_INCLUDE_UTILS_COMPUTECAPABILITY_H_

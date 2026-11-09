@@ -429,7 +429,6 @@ def TensorIR_ExpOp : TensorIR_PointWiseOpUnary<"exp", [ResultsAreFloatLike]> {
     policy, then rounded back to their input dtype. `approx` is not supported
     for f64.
 
-
     Example:
     ```mlir
     %y = nv_tensor_ir.exp %x
@@ -1060,7 +1059,6 @@ def TensorIR_MatmulOp : TensorIR_Op<"matmul", [
       setNameFn(getResult(), getOperation()->getName().stripDialect());
     }
 
-
     /// Returns the element types that a staged matmul can use for its result, for
     /// the given `lhsType` and `rhsType`. Tensor IR must follow the CudaTile rules.
     /// Returns `std::nullopt` if CudaTile has no such ops for the input types.
@@ -1518,6 +1516,5 @@ def TensorIR_IotaOp : TensorIR_Op<"iota", [
 }
 
 include "tensor_ir/Dialect/CodegenOps.td"
-
 
 #endif // TENSORIR_DIALECT_TENSOROPS_TD

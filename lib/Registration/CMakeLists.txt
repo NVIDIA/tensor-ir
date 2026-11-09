@@ -5,7 +5,7 @@ add_tensor_ir_library(NVTensorIRRegistration
 
   EXCLUDE_FROM_LIBMLIR
 
-  LINK_LIBS PUBLIC
+  LINK_LIBS PUBLIC  
   CudaTileDialect
   CudaTileTransforms
 

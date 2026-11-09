@@ -936,7 +936,7 @@ nv_tensor_ir.graph @iotaExtentTooLargeUnsigned() -> (tensor<70000xui16>) {
 // -----
 
 // expected-error @below {{'builtin.module' op "nv_tensor_ir.kernel_ordinal" attribute is only supported on function-like operations}}
-module attributes {nv_tensor_ir.kernel_ordinal = 0 : i32} {
+module attributes {nv_tensor_ir.kernel_ordinal = 0 : i32} {  
 }
 
 // -----

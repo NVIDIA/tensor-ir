@@ -42,7 +42,6 @@ if(TENSOR_IR_INCLUDE_TESTS)
     list(APPEND MLIR_TEST_DEPENDS cuda-tile-translate)
   endif()
 
-
   if(TENSOR_IR_ENABLE_BINDINGS_PYTHON)
 
     list(APPEND MLIR_TEST_DEPENDS

@@ -8,7 +8,7 @@
 #include "tensor_ir/Support/Status.h"
 #include "tensor_ir/Utils/ComputeCapability.h"
 
-#include "llvm/ADT/ArrayRef.h"  // IWYU pragma: keep
+#include "llvm/ADT/ArrayRef.h" // IWYU pragma: keep
 #include "llvm/ADT/StringRef.h" // IWYU pragma: keep
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/ErrorHandling.h"

@@ -8,7 +8,6 @@ add_tensor_ir_ut(TensorIRNativeHostModuleTests
 target_include_directories(TensorIRNativeHostModuleTests PRIVATE
   ${TENSOR_IR_SOURCE_DIR}/lib/Runtime)
 
-
 add_tensor_ir_ut(TensorIRRuntimeOperandAccessorTests
   SRCS RuntimeOperandAccessorTests.cpp
   LINK_LIBS

@@ -49,7 +49,7 @@ module @dynamic attributes {gpu.container_module} {
   //       CHECK: %[[RUNTIME0:.+]] = llvm.load %[[RUNTIME_PTR]] : !llvm.ptr -> !llvm.struct<(i32, i32, ptr, ptr)>
   //   CHECK-DAG: %[[CALLBACK0:.+]] = llvm.extractvalue %[[RUNTIME0]][3] : !llvm.struct<(i32, i32, ptr, ptr)>
   //   CHECK-DAG: %[[CONTEXT0:.+]] = llvm.extractvalue %[[RUNTIME0]][2] : !llvm.struct<(i32, i32, ptr, ptr)>
-  //       CHECK: %[[STATUS0:.+]] = llvm.call %[[CALLBACK0]](%[[CONTEXT0]], %[[COPY_ID]], %[[CONFIG_PTR]], %[[PARAMS]])
+  //       CHECK: %[[STATUS0:.+]] = llvm.call %[[CALLBACK0]](%[[CONTEXT0]], %[[COPY_ID]], %[[CONFIG_PTR]], %[[PARAMS]]) 
   //       CHECK: %[[OK0:.+]] = llvm.icmp "eq" %[[STATUS0]], %[[COPY_ID]] : i32
   //       CHECK: llvm.cond_br %[[OK0]], ^[[LAUNCH_OTHER:.+]], ^[[ERROR_COPY:.+]]
   //       CHECK: ^[[LAUNCH_OTHER]]:
@@ -65,7 +65,7 @@ module @dynamic attributes {gpu.container_module} {
   //       CHECK: %[[RUNTIME1:.+]] = llvm.load %[[RUNTIME_PTR]] : !llvm.ptr -> !llvm.struct<(i32, i32, ptr, ptr)>
   //   CHECK-DAG: %[[CALLBACK1:.+]] = llvm.extractvalue %[[RUNTIME1]][3] : !llvm.struct<(i32, i32, ptr, ptr)>
   //   CHECK-DAG: %[[CONTEXT1:.+]] = llvm.extractvalue %[[RUNTIME1]][2] : !llvm.struct<(i32, i32, ptr, ptr)>
-  //       CHECK: %[[STATUS1:.+]] = llvm.call %[[CALLBACK1]](%[[CONTEXT1]], %[[OTHER_ID]], %[[CONFIG_PTR]], %[[PARAMS]])
+  //       CHECK: %[[STATUS1:.+]] = llvm.call %[[CALLBACK1]](%[[CONTEXT1]], %[[OTHER_ID]], %[[CONFIG_PTR]], %[[PARAMS]]) 
   //       CHECK: %[[OK1:.+]] = llvm.icmp "eq" %[[STATUS1]], %[[COPY_ID]] : i32
   //       CHECK: llvm.cond_br %[[OK1]], ^[[LAUNCH_COPY_AGAIN:.+]], ^[[ERROR_OTHER:.+]]
   //       CHECK: ^[[LAUNCH_COPY_AGAIN]]:
@@ -81,7 +81,7 @@ module @dynamic attributes {gpu.container_module} {
   //       CHECK: %[[RUNTIME2:.+]] = llvm.load %[[RUNTIME_PTR]] : !llvm.ptr -> !llvm.struct<(i32, i32, ptr, ptr)>
   //   CHECK-DAG: %[[CALLBACK2:.+]] = llvm.extractvalue %[[RUNTIME2]][3] : !llvm.struct<(i32, i32, ptr, ptr)>
   //   CHECK-DAG: %[[CONTEXT2:.+]] = llvm.extractvalue %[[RUNTIME2]][2] : !llvm.struct<(i32, i32, ptr, ptr)>
-  //       CHECK: %[[STATUS2:.+]] = llvm.call %[[CALLBACK2]](%[[CONTEXT2]], %[[COPY_ID]], %[[CONFIG_PTR]], %[[PARAMS]])
+  //       CHECK: %[[STATUS2:.+]] = llvm.call %[[CALLBACK2]](%[[CONTEXT2]], %[[COPY_ID]], %[[CONFIG_PTR]], %[[PARAMS]]) 
   //       CHECK: %[[OK2:.+]] = llvm.icmp "eq" %[[STATUS2]], %[[COPY_ID]] : i32
   //       CHECK: llvm.cond_br %[[OK2]], ^[[LATCH:.+]], ^[[ERROR_COPY_AGAIN:.+]]
   //       CHECK: ^[[LATCH]]:
@@ -172,7 +172,7 @@ module @conditional attributes {gpu.container_module} {
   //       CHECK: llvm.cond_br %[[ACTIVE]], ^[[LAUNCH:.+]], ^[[DONE:.+]]
   //       CHECK: ^[[LAUNCH]]:
   //       CHECK: llvm.store %[[COUNT]], %{{.*}} : i64, !llvm.ptr
-  //       CHECK: %[[STATUS:.*]] = llvm.call %{{.*}}(%{{.*}})
+  //       CHECK: %[[STATUS:.*]] = llvm.call %{{.*}}(%{{.*}}) 
   //       CHECK: %[[OK:.+]] = llvm.icmp "eq" %[[STATUS]], %[[SUCCESS]] : i32
   //       CHECK: llvm.cond_br %[[OK]], ^[[CONTINUE:.+]], ^[[ERROR:.+]]
   //       CHECK: ^[[CONTINUE]]:
@@ -218,7 +218,7 @@ module attributes {gpu.container_module} {
   //       CHECK: llvm.store %[[A]], %[[SECOND_SLOT]] : f32, !llvm.ptr
   //       CHECK: %[[SECOND_PARAM:.+]] = llvm.getelementptr %[[PARAMS]][0, 0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(array<2 x ptr>, array<2 x i64>)>
   //       CHECK: llvm.store %[[SECOND_SLOT]], %[[SECOND_PARAM]] : !llvm.ptr, !llvm.ptr
-  //       CHECK: llvm.call %{{.*}}(%{{.*}}, %{{.*}}, %{{.*}}, %[[PARAMS]])
+  //       CHECK: llvm.call %{{.*}}(%{{.*}}, %{{.*}}, %{{.*}}, %[[PARAMS]]) 
   func.func @reordered(%a: f32, %b: f32) {
     %one = arith.constant 1 : index
     gpu.launch_func @kernels::@reordered blocks in (%one, %one, %one)
@@ -239,7 +239,7 @@ module attributes {gpu.container_module} {
   //       CHECK: %[[B_I32:.+]] = llvm.trunc %[[B_BITS]] : i64 to i32
   //       CHECK: %[[B:.+]] = llvm.bitcast %[[B_I32]] : i32 to f32
   //       CHECK: %[[STATUS:.+]] = llvm.call @reordered(%[[RUNTIME_PTR]], %[[A]], %[[B]]) : (!llvm.ptr, f32, f32) -> i32
-  //       CHECK: llvm.return %[[STATUS]] : i32
+  //       CHECK: llvm.return %[[STATUS]] : i32  
 }
 
 // -----
@@ -269,7 +269,7 @@ module @relaunch attributes {gpu.container_module} {
   //       CHECK: llvm.store %[[X]], %[[SCALE_SLOT]] : f32, !llvm.ptr
   //       CHECK: %[[SCALE_PARAM:.+]] = llvm.getelementptr %[[PARAMS]][0, 0, 2] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(array<3 x ptr>, array<3 x i64>)>
   //       CHECK: llvm.store %[[SCALE_SLOT]], %[[SCALE_PARAM]] : !llvm.ptr, !llvm.ptr
-  //       CHECK: llvm.call %{{.+}}(%{{.+}}, %[[KERNEL_ID]], %[[CONFIG_PTR]], %[[PARAMS]])
+  //       CHECK: llvm.call %{{.+}}(%{{.+}}, %[[KERNEL_ID]], %[[CONFIG_PTR]], %[[PARAMS]]) 
   //       CHECK: llvm.cond_br %{{.+}}, ^[[SECOND:.+]], ^{{.+}}
   // Second launch: (%b, %y) overwrites every slot.
   //       CHECK: ^[[SECOND]]:
@@ -281,7 +281,7 @@ module @relaunch attributes {gpu.container_module} {
   //  CHECK-NEXT: llvm.store %[[SIZE_SLOT]], %[[SIZE_PARAM]] : !llvm.ptr, !llvm.ptr
   //  CHECK-NEXT: llvm.store %[[Y]], %[[SCALE_SLOT]] : f32, !llvm.ptr
   //  CHECK-NEXT: llvm.store %[[SCALE_SLOT]], %[[SCALE_PARAM]] : !llvm.ptr, !llvm.ptr
-  //       CHECK: llvm.call %{{.+}}(%{{.+}}, %[[KERNEL_ID]], %[[CONFIG_PTR]], %[[PARAMS]])
+  //       CHECK: llvm.call %{{.+}}(%{{.+}}, %[[KERNEL_ID]], %[[CONFIG_PTR]], %[[PARAMS]]) 
   //       CHECK: llvm.cond_br %{{.+}}, ^[[THIRD:.+]], ^{{.+}}
   // Third launch: (%a, %x * %y) reuses the first launch's size conversion.
   //       CHECK: ^[[THIRD]]:
@@ -292,7 +292,7 @@ module @relaunch attributes {gpu.container_module} {
   //  CHECK-NEXT: llvm.store %[[SIZE_SLOT]], %[[SIZE_PARAM]] : !llvm.ptr, !llvm.ptr
   //  CHECK-NEXT: llvm.store %[[PRODUCT]], %[[SCALE_SLOT]] : f32, !llvm.ptr
   //  CHECK-NEXT: llvm.store %[[SCALE_SLOT]], %[[SCALE_PARAM]] : !llvm.ptr, !llvm.ptr
-  //       CHECK: llvm.call %{{.+}}(%{{.+}}, %[[KERNEL_ID]], %[[CONFIG_PTR]], %[[PARAMS]])
+  //       CHECK: llvm.call %{{.+}}(%{{.+}}, %[[KERNEL_ID]], %[[CONFIG_PTR]], %[[PARAMS]]) 
   func.func @relaunch(%a: memref<?xf32>,
                       %b: memref<?xf32>,
                       %x: f32, %y: f32) {
@@ -312,7 +312,7 @@ module @relaunch attributes {gpu.container_module} {
   gpu.module @kernels {
     func.func @scale(%data: memref<?xf32>, %factor: f32)
         attributes {gpu.kernel} { return }
-  }
+  }  
 }
 
 // -----
@@ -338,7 +338,7 @@ module attributes {gpu.container_module} {
   //       CHECK: llvm.store %[[CONFIG]], %[[CONFIG_PTR]] : !llvm.struct<(array<3 x i32>, array<3 x i32>, i32)>, !llvm.ptr
   //       CHECK: %[[GRID_SLOT:.+]] = llvm.getelementptr %[[PARAMS]][0, 1, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(array<1 x ptr>, array<1 x i64>)>
   //       CHECK: llvm.store %[[GRID_SIZE]], %[[GRID_SLOT]] : i32, !llvm.ptr
-  //       CHECK: llvm.call %{{.+}}(%{{.+}}, %[[SUCCESS]], %[[CONFIG_PTR]], %[[PARAMS]])
+  //       CHECK: llvm.call %{{.+}}(%{{.+}}, %[[SUCCESS]], %[[CONFIG_PTR]], %[[PARAMS]]) 
   func.func @i32_dims(%grid: i32, %block: i32, %smem: i32) {
     %one = arith.constant 1 : i32
     gpu.launch_func @kernels::@i32_dims blocks in (%grid, %one, %one)
@@ -363,7 +363,7 @@ module @uniform attributes {gpu.container_module} {
   //       CHECK: llvm.store %[[ALIGNED]], %[[DATA_SLOT]] : !llvm.ptr, !llvm.ptr
   //       CHECK: %[[FIRST_PARAM:.+]] = llvm.getelementptr %[[PARAMS]][0, 0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(array<1 x ptr>, array<1 x i64>)>
   //       CHECK: llvm.store %[[DATA_SLOT]], %[[FIRST_PARAM]] : !llvm.ptr, !llvm.ptr
-  //       CHECK: llvm.call %{{.*}}(%{{.*}}, %{{.*}}, %{{.*}}, %[[PARAMS]])
+  //       CHECK: llvm.call %{{.*}}(%{{.*}}, %{{.*}}, %{{.*}}, %[[PARAMS]]) 
   func.func @copy(
       %a: memref<32x16xf32, strided<[16, 1]>>) {
     %one = arith.constant 1 : index
@@ -426,7 +426,7 @@ module @mixed attributes {gpu.container_module} {
   //       CHECK: llvm.store %[[SCALE]], %[[SCALE_SLOT]] : i32, !llvm.ptr
   //       CHECK: %[[SCALE_PARAM:.+]] = llvm.getelementptr %[[PARAMS]][0, 0, 4]
   //       CHECK: llvm.store %[[SCALE_SLOT]], %[[SCALE_PARAM]] : !llvm.ptr, !llvm.ptr
-  //       CHECK: llvm.call %{{.+}}(%{{.+}}, %{{.+}}, %{{.+}}, %[[PARAMS]])
+  //       CHECK: llvm.call %{{.+}}(%{{.+}}, %{{.+}}, %{{.+}}, %[[PARAMS]]) 
   func.func @mixed(
       %a: memref<4x?xf32, strided<[?, 1]>>,
       %b: memref<8xf32>, %scale: i32) {
@@ -493,7 +493,7 @@ module @helper_launch attributes {gpu.container_module} {
   //   CHECK-DAG: %[[POISON:.*]] = llvm.mlir.poison : i32
   //   CHECK-DAG: %[[RANGE_ERROR:.*]] = llvm.mlir.constant(-5 : i32)
   //   CHECK-DAG: %[[CALLBACK_ERROR:.*]] = llvm.mlir.constant(-3 : i32)
-  //       CHECK: llvm.call %{{.*}}(%{{.*}})
+  //       CHECK: llvm.call %{{.*}}(%{{.*}}) 
   //       CHECK: llvm.insertvalue %[[RANGE_ERROR]], %{{.*}}[0]
   //       CHECK: llvm.insertvalue %[[POISON]], %{{.*}}[1]
   //       CHECK: llvm.return %{{.*}} : !llvm.struct<(i32, i32)>

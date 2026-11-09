@@ -9,12 +9,10 @@ include(AddMLIRPython)
 # unknown diagnostic name under -Wpragmas.
 add_compile_options($<$<COMPILE_LANG_AND_ID:CXX,GNU>:-Wno-pragmas>)
 
-
 # All native extensions in this package share one relocated MLIR import prefix
 # and one nanobind type-registration domain.
 add_compile_definitions("MLIR_PYTHON_PACKAGE_PREFIX=nv_tensor_ir._mlir.")
 set(MLIR_BINDINGS_PYTHON_NB_DOMAIN nv_tensor_ir)
-
 
 set(_tensor_ir_python_source_dir
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nv_tensor_ir")
@@ -59,7 +57,6 @@ add_mlir_python_common_capi_library(NVTensorIRPythonCAPI
 )
 tensor_ir_register_library(NVTensorIRPythonCAPI)
 
-
 ################################################################################
 # Package assembly
 ################################################################################
@@ -91,7 +88,6 @@ add_dependencies(
   TensorIRPythonSources.Dialects.nv_tensor_ir.tablegen
 )
 
-
 add_mlir_python_sources_target(TensorIRPythonPublicModules
   INSTALL_COMPONENT TensorIRPythonModules
   INSTALL_DIR "python_packages/nv_tensor_ir"
@@ -105,7 +101,6 @@ add_dependencies(TensorIRPythonModules
   TensorIRPythonMLIRModules
   TensorIRPythonPublicModules
 )
-
 
 # Keep the public build target name stable.
 add_custom_target(tensor_ir_python_bindings

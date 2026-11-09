@@ -753,7 +753,8 @@ NB_MODULE(_tensor_ir, m) {
       .value("ALL", MlirTensorIROptimizationRemarkRemarkCategoryAll)
       .value("MEMORY", MlirTensorIROptimizationRemarkRemarkCategoryMemory)
       .value("TENSORCORE",
-             MlirTensorIROptimizationRemarkRemarkCategoryTensorCore);
+             MlirTensorIROptimizationRemarkRemarkCategoryTensorCore)
+      ;
 
   nb::enum_<MlirTensorIRCudaTileAutoGdcInsertion>(m, "AutoGdcInsertion")
       .value("NONE", MlirTensorIRCudaTileAutoGdcInsertionNone)

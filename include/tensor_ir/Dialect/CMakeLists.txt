@@ -28,4 +28,3 @@ mlir_tablegen(TensorAttrs.cpp.inc -gen-attrdef-defs -attrdefs-dialect=nv_tensor_
 
 add_public_tablegen_target(TensorIRIncGen)
 add_dependencies(mlir-headers TensorIRIncGen)
-

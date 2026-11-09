@@ -67,7 +67,6 @@ def TensorIR_Dialect : Dialect {
       return "nv_tensor_ir.stride";
     }
 
-
     static StringRef getCostAttrName() {
       return "nv_tensor_ir.cost";
     }

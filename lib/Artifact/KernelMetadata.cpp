@@ -252,10 +252,15 @@ KernelMetadata::create(KernelMetadataBuilder builder) {
 }
 
 KernelMetadataBuilder KernelMetadata::toBuilder() const {
-  return KernelMetadataBuilder{
-      args,      tileSizes,           numInputs,   gridShapeTensorIdx,
-      gridShape, gridShapeDimMapping, persistence, smCount,
-      occupancy};
+  return KernelMetadataBuilder{args,
+                               tileSizes,
+                               numInputs,
+                               gridShapeTensorIdx,
+                               gridShape,
+                               gridShapeDimMapping,
+                               persistence,
+                               smCount,
+                               occupancy};
 }
 
 int32_t KernelMetadata::outputTensorStartIdx() const { return numInputs; }

@@ -139,7 +139,6 @@ if cuda_tile_translate:
     config.available_features.add("cuda-tile-translate")
     tools.append(ToolSubst("cuda-tile-translate", cuda_tile_translate))
 
-
 tileiras_search_path = config.environment["PATH"]
 tileiras = shutil.which("tileiras", path=tileiras_search_path)
 if tileiras:
@@ -203,7 +202,6 @@ if config.gpu_arch:
     config.available_features.add(f"cuda-sm{config.gpu_arch}")
 
 config.environment.pop("TENSOR_IR_SKIP_RUNTIME_LAUNCH", None)
-
 
 if "TEST_GPU_ARCH" in os.environ:
     config.cubin_chip = normalize_cubin_chip(os.environ["TEST_GPU_ARCH"])

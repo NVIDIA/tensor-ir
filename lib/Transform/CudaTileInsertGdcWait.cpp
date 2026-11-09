@@ -33,8 +33,8 @@ namespace {
 bool isGlobalMemoryAccess(Operation *op) {
   return isa<cuda_tile::AtomicCASTkoOp, cuda_tile::AtomicRMWTkoOp,
              cuda_tile::AtomicRedViewTkoOp, cuda_tile::LoadPtrTkoOp,
-             cuda_tile::LoadViewTkoOp, cuda_tile::StorePtrTkoOp,
-             cuda_tile::StoreViewTkoOp>(op);
+             cuda_tile::LoadViewTkoOp,
+             cuda_tile::StorePtrTkoOp, cuda_tile::StoreViewTkoOp>(op);
 }
 
 Operation *findFirstGlobalMemoryAccess(Operation *op) {
@@ -71,10 +71,11 @@ LogicalResult threadWaitTokenToGlobalMemoryAccess(OpBuilder &builder,
   return TypeSwitch<Operation *, LogicalResult>(op)
       .Case<cuda_tile::AtomicCASTkoOp, cuda_tile::AtomicRMWTkoOp,
             cuda_tile::AtomicRedViewTkoOp, cuda_tile::LoadPtrTkoOp,
-            cuda_tile::LoadViewTkoOp, cuda_tile::StorePtrTkoOp,
-            cuda_tile::StoreViewTkoOp>([&](auto memoryOp) {
-        return setOrJoinToken(builder, memoryOp, waitToken);
-      })
+            cuda_tile::LoadViewTkoOp,
+            cuda_tile::StorePtrTkoOp, cuda_tile::StoreViewTkoOp>(
+          [&](auto memoryOp) {
+            return setOrJoinToken(builder, memoryOp, waitToken);
+          })
       .Default([](Operation *unknownOp) {
         return unknownOp->emitOpError()
                << "is classified as a global memory access but automatic PDL "

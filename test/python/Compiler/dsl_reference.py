@@ -69,7 +69,6 @@ _BINARY_WITH_BETA_REFERENCES: dict[
     str, Callable[[torch.Tensor, torch.Tensor, float], torch.Tensor]
 ] = {}
 
-
 _CMP_REFERENCES: dict[str, BinaryReference] = {
     "eq": torch.eq,
     "neq": torch.ne,
@@ -319,8 +318,6 @@ def _run_torch_reference(op_name: str, fn: Callable, *args: object):
                 _unsupported_reference_message(op_name, args)
             ) from exc
         raise
-
-
 
 
 def _unsupported_reference_message(op_name: str, args: tuple[object, ...]) -> str:

@@ -142,7 +142,6 @@ def CudaTileOptions : ComponentOptions<"CudaTile"> {
        CudaTileCodegenStrategyOpt, CudaTileArtifactKindOpt, PersistenceModeOpt];
 }
 
-
 def CompilerToolTestOptions : ComponentOptions<"CompilerToolTest"> {
   let clCategory = "TensorIR Compiler Tool Test Options";
   let options = [FlagOption<"launch", "launch",

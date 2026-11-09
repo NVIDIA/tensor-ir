@@ -10,7 +10,7 @@ add_tensor_ir_library(NVTensorIRArtifact
 
   DEPENDS NVTensorIRCompilerOptionsIncGen
 
-  LINK_LIBS PUBLIC
+  LINK_LIBS PUBLIC    
     NVTensorIR::Utils
     CudaTileDialect
     CudaTileBytecodeWriter
