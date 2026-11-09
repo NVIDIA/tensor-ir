@@ -1,5 +1,6 @@
 // RUN: tensor_ir-compiler %s --dump-artifact=%t.tileir
 // RUN: FileCheck %s --input-file=%t.tileir.meta
+// CHECK: has_device_image=true
 // CHECK: format=cuda_tile_bytecode
 // CHECK: runtime_kernel_name=
 // CHECK: kernel_name=

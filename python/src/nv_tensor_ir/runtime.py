@@ -107,8 +107,8 @@ class Artifact(_OwnedObject):
     :meth:`load` to create an independently owned executable kernel.
     """
 
-    def get_bytecode(self) -> bytes:
-        """Return the original TileIR bytecode or cubin device binary."""
+    def get_bytecode(self) -> bytes | None:
+        """Return TileIR or cubin bytes, or None when no device kernel is needed."""
         return self._require_native().get_bytecode()
 
     def get_remarks(self) -> str:
@@ -127,6 +127,8 @@ class Artifact(_OwnedObject):
     def load(self) -> "RuntimeKernel":
         """Initialize runtime state and return a ready-to-launch kernel.
 
+        With a device image, the caller must make the target device's CUDA
+        context current. Artifacts without an image do not access CUDA devices.
         Loading can fail for an incompatible device. Each call creates
         an independent kernel that remains usable after this artifact is
         destroyed. Device bytecode may be compiled during loading.
@@ -138,7 +140,28 @@ class RuntimeKernel(_OwnedObject):
     """Loaded executable state created by :meth:`Artifact.load`.
 
     Use as a context manager or call :meth:`destroy` to unload the kernel.
+    Launches are asynchronous: keep the kernel alive until the work it
+    submitted has completed and every CUDA graph that captured one of its
+    launches has been destroyed.
     """
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        try:
+            self.destroy()
+        except RuntimeError:
+            # Do not replace the exception that is already propagating.
+            if exc_type is None:
+                raise
+
+    def destroy(self) -> None:
+        """Unload the kernel. Repeated calls are allowed.
+
+        The kernel is destroyed even when this raises; the error reports only
+        that CUDA did not confirm the release of its resources.
+        """
+        native, self._native = self._native, None
+        if native is not None:
+            native.unload()
 
     def check_support(self, *args) -> bool:
         """Check runtime arguments; tensors must support DLPack."""
@@ -183,7 +206,6 @@ _COMPILE_OPTION_NAMES = frozenset(
         "max_tile_candidates",
         "dump_cuda_tile_ir_path",
         "dump_tileir_bc_path",
-        "load_tileir_bc_path",
         "print_ir_tree_dir",
         "print_ir_after_all",
         "enable_timing",

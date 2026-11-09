@@ -44,7 +44,7 @@ struct TileIRBytecode {
 
 /// The kernel binary itself: either a cubin, or TileIR bytecode (whose
 /// version may or may not be known).
-using Binary = std::variant<Cubin, TileIRBytecode>;
+using DeviceImage = std::variant<Cubin, TileIRBytecode>;
 
 /// Relocatable native host code implementing HostRuntimeAbi.h.
 struct HostModule {
@@ -58,10 +58,9 @@ struct HostModule {
   }
 };
 
-/// TensorIR compiler output: cubin or TileIR bytecode, paired with the
-/// launch metadata produced by the same compilation. Only constructible via
-/// create(), which validates internally: there is no way to hold an
-/// invalid TensorIRArtifact.
+/// TensorIR compiler output: optional device and host code, paired with the
+/// argument and launch metadata produced by the same compilation. Construction
+/// through create() validates the artifact fields.
 class TensorIRArtifact final {
 public:
   friend class TensorIRArtifactEncoder;
@@ -69,7 +68,8 @@ public:
   /// `usesPDL` records that the device code waits on the preceding grid, which
   /// makes programmatic stream serialization safe.
   static ::mlir::nv_tensor_ir::StatusOr<std::unique_ptr<TensorIRArtifact>>
-  create(std::string kernelName, std::string funcName, Binary &&binary,
+  create(std::string kernelName, std::string funcName,
+         std::optional<DeviceImage> deviceImage,
          ::mlir::nv_tensor_ir::SmTarget arch, KernelMetadata argLayout,
          const std::optional<std::array<int32_t, 3>> &staticGrid,
          bool usesPDL = false,
@@ -84,7 +84,7 @@ public:
 
   bool operator==(const TensorIRArtifact &other) const {
     return kernelName == other.kernelName && funcName == other.funcName &&
-           binary == other.binary && arch == other.arch &&
+           deviceImage == other.deviceImage && arch == other.arch &&
            argLayout == other.argLayout && staticGrid == other.staticGrid &&
            usesPDL_ == other.usesPDL_ && hostModule == other.hostModule &&
            entrypointName == other.entrypointName &&
@@ -101,7 +101,18 @@ public:
   /// Empty when disabled or no records were emitted.
   llvm::StringRef getRemarks() const { return remarksYaml_; }
 
-  const Binary &getBinary() const { return binary; }
+  const std::optional<DeviceImage> &getDeviceImage() const {
+    return deviceImage;
+  }
+  /// The device image bytes, or an empty array when no image is present.
+  llvm::ArrayRef<char> getDeviceImageBytes() const {
+    if (!deviceImage) {
+      return {};
+    }
+    return std::visit(
+        [](const auto &code) { return llvm::ArrayRef<char>(code.bytes); },
+        *deviceImage);
+  }
   ::mlir::nv_tensor_ir::SmTarget getArch() const { return arch; }
   const KernelMetadata &getLaunchMetadata() const { return argLayout; }
   const std::optional<std::array<int32_t, 3>> &getStaticGrid() const {
@@ -113,7 +124,8 @@ public:
 
 private:
   TensorIRArtifact(std::string kernelName, std::string funcName,
-                   Binary &&binary, ::mlir::nv_tensor_ir::SmTarget arch,
+                   std::optional<DeviceImage> deviceImage,
+                   ::mlir::nv_tensor_ir::SmTarget arch,
                    KernelMetadata argLayout,
                    const std::optional<std::array<int32_t, 3>> &staticGrid,
                    bool usesPDL, std::optional<HostModule> hostModule,
@@ -121,7 +133,8 @@ private:
 
   static ::mlir::nv_tensor_ir::Status
   validateFields(llvm::StringRef kernelName, llvm::StringRef funcName,
-                 const Binary &binary,
+                 const std::optional<DeviceImage> &deviceImage,
+                 const KernelMetadata &argLayout, bool usesPDL,
                  const std::optional<std::array<int32_t, 3>> &staticGrid,
                  const std::optional<HostModule> &hostModule,
                  llvm::StringRef entrypointName);
@@ -130,11 +143,11 @@ private:
   std::string kernelName;
   std::string funcName;
   std::string entrypointName;
-  Binary binary;
+  std::optional<DeviceImage> deviceImage;
   std::optional<HostModule> hostModule;
   ::mlir::nv_tensor_ir::SmTarget arch;
   KernelMetadata argLayout;
-  /// Absent selects the runtime-computed grid.
+  /// With a device image, absence selects the runtime-computed grid.
   std::optional<std::array<int32_t, 3>> staticGrid;
   bool usesPDL_ = false;
 };

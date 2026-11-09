@@ -616,7 +616,19 @@ public:
       : kernel_(kernel) {}
   PyRuntimeKernel(const PyRuntimeKernel &) = delete;
   PyRuntimeKernel &operator=(const PyRuntimeKernel &) = delete;
-  ~PyRuntimeKernel() { mlirTensorIRRuntimeKernelDestroy(kernel_); }
+  ~PyRuntimeKernel() {
+    (void)mlirTensorIRRuntimeKernelDestroy(kernel_, nullptr, nullptr);
+  }
+
+  /// Unload and destroy the native kernel. Later calls are no-ops.
+  void unload() {
+    MlirTensorIRRuntimeKernel kernel = kernel_;
+    kernel_ = {nullptr};
+    std::string error;
+    checkCAPIResult(
+        mlirTensorIRRuntimeKernelDestroy(kernel, appendStringRef, &error),
+        "mlirTensorIRRuntimeKernelDestroy", error);
+  }
 
   bool checkSupport(nb::tuple pyArgs) {
     PackedPythonArgs args = packArgs(pyArgs);
@@ -675,13 +687,16 @@ public:
     return std::make_unique<PyRuntimeKernel>(kernel);
   }
 
-  nb::bytes getBytecode() const {
-    std::string bytecode;
-    std::string error;
-    checkCAPIResult(mlirTensorIRArtifactGetBytecode(artifact_, appendStringRef,
-                                                    &bytecode, appendStringRef,
-                                                    &error),
-                    "mlirTensorIRArtifactGetBytecode", error);
+  nb::object getBytecode() const {
+    std::string bytecode, error;
+    MlirLogicalResult result = mlirTensorIRArtifactGetBytecode(
+        artifact_, appendStringRef, &bytecode, appendStringRef, &error);
+    if (mlirLogicalResultIsFailure(result)) {
+      if (error.empty()) {
+        return nb::none();
+      }
+      throwCAPIError("mlirTensorIRArtifactGetBytecode", error);
+    }
     return nb::bytes(bytecode.data(), bytecode.size());
   }
 
@@ -899,12 +914,12 @@ NB_MODULE(_tensor_ir, m) {
   TIR_BIND_STRING_OPTION("tileiras_path", TileirasPath);
   TIR_BIND_STRING_OPTION("dump_cuda_tile_ir_path", DumpCudaTileIRPath);
   TIR_BIND_STRING_OPTION("dump_tileir_bc_path", DumpTileIRBCPath);
-  TIR_BIND_STRING_OPTION("load_tileir_bc_path", LoadTileIRBCPath);
   TIR_BIND_STRING_OPTION("print_ir_tree_dir", PrintIRTreeDir);
 #undef TIR_BIND_STRING_OPTION
 #undef TIR_BIND_OPTION
 
   nb::class_<PyRuntimeKernel>(m, "_RuntimeKernel")
+      .def("unload", &PyRuntimeKernel::unload)
       .def("check_support", &PyRuntimeKernel::checkSupport, nb::arg("args"))
       .def("query_workspace_size", &PyRuntimeKernel::queryWorkspaceSize,
            nb::arg("args"))

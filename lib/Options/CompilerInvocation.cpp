@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include "tensor_ir/Options/BytecodeVersionOptions.h"
 #include "tensor_ir/Options/Options.h"
 
 #include "llvm/Support/Format.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/TargetParser/Triple.h"
+
+#include <cassert>
 
 namespace mlir::nv_tensor_ir {
 
@@ -91,6 +94,20 @@ Status CompilerInvocation::validate() const {
   }
 
   const int32_t targetCc = target->getComputeCapabilityVersion();
+  if (cudaTile.autoGdcInsertion == AutoGdcInsertion::Conservative &&
+      targetCc >= toCcInt(ComputeCapability::Sm90)) {
+    TIR_ASSIGN_OR_RETURN(
+        auto version,
+        backend::cuda_tile::resolveBytecodeVersion(cudaTile.bytecodeVersion));
+    auto minimumVersion = mlir::cuda_tile::BytecodeVersion::fromVersion(13, 4);
+    assert(minimumVersion && "CUDA Tile bytecode 13.4 must be supported");
+    if (version < *minimumVersion) {
+      return Status::InvalidArgument(
+          "auto-gdc-insertion=conservative requires CUDA Tile bytecode 13.4 "
+          "or newer; target is " +
+          version.toString());
+    }
+  }
 
   if (cudaTile.persistenceMode == PersistenceMode::Static &&
       cudaTile.smCount <= 0) {

@@ -21,7 +21,6 @@
 #include <vector>
 
 using namespace mlir::nv_tensor_ir;
-using namespace mlir::nv_tensor_ir::backend::cuda_tile;
 
 namespace {
 
@@ -256,21 +255,24 @@ static bool isUnavailable(const Status &status) {
 }
 
 StatusOr<std::optional<llvm::SmallVector<char, 0>>>
-mlir::nv_tensor_ir::backend::cuda_tile::assembleTileIRToCubin(
+mlir::nv_tensor_ir::assembleTileIRToCubin(
     llvm::ArrayRef<char> bytecode, SmTarget target,
     std::optional<mlir::cuda_tile::BytecodeVersion> bytecodeVersion,
-    const CompilerInvocation &options, llvm::raw_ostream &remarksStream) {
-  TIR_ASSIGN_OR_RETURN(auto filters,
-                       resolveRemarkFilters(options.optimizationRemarks));
-  if (filters.isEnabled() || !options.codegen.tileirasPath.empty()) {
-    // TODO: Revisit subprocess assembly for remarks once libtileiras supports
-    // remark configuration and capture.
-    TIR_ASSIGN_OR_RETURN(
-        auto binary,
-        assembleWithExecutable(bytecode, target, bytecodeVersion, options,
-                               filters.isEnabled() ? &filters : nullptr,
-                               remarksStream));
-    return std::optional<llvm::SmallVector<char, 0>>(std::move(binary));
+    const CompilerInvocation &options, llvm::raw_ostream &remarksStream,
+    TileIRAssemblerProvider assembler) {
+  if (assembler == TileIRAssemblerProvider::Automatic) {
+    TIR_ASSIGN_OR_RETURN(auto filters,
+                         resolveRemarkFilters(options.optimizationRemarks));
+    if (filters.isEnabled() || !options.codegen.tileirasPath.empty()) {
+      // TODO: Revisit subprocess assembly for remarks once libtileiras supports
+      // remark configuration and capture.
+      TIR_ASSIGN_OR_RETURN(
+          auto binary,
+          assembleWithExecutable(bytecode, target, bytecodeVersion, options,
+                                 filters.isEnabled() ? &filters : nullptr,
+                                 remarksStream));
+      return std::optional<llvm::SmallVector<char, 0>>(std::move(binary));
+    }
   }
 
   auto executable = assembleWithExecutable(bytecode, target, bytecodeVersion,

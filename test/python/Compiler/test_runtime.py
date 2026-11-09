@@ -33,10 +33,17 @@ class _FakeWorkspace:
 
 
 class _FakeNativeKernel:
-    def __init__(self) -> None:
+    def __init__(self, unload_error: str | None = None) -> None:
         self.check_support_calls = []
         self.query_workspace_calls = []
         self.launch_calls = []
+        self.unload_calls = 0
+        self.unload_error = unload_error
+
+    def unload(self) -> None:
+        self.unload_calls += 1
+        if self.unload_error is not None:
+            raise RuntimeError(self.unload_error)
 
     def check_support(self, args) -> bool:
         self.check_support_calls.append(args)
@@ -139,13 +146,40 @@ def test_artifact_and_runtime_lifetimes_are_independent() -> None:
     with pytest.raises(RuntimeError, match="Artifact has been destroyed"):
         artifact.serialize()
     assert first.check_support(1)
+    first_native = first._native
     first.destroy()
+    first.destroy()
+    assert first_native.unload_calls == 1
     assert second.check_support(1)
     with pytest.raises(RuntimeError, match="RuntimeKernel has been destroyed"):
         first.launch(1)
+    second_native = second._native
     with second:
         assert not second.is_destroyed
     assert second.is_destroyed
+    assert second_native.unload_calls == 1
+
+
+def test_runtime_kernel_destroy_reports_unload_errors() -> None:
+    native = _FakeNativeKernel(unload_error="cuLibraryUnload failed")
+    kernel = tensor_ir_runtime.RuntimeKernel(native)
+    with pytest.raises(RuntimeError, match="cuLibraryUnload failed"):
+        kernel.destroy()
+    assert kernel.is_destroyed
+    kernel.destroy()
+    assert native.unload_calls == 1
+
+    with pytest.raises(RuntimeError, match="cuLibraryUnload failed"):
+        with tensor_ir_runtime.RuntimeKernel(
+            _FakeNativeKernel(unload_error="cuLibraryUnload failed")
+        ):
+            pass
+
+    with pytest.raises(ValueError, match="body failed"):
+        with tensor_ir_runtime.RuntimeKernel(
+            _FakeNativeKernel(unload_error="cuLibraryUnload failed")
+        ):
+            raise ValueError("body failed")
 
 
 def test_make_compile_options_from_kwargs(monkeypatch) -> None:
@@ -321,6 +355,46 @@ module {
 """
 
 
+@pytest.mark.parametrize("target", ["sm_90a", "sm_100a"])
+@pytest.mark.parametrize("version", ["13.3", "13.3.3"])
+def test_auto_gdc_rejects_old_bytecode_before_lowering(target, version):
+    options = tensor_ir_runtime.parse_compile_options(
+        f"kernel-target={target} bytecode-version={version} "
+        "auto-gdc-insertion=conservative"
+    )
+    with ir.Context(), ir.Location.unknown():
+        # Option validation must reject this before requiring a graph to lower.
+        module = ir.Module.parse("module {}")
+        for api in (tensor_ir_runtime.can_compile, tensor_ir_runtime.compile):
+            with pytest.raises(
+                RuntimeError,
+                match="auto-gdc-insertion=conservative requires CUDA Tile "
+                "bytecode 13.4 or newer",
+            ):
+                api(module, options=options)
+
+
+@pytest.mark.parametrize(
+    "target,mode,version",
+    [
+        ("sm_80", "conservative", "13.3"),
+        ("sm_100a", "none", "13.3"),
+        ("sm_90a", "conservative", "13.4"),
+        ("sm_100a", "conservative", "13.4"),
+        ("sm_100a", "conservative", "default"),
+        ("sm_100a", "conservative", "current"),
+    ],
+)
+def test_auto_gdc_accepts_compatible_options(target, mode, version):
+    options = tensor_ir_runtime.parse_compile_options(
+        f"kernel-target={target} bytecode-version={version} auto-gdc-insertion={mode}"
+    )
+    options.tile_sizes = [8]
+    with ir.Context(), ir.Location.unknown():
+        module = ir.Module.parse(_ARTIFACT_TEST_MODULE)
+        assert tensor_ir_runtime.can_compile(module, options=options)
+
+
 class _DLPackVersion(ctypes.Structure):
     _fields_ = [("major", ctypes.c_uint32), ("minor", ctypes.c_uint32)]
 
@@ -396,6 +470,8 @@ def test_workspace_rejects_padded_subbyte_dlpack() -> None:
         pytest.skip("CUDA device required to load the runtime kernel")
 
     device_id = torch.cuda.current_device()
+    # Loading an artifact requires a current CUDA context.
+    torch.cuda.set_device(device_id)
     properties = torch.cuda.get_device_properties(device_id)
     compute_capability = properties.major * 10 + properties.minor
     workspace = _PaddedFP4Workspace(device_id)

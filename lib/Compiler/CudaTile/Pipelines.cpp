@@ -168,12 +168,14 @@ buildTensorToCudaTileConversionOnlyPipeline(mlir::OpPassManager &pm,
   pm.addPass(createCSEPass());
   pm.addNestedPass<mlir::cuda_tile::ModuleOp>(
       mlir::cuda_tile::createSynthesizeDebugInfoScopesPass());
+
   // GDC (PDL) instructions require Hopper or newer.
   if (autoGdc == AutoGdcInsertion::Conservative &&
       target->getComputeCapabilityVersion() >= 90) {
     mlir::OpPassManager &entryPm =
         pm.nest<mlir::cuda_tile::ModuleOp>().nest<mlir::cuda_tile::EntryOp>();
-    entryPm.addPass(nv_tensor_ir::createCudaTileInsertGdcWaitPass());
+    entryPm.addPass(nv_tensor_ir::createCudaTileInsertGdcWaitPass(
+        {/*bytecodeVersion=*/opts.cudaTile.bytecodeVersion}));
   }
   return Status::Ok();
 }

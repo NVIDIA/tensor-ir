@@ -317,7 +317,18 @@ def CudaTileInsertGdcWaitPass : Pass<"tir-cuda-tile-insert-gdc-wait", "::mlir::c
     the insertion, since it does not order the kernel's own memory accesses
     after the preceding grid. The pass fails if a global-memory access nested
     under another isolated-from-above operation would need the wait token.
+
+    `gdc_wait_tko` requires CUDA Tile bytecode 13.4 or newer. The pass fails if
+    the entry contains a wait, inserted or explicit, and `bytecode-version`
+    resolves to an older version, so every pipeline that converts to CUDA Tile
+    rejects such programs before they are serialized.
   }];
+  let options = [
+    Option<"bytecodeVersion", "bytecode-version", "std::string",
+           /*default=*/"\"default\"",
+           "CUDA Tile bytecode target: default, current, compatibility, or a "
+           "dotted version">
+  ];
   let dependentDialects = ["::mlir::cuda_tile::CudaTileDialect"];
 }
 

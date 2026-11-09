@@ -88,8 +88,8 @@ table Cubin {
 table TileIRBytecode {
   bytes: [ubyte] (required);
   /// Absent means the version is unknown (e.g. a bytecode file loaded from
-  /// disk outside the normal compile path). A reader can't safely assemble
-  /// this into a cubin without knowing the version.
+  /// disk outside the normal compile path). Assemblers recover the version
+  /// from the bytecode contents.
   version: BcVersion;
 }
 
@@ -111,9 +111,8 @@ table TensorIRArtifact {
   module_name: string (required);
   arch: SmTarget;
 
-  /// The device image/module. All referenced device entrypoints (`kernels`)
-  /// must be contained in this image.
-  device_module: DeviceModule (required);
+  /// Contains all device entrypoints; absent when the artifact has no kernel.
+  device_module: DeviceModule;
 
   /// The list of device entrypoints. Each contains a function
   /// name and other information about the kernel.
@@ -127,8 +126,7 @@ table TensorIRArtifact {
   /// corresponds to one 'nv_tensor_ir.graph' from the input
   /// program.
   ///
-  /// Currently each entrypoint launches one kernel, but this
-  /// will evolve in the future.
+  /// An entrypoint may invoke host code and optionally launch a device kernel.
   entrypoints: [Entrypoint] (required);
 
   /// LLVM optimization remark YAML. Empty when no records were captured.

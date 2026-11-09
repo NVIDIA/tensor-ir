@@ -215,6 +215,24 @@ prepareCompile(MlirTensorIRCompilerInvocation invocation,
 
 } // namespace
 
+/// Artifact handles own a shared reference to an immutable artifact, so the
+/// runtime kernels loaded from them share it without copying.
+using SharedArtifact = std::shared_ptr<const tensor_ir::rt::TensorIRArtifact>;
+
+static MlirTensorIRArtifact wrapArtifact(SharedArtifact artifact) {
+  return {new SharedArtifact(std::move(artifact))};
+}
+
+static SharedArtifact *unwrapArtifact(MlirTensorIRArtifact artifact) {
+  return static_cast<SharedArtifact *>(artifact.ptr);
+}
+
+/// Runtime kernel handles own a CudaTileRuntimeKernel.
+static CudaTileRuntimeKernel *
+unwrapRuntimeKernel(MlirTensorIRRuntimeKernel kernel) {
+  return static_cast<CudaTileRuntimeKernel *>(kernel.ptr);
+}
+
 void mlirTensorIRRegisterAllDialects(MlirDialectRegistry registry) {
   mlir::nv_tensor_ir::registerDialects(*unwrap(registry));
 }
@@ -387,11 +405,11 @@ MlirTensorIRArtifact mlirTensorIRArtifactCompile(
     reportStatus(artifact.status(), errorCallback, errorUserData);
     return {nullptr};
   }
-  return {artifact->release()};
+  return wrapArtifact(std::move(*artifact));
 }
 
 void mlirTensorIRArtifactDestroy(MlirTensorIRArtifact artifact) {
-  delete static_cast<tensor_ir::rt::TensorIRArtifact *>(artifact.ptr);
+  delete unwrapArtifact(artifact);
 }
 
 MlirLogicalResult mlirTensorIRCompilerInvocationHasRemarks(
@@ -425,9 +443,7 @@ MlirLogicalResult mlirTensorIRArtifactGetRemarks(
         Status::InvalidArgument("artifact and callback must not be null"),
         errorCallback, errorUserData);
   }
-  llvm::StringRef yaml =
-      static_cast<const tensor_ir::rt::TensorIRArtifact *>(artifact.ptr)
-          ->getRemarks();
+  llvm::StringRef yaml = (*unwrapArtifact(artifact))->getRemarks();
   callback(mlirStringRefCreate(yaml.data(), yaml.size()), userData);
   return mlirLogicalResultSuccess();
 }
@@ -439,14 +455,12 @@ MlirLogicalResult mlirTensorIRArtifactGetBytecode(
     return reportStatus(Status::InvalidArgument("TensorIR artifact is null"),
                         errorCallback, errorUserData);
   }
-  const auto &binary =
-      static_cast<tensor_ir::rt::TensorIRArtifact *>(artifact.ptr)->getBinary();
-  std::visit(
-      [&](const auto &code) {
-        callback(mlirStringRefCreate(code.bytes.data(), code.bytes.size()),
-                 userData);
-      },
-      binary);
+  if (!(*unwrapArtifact(artifact))->getDeviceImage()) {
+    return mlirLogicalResultFailure();
+  }
+  llvm::ArrayRef<char> bytes =
+      (*unwrapArtifact(artifact))->getDeviceImageBytes();
+  callback(mlirStringRefCreate(bytes.data(), bytes.size()), userData);
   return mlirLogicalResultSuccess();
 }
 
@@ -457,8 +471,7 @@ MlirLogicalResult mlirTensorIRArtifactSerialize(
     return reportStatus(Status::InvalidArgument("TensorIR artifact is null"),
                         errorCallback, errorUserData);
   }
-  auto bytes = tensor_ir::rt::serializeArtifact(
-      *static_cast<tensor_ir::rt::TensorIRArtifact *>(artifact.ptr));
+  auto bytes = tensor_ir::rt::serializeArtifact(**unwrapArtifact(artifact));
   if (!bytes.ok()) {
     return reportStatus(bytes.status(), errorCallback, errorUserData);
   }
@@ -478,7 +491,7 @@ mlirTensorIRArtifactDeserialize(MlirStringRef bytes,
     reportStatus(artifact.status(), errorCallback, errorUserData);
     return {nullptr};
   }
-  return {artifact->release()};
+  return wrapArtifact(std::move(*artifact));
 }
 
 MlirTensorIRRuntimeKernel
@@ -490,23 +503,22 @@ mlirTensorIRArtifactLoad(MlirTensorIRArtifact artifact,
                  errorCallback, errorUserData);
     return {nullptr};
   }
-  auto copy = std::make_unique<tensor_ir::rt::TensorIRArtifact>(
-      *static_cast<tensor_ir::rt::TensorIRArtifact *>(artifact.ptr));
-  auto kernel = CudaTileRuntimeKernel::create(std::move(copy));
+  auto kernel = CudaTileRuntimeKernel::load(*unwrapArtifact(artifact));
   if (!kernel.ok()) {
     reportStatus(kernel.status(), errorCallback, errorUserData);
-    return {nullptr};
-  }
-  Status status = (*kernel)->initializeRuntimeState();
-  if (!status.ok()) {
-    reportStatus(status, errorCallback, errorUserData);
     return {nullptr};
   }
   return {kernel->release()};
 }
 
-void mlirTensorIRRuntimeKernelDestroy(MlirTensorIRRuntimeKernel kernel) {
-  delete static_cast<tensor_ir::rt::IRuntimeKernel *>(kernel.ptr);
+MlirLogicalResult
+mlirTensorIRRuntimeKernelDestroy(MlirTensorIRRuntimeKernel kernel,
+                                 MlirStringCallback errorCallback,
+                                 void *errorUserData) {
+  return reportStatus(
+      CudaTileRuntimeKernel::unload(
+          std::unique_ptr<CudaTileRuntimeKernel>(unwrapRuntimeKernel(kernel))),
+      errorCallback, errorUserData);
 }
 
 MlirLogicalResult mlirTensorIRRuntimeKernelCheckSupport(
@@ -521,8 +533,8 @@ MlirLogicalResult mlirTensorIRRuntimeKernelCheckSupport(
   if (!unpacked.ok()) {
     return reportStatus(unpacked.status(), errorCallback, errorUserData);
   }
-  Status status = static_cast<tensor_ir::rt::IRuntimeKernel *>(kernel.ptr)
-                      ->checkSupport(makePackedArgs(*unpacked));
+  Status status =
+      unwrapRuntimeKernel(kernel)->checkSupport(makePackedArgs(*unpacked));
   *supported = status.ok();
   if (status.code() == StatusCode::kConstraintNotSatisfied) {
     return mlirLogicalResultSuccess();
@@ -543,8 +555,8 @@ MlirLogicalResult mlirTensorIRRuntimeKernelQueryWorkspaceSize(
   if (!unpacked.ok()) {
     return reportStatus(unpacked.status(), errorCallback, errorUserData);
   }
-  *workspaceSize = static_cast<tensor_ir::rt::IRuntimeKernel *>(kernel.ptr)
-                       ->queryWorkspaceSize(makePackedArgs(*unpacked));
+  *workspaceSize = unwrapRuntimeKernel(kernel)->queryWorkspaceSize(
+      makePackedArgs(*unpacked));
   return mlirLogicalResultSuccess();
 }
 
@@ -561,9 +573,9 @@ MlirLogicalResult mlirTensorIRRuntimeKernelLaunch(
   if (!unpacked.ok()) {
     return reportStatus(unpacked.status(), errorCallback, errorUserData);
   }
-  return reportStatus(static_cast<tensor_ir::rt::IRuntimeKernel *>(kernel.ptr)
-                          ->launch(makePackedArgs(*unpacked),
-                                   Workspace{workspaceData, workspaceSize},
-                                   reinterpret_cast<Stream>(stream)),
+  return reportStatus(unwrapRuntimeKernel(kernel)->launch(
+                          makePackedArgs(*unpacked),
+                          Workspace{workspaceData, workspaceSize},
+                          reinterpret_cast<Stream>(stream)),
                       errorCallback, errorUserData);
 }

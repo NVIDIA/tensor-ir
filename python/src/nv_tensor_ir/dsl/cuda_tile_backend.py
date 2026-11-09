@@ -60,7 +60,7 @@ class CudaTileCompiledKernel(CompiledKernel):
         default=None, init=False, repr=False
     )
 
-    def get_bytecode(self) -> bytes:
+    def get_bytecode(self) -> bytes | None:
         return self.artifact.get_bytecode()
 
     def get_remarks(self) -> str:
@@ -293,7 +293,11 @@ def compile_cuda_tile(
             artifact_cache._put(cache_key, program)
 
     asm = {} if asm is None else asm
-    asm["ctir"] = program.get_bytecode()
+    bytecode = program.get_bytecode()
+    if bytecode is not None:
+        asm["ctir"] = bytecode
+    else:
+        asm.pop("ctir", None)
     return CudaTileCompiledKernel(
         program,
         module,

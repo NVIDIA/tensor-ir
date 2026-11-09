@@ -3,7 +3,6 @@
 
 #include "tensor_ir/Runtime/CudaTile/CudaTileRuntimeKernel.h"
 
-#include "tensor_ir/Artifact/TensorIRArtifactCodec.h"
 #include "tensor_ir/Support/CudaApi.h"
 #include "tensor_ir/Support/TileIRAssembly.h"
 
@@ -13,7 +12,6 @@
 
 #include "NativeHostModule.h"
 #include <array>
-#include <mutex>
 #include <string>
 #include <utility>
 
@@ -25,177 +23,129 @@ using mlir::nv_tensor_ir::SmTarget;
 static constexpr unsigned kMaxInlineKernelArgs = 128;
 
 CudaTileRuntimeKernel::CudaTileRuntimeKernel(
-    std::unique_ptr<const TensorIRArtifact> artifact)
+    std::shared_ptr<const TensorIRArtifact> artifact)
     : artifact_(std::move(artifact)),
-      argPacker_(artifact_->getLaunchMetadata()) {}
-
-CudaTileRuntimeKernel::~CudaTileRuntimeKernel() { (void)unloadRuntimeState(); }
-
-StatusOr<IRuntimeKernelPtr>
-CudaTileRuntimeKernel::create(std::unique_ptr<TensorIRArtifact> artifact) {
-  std::unique_ptr<const TensorIRArtifact> owned = std::move(artifact);
-  const KernelMetadata &layout = owned->getLaunchMetadata();
-  const std::optional<std::array<int32_t, 3>> &staticGrid =
-      owned->getStaticGrid();
-  std::optional<::mlir::cuda_tile::BytecodeVersion> bytecodeVersion;
-  if (const auto *tileir = std::get_if<TileIRBytecode>(&owned->getBinary())) {
-    bytecodeVersion = tileir->version;
+      argPacker_(artifact_->getLaunchMetadata()) {
+  if (!artifact_->getDeviceImage()) {
+    return;
   }
-  SmTarget compiledTarget = owned->getArch();
-
-  std::unique_ptr<CudaTileRuntimeKernel> kernel(
-      new CudaTileRuntimeKernel(std::move(owned)));
-
   using Acc = RuntimeOperandAccessor;
-  if (staticGrid) {
-    kernel->setGridComputer(
-        std::make_unique<StaticGridComputer<Acc>>(*staticGrid));
+  if (const auto &staticGrid = artifact_->getStaticGrid()) {
+    gridComputer_ = std::make_unique<StaticGridComputer<Acc>>(*staticGrid);
   } else {
-    kernel->setGridComputer(
-        std::make_unique<TileBasedGridComputer<Acc>>(layout));
+    gridComputer_ = std::make_unique<TileBasedGridComputer<Acc>>(
+        artifact_->getLaunchMetadata());
   }
-
-  if (std::holds_alternative<TileIRBytecode>(kernel->artifact_->getBinary())) {
-    kernel->setTileIRFallbackAssembler(
-        [compiledTarget, bytecodeVersion](
-            llvm::ArrayRef<char> bytecode,
-            int deviceCc) -> StatusOr<llvm::SmallVector<char, 0>> {
-          using ::mlir::nv_tensor_ir::ArchPortability;
-          using ::mlir::nv_tensor_ir::backend::cuda_tile::assembleTileIRToCubin;
-          if (!compiledTarget.validateCodegenTargetCompatibility(deviceCc)) {
-            return Status::NotSupported(
-                "TileIR target is incompatible with the current CUDA "
-                "device");
-          }
-          ::mlir::FailureOr<SmTarget> deviceTarget =
-              SmTarget::fromCc(deviceCc, ArchPortability::arch_conditional);
-          if (::mlir::failed(deviceTarget)) {
-            return Status::NotSupported(
-                "unrecognized CUDA device compute capability");
-          }
-          TIR_ASSIGN_OR_RETURN(auto cubin,
-                               assembleTileIRToCubin(bytecode, *deviceTarget,
-                                                     bytecodeVersion, {},
-                                                     llvm::nulls()));
-          if (!cubin) {
-            return Status::NotSupported("no compatible TileIR assembler");
-          }
-          return std::move(*cubin);
-        });
-  }
-
-  return IRuntimeKernelPtr(std::move(kernel));
 }
 
-StatusOr<IRuntimeKernelPtr>
-CudaTileRuntimeKernel::deserialize(llvm::MemoryBufferRef bytes) {
-  TIR_ASSIGN_OR_RETURN(std::unique_ptr<TensorIRArtifact> artifact,
-                       deserializeArtifact(bytes));
-  return CudaTileRuntimeKernel::create(std::move(artifact));
+CudaTileRuntimeKernel::~CudaTileRuntimeKernel() { (void)releaseResources(); }
+
+StatusOr<std::unique_ptr<CudaTileRuntimeKernel>>
+CudaTileRuntimeKernel::load(std::shared_ptr<const TensorIRArtifact> artifact) {
+  if (!artifact) {
+    return Status::InvalidArgument("TensorIR artifact is null");
+  }
+
+  int deviceComputeCapability = 0;
+  if (artifact->getDeviceImage()) {
+    TIR_ASSIGN_OR_RETURN(deviceComputeCapability,
+                         cuda::driver::getCurrentDeviceComputeCapability());
+    const auto target = artifact->getArch();
+    if (!target.validateCodegenTargetCompatibility(deviceComputeCapability)) {
+      return Status::NotSupported(
+          "Kernel target " + target.toString() +
+          " is incompatible with a CUDA device of compute capability " +
+          std::to_string(deviceComputeCapability));
+    }
+  }
+  std::unique_ptr<CudaTileRuntimeKernel> kernel(
+      new CudaTileRuntimeKernel(std::move(artifact)));
+  if (const auto &host = kernel->artifact_->getHostModule()) {
+    TIR_ASSIGN_OR_RETURN(
+        kernel->hostModule_,
+        NativeHostModule::load(*host, kernel->artifact_->getEntrypointName()));
+  }
+  if (kernel->artifact_->getDeviceImage()) {
+    TIR_RETURN_IF_ERROR(kernel->loadDeviceCode(deviceComputeCapability));
+  }
+  return kernel;
 }
 
-static StatusOr<int> getCurrentDeviceComputeCapability() {
-  StatusOr<int> device = cuda::runtime::getDevice();
-  if (!device.ok()) {
-    return device.status();
-  }
-  StatusOr<cuda::runtime::DeviceProperties> properties =
-      cuda::runtime::getDeviceProperties(*device);
-  if (!properties.ok()) {
-    return properties.status();
-  }
-  return properties->major * 10 + properties->minor;
-}
-
-Status CudaTileRuntimeKernel::initializeRuntimeState() const {
-  std::unique_lock lock(stateMutex_);
-  if (kernel_) {
+Status
+CudaTileRuntimeKernel::unload(std::unique_ptr<CudaTileRuntimeKernel> kernel) {
+  if (!kernel) {
     return Status::Ok();
   }
-  std::unique_ptr<NativeHostModule> host;
-  if (artifact_->getHostModule()) {
-    TIR_ASSIGN_OR_RETURN(
-        host, NativeHostModule::load(*artifact_->getHostModule(),
-                                     artifact_->getEntrypointName()));
+  return kernel->releaseResources();
+}
+
+Status CudaTileRuntimeKernel::releaseResources() {
+  hostModule_.reset();
+  kernel_ = nullptr;
+  CUlibrary library = std::exchange(library_, nullptr);
+  if (!library) {
+    return Status::Ok();
   }
-  TIR_RETURN_IF_ERROR(initializeDeviceState());
-  hostModule_ = std::move(host);
+  return cuda::driver::unloadLibrary(library);
+}
+
+Status CudaTileRuntimeKernel::loadLibrary(llvm::ArrayRef<char> code,
+                                          bool forceCompilation) {
+  TIR_ASSIGN_OR_RETURN(CUlibrary library,
+                       cuda::driver::loadLibrary(code.data()));
+  StatusOr<CUkernel> kernel =
+      cuda::driver::getKernel(library, artifact_->getFuncName().c_str());
+  if (!kernel.ok()) {
+    (void)cuda::driver::unloadLibrary(library);
+    return kernel.status();
+  }
+  if (forceCompilation) {
+    auto function = cuda::driver::getFunction(*kernel);
+    if (!function.ok()) {
+      (void)cuda::driver::unloadLibrary(library);
+      return function.status();
+    }
+  }
+  library_ = library;
+  kernel_ = *kernel;
   return Status::Ok();
 }
 
-Status CudaTileRuntimeKernel::initializeDeviceState() const {
-  llvm::ArrayRef<char> code = activeDeviceCode();
-  if (code.empty()) {
-    return Status::NotSupported("No device code available");
+Status CudaTileRuntimeKernel::loadDeviceCode(int deviceComputeCapability) {
+  const auto &image = *artifact_->getDeviceImage();
+  if (const auto *cubin = std::get_if<Cubin>(&image)) {
+    return loadLibrary(cubin->bytes);
   }
 
-  auto loadKernel = [&](llvm::ArrayRef<char> deviceCode) -> Status {
-    StatusOr<CUlibrary> library = cuda::driver::loadLibrary(deviceCode.data());
-    if (!library.ok()) {
-      return library.status();
-    }
-    lib_ = *library;
-    StatusOr<CUkernel> kernel =
-        cuda::driver::getKernel(lib_, artifact_->getFuncName().c_str());
-    if (!kernel.ok()) {
-      (void)cuda::driver::unloadLibrary(lib_);
-      lib_ = nullptr;
-      return kernel.status();
-    }
-    kernel_ = *kernel;
-    return Status::Ok();
-  };
-
-  const auto *tileir = std::get_if<TileIRBytecode>(&artifact_->getBinary());
-
-  Status driverStatus = loadKernel(code);
-  bool alreadyFellBack = !fallbackCubin_.empty();
-  if (driverStatus.ok() || alreadyFellBack || !tileir) {
+  const auto &tileir = std::get<TileIRBytecode>(image);
+  std::optional<std::string> compatibilityMessage;
+  if (tileir.version) {
+    TIR_ASSIGN_OR_RETURN(int driverVersion, cuda::driver::getVersion());
+    compatibilityMessage =
+        getBytecodeDriverCompatibilityMessage(*tileir.version, driverVersion);
+  }
+  Status driverStatus =
+      compatibilityMessage
+          ? Status::NotSupported(*compatibilityMessage)
+          : loadLibrary(tileir.bytes, /*forceCompilation=*/true);
+  if (driverStatus.ok() ||
+      driverStatus.code() != ::mlir::nv_tensor_ir::StatusCode::kNotSupported) {
     return driverStatus;
   }
 
-  if (tileIRFallbackAssembler_) {
-    StatusOr<int> deviceComputeCapability = getCurrentDeviceComputeCapability();
-    if (!deviceComputeCapability.ok()) {
-      return deviceComputeCapability.status();
-    }
-    StatusOr<llvm::SmallVector<char, 0>> fallback =
-        tileIRFallbackAssembler_(code, *deviceComputeCapability);
-    if (!fallback.ok()) {
-      return fallback.status();
-    }
-    Status fallbackStatus = loadKernel(*fallback);
-    if (!fallbackStatus.ok()) {
-      return fallbackStatus;
-    }
-    fallbackCubin_ = std::move(*fallback);
-    return Status::Ok();
+  ::mlir::FailureOr<SmTarget> deviceTarget =
+      SmTarget::fromCc(deviceComputeCapability,
+                       ::mlir::nv_tensor_ir::ArchPortability::arch_conditional);
+  if (::mlir::failed(deviceTarget)) {
+    return Status::NotSupported("unrecognized CUDA device compute capability");
   }
-
-  StatusOr<int> driverVersion = cuda::driver::getVersion();
-  if (driverVersion.ok() && tileir->version) {
-    auto message =
-        getBytecodeDriverCompatibilityMessage(*tileir->version, *driverVersion);
-    if (message) {
-      return Status::NotSupported(driverStatus.message() + ". " + *message);
-    }
+  TIR_ASSIGN_OR_RETURN(auto cubin, ::mlir::nv_tensor_ir::assembleTileIRToCubin(
+                                       tileir.bytes, *deviceTarget,
+                                       tileir.version, {}, llvm::nulls()));
+  if (cubin) {
+    return loadLibrary(*cubin);
   }
   return driverStatus;
-}
-
-Status CudaTileRuntimeKernel::unloadRuntimeState() const {
-  std::unique_lock lock(stateMutex_);
-  if (lib_) {
-    Status status = ::mlir::nv_tensor_ir::cuda::driver::unloadLibrary(lib_);
-    if (!status.ok()) {
-      return status;
-    }
-    lib_ = nullptr;
-    kernel_ = nullptr;
-  }
-  hostModule_.reset();
-
-  return Status::Ok();
 }
 
 Status CudaTileRuntimeKernel::checkSupport(PackedArgs args) const {
@@ -260,24 +210,44 @@ int32_t launchNative(void *userData, uint32_t ordinal,
                      const TensorIRLaunchConfigV1 *config,
                      void *const *params) noexcept {
   auto &context = *static_cast<NativeLaunchContext *>(userData);
-  if (ordinal != 0 || !config) {
+  if (ordinal != 0 || !config || !context.kernel) {
     context.status = Status::InvalidArgument(
         "Invalid native host kernel ordinal or launch configuration");
   } else {
-    context.status = launchCudaKernel(context.kernel, context.stream, *config,
-                                      const_cast<void **>(params), context.usesPDL);
+    context.status =
+        launchCudaKernel(context.kernel, context.stream, *config,
+                         const_cast<void **>(params), context.usesPDL);
   }
   return context.status.ok() ? 0 : -3;
 }
 } // namespace
 
+Status CudaTileRuntimeKernel::launchDevice(GridDims grid,
+                                           llvm::ArrayRef<void *> parameters,
+                                           Stream stream) const {
+  if (parameters.size() != static_cast<size_t>(argPacker_.numKernelArgs())) {
+    return Status::InvalidArgument("Kernel argument count mismatch");
+  }
+  if (grid.x < 0 || grid.y < 0 || grid.z < 0) {
+    return Status::InvalidArgument(
+        "Kernel grid dimensions must not be negative");
+  }
+  if (!artifact_->getDeviceImage()) {
+    return Status::Ok();
+  }
+  TensorIRLaunchConfigV1 config{{static_cast<uint32_t>(grid.x),
+                                 static_cast<uint32_t>(grid.y),
+                                 static_cast<uint32_t>(grid.z)},
+                                {1, 1, 1},
+                                0};
+  return launchCudaKernel(kernel_, stream, config,
+                          const_cast<void **>(parameters.data()),
+                          artifact_->usesPDL());
+}
+
 Status CudaTileRuntimeKernel::launch(PackedArgs args, Workspace workspace,
                                      Stream stream) const {
   (void)workspace;
-  std::shared_lock lock(stateMutex_);
-  if (!kernel_) {
-    return Status::NotInitialized("CudaTileRuntimeKernel is not initialized");
-  }
   if (hostModule_) {
     TIR_ASSIGN_OR_RETURN(
         auto packed, packNativeHostArgs(artifact_->getLaunchMetadata(), args));
@@ -320,14 +290,10 @@ Status CudaTileRuntimeKernel::launch(PackedArgs args, Workspace workspace,
     }
   }
 
-  if (activeDeviceCode().empty()) {
-    return Status::NotSupported("No device code available");
+  if (!artifact_->getDeviceImage()) {
+    return Status::Ok();
   }
 
-  if (!gridComputer_) {
-    return Status::InvalidArgument(
-        "CudaTileRuntimeKernel: gridComputer not set");
-  }
   RuntimeOperandAccessor acc{args};
 
   // Pack arguments according to the compiled signature.

@@ -16,18 +16,30 @@ using mlir::nv_tensor_ir::StatusOr;
 namespace tensor_ir::rt {
 
 Status TensorIRArtifact::validateFields(
-    llvm::StringRef kernelName, llvm::StringRef funcName, const Binary &binary,
+    llvm::StringRef kernelName, llvm::StringRef funcName,
+    const std::optional<DeviceImage> &deviceImage,
+    const KernelMetadata &argLayout, bool usesPDL,
     const std::optional<std::array<int32_t, 3>> &staticGrid,
     const std::optional<HostModule> &hostModule,
     llvm::StringRef entrypointName) {
-  bool binaryEmpty =
-      std::visit([](const auto &b) { return b.bytes.empty(); }, binary);
-  if (binaryEmpty) {
+  if (deviceImage &&
+      std::visit([](const auto &image) { return image.bytes.empty(); },
+                 *deviceImage)) {
     return Status::InvalidArgument("TensorIRArtifact: binary is empty");
   }
-  if (kernelName.empty() || funcName.empty()) {
+  if (kernelName.empty() || (deviceImage && funcName.empty())) {
     return Status::InvalidArgument(
         "TensorIRArtifact: kernelName/funcName must not be empty");
+  }
+  if (!deviceImage &&
+      (!funcName.empty() || staticGrid || usesPDL ||
+       !argLayout.tileSizes.empty() || !argLayout.gridShape.empty() ||
+       !argLayout.gridShapeDimMapping.empty() ||
+       argLayout.gridShapeTensorIdx != 0 ||
+       argLayout.persistence != mlir::nv_tensor_ir::PersistenceMode::None ||
+       argLayout.smCount != 0 || argLayout.occupancy != 1)) {
+    return Status::InvalidArgument(
+        "TensorIRArtifact: kernel metadata requires a device image");
   }
 
   if (entrypointName.empty() || entrypointName.contains('\0')) {
@@ -55,35 +67,38 @@ Status TensorIRArtifact::validateFields(
 }
 
 TensorIRArtifact::TensorIRArtifact(
-    std::string kernelName, std::string funcName, Binary &&binary,
-    SmTarget arch, KernelMetadata argLayout,
+    std::string kernelName, std::string funcName,
+    std::optional<DeviceImage> deviceImage, SmTarget arch,
+    KernelMetadata argLayout,
     const std::optional<std::array<int32_t, 3>> &staticGrid, bool usesPDL,
     std::optional<HostModule> hostModule, std::string entrypointName,
     std::string remarksYaml)
     : remarksYaml_(std::move(remarksYaml)), kernelName(std::move(kernelName)),
       funcName(std::move(funcName)), entrypointName(std::move(entrypointName)),
-      binary(std::move(binary)), hostModule(std::move(hostModule)), arch(arch),
-      argLayout(std::move(argLayout)), staticGrid(staticGrid),
+      deviceImage(std::move(deviceImage)), hostModule(std::move(hostModule)),
+      arch(arch), argLayout(std::move(argLayout)), staticGrid(staticGrid),
       usesPDL_(usesPDL) {}
 
 StatusOr<std::unique_ptr<TensorIRArtifact>> TensorIRArtifact::create(
-    std::string kernelName, std::string funcName, Binary &&binary,
-    SmTarget arch, KernelMetadata argLayout,
+    std::string kernelName, std::string funcName,
+    std::optional<DeviceImage> deviceImage, SmTarget arch,
+    KernelMetadata argLayout,
     const std::optional<std::array<int32_t, 3>> &staticGrid, bool usesPDL,
     std::optional<HostModule> hostModule, std::string entrypointName,
     std::string remarksYaml) {
-  // Interpreter artifacts historically use the display name as their entrypoint.
+  // Interpreter artifacts use the display name as their entrypoint.
   // Native artifacts must supply the actual symbol exported by their host object.
   if (entrypointName.empty() && !hostModule) {
     entrypointName = kernelName;
   }
-  if (Status validation = validateFields(
-          kernelName, funcName, binary, staticGrid, hostModule, entrypointName);
+  if (Status validation =
+          validateFields(kernelName, funcName, deviceImage, argLayout, usesPDL,
+                         staticGrid, hostModule, entrypointName);
       !validation.ok()) {
     return validation;
   }
   return std::unique_ptr<TensorIRArtifact>(new TensorIRArtifact(
-      std::move(kernelName), std::move(funcName), std::move(binary), arch,
+      std::move(kernelName), std::move(funcName), std::move(deviceImage), arch,
       std::move(argLayout), staticGrid, usesPDL, std::move(hostModule),
       std::move(entrypointName), std::move(remarksYaml)));
 }

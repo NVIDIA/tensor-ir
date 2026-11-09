@@ -72,8 +72,8 @@ openFirstDynamicLibrary(std::initializer_list<std::string> names,
     first = false;
     errors << name << ": " << getDynamicLibraryError();
   }
-  return Status::NotFound(std::string("Failed to load ") + description + ": " +
-                          errors.str());
+  return Status::NotInitialized(std::string("Failed to load ") + description +
+                                ": " + errors.str());
 }
 
 template <typename Function>
@@ -95,8 +95,11 @@ Status resolveSymbol(DynamicLibraryHandle handle, Function &function,
   APPLY(getErrorName, cuGetErrorName);                                         \
   APPLY(getErrorString, cuGetErrorString);                                     \
   APPLY(getDriverVersion, cuDriverGetVersion);                                 \
+  APPLY(ctxGetDevice, cuCtxGetDevice);                                         \
+  APPLY(deviceGetAttribute, cuDeviceGetAttribute);                             \
   APPLY(libraryLoadData, cuLibraryLoadData);                                   \
   APPLY(libraryGetKernel, cuLibraryGetKernel);                                 \
+  APPLY(kernelGetFunction, cuKernelGetFunction);                               \
   APPLY(libraryUnload, cuLibraryUnload);                                       \
   APPLY(launchKernelEx, cuLaunchKernelEx)
 
@@ -203,13 +206,17 @@ struct RuntimeDispatch {
 #undef TIR_DRIVER_FUNCTIONS
 #undef TIR_RUNTIME_FUNCTIONS
 
+// The dispatch tables are never destroyed. Objects with static storage, such as
+// runtime kernels owned by an embedder's process-wide context, may unload CUDA
+// resources from their destructors after these tables would otherwise have
+// been destroyed.
 DriverDispatch &getDriverDispatch() {
-  static DriverDispatch dispatch;
+  static DriverDispatch &dispatch = *new DriverDispatch();
   return dispatch;
 }
 
 RuntimeDispatch &getRuntimeDispatch() {
-  static RuntimeDispatch dispatch;
+  static RuntimeDispatch &dispatch = *new RuntimeDispatch();
   return dispatch;
 }
 
@@ -237,6 +244,34 @@ Status getDriverCallStatus(DriverDispatch &dispatch, CUresult result,
   }
   return Status::CudaError(std::string(operation) +
                            " failed: " + formatDriverError(dispatch, result));
+}
+
+/// Whether the driver rejected a device image that it cannot load or JIT
+/// compile, as opposed to failing for a reason unrelated to the image.
+bool isDeviceImageRejection(CUresult result) {
+  switch (result) {
+  case CUDA_ERROR_INVALID_IMAGE:
+  case CUDA_ERROR_NO_BINARY_FOR_GPU:
+  case CUDA_ERROR_INVALID_PTX:
+  case CUDA_ERROR_UNSUPPORTED_PTX_VERSION:
+  case CUDA_ERROR_JIT_COMPILER_NOT_FOUND:
+  case CUDA_ERROR_JIT_COMPILATION_DISABLED:
+    return true;
+  default:
+    return false;
+  }
+}
+
+/// Like getDriverCallStatus, but reports a rejected device image as
+/// NotSupported.
+Status getDeviceImageCallStatus(DriverDispatch &dispatch, CUresult result,
+                                const char *operation) {
+  if (isDeviceImageRejection(result)) {
+    return Status::NotSupported(
+        std::string(operation) +
+        " rejected the device image: " + formatDriverError(dispatch, result));
+  }
+  return getDriverCallStatus(dispatch, result, operation);
 }
 
 Status getRuntimeCallStatus(RuntimeDispatch &dispatch, cudaError_t result,
@@ -303,26 +338,77 @@ StatusOr<int> getVersion() {
                                    });
 }
 
+StatusOr<int> getCurrentDeviceComputeCapability() {
+  TIR_ASSIGN_OR_RETURN(
+      CUdevice device,
+      callDriverWithOutput<CUdevice>(
+          "cuCtxGetDevice", [](DriverDispatch &dispatch, CUdevice &device) {
+            return dispatch.ctxGetDevice(&device);
+          }));
+  TIR_ASSIGN_OR_RETURN(
+      int major, callDriverWithOutput<int>(
+                     "cuDeviceGetAttribute",
+                     [device](DriverDispatch &dispatch, int &value) {
+                       return dispatch.deviceGetAttribute(
+                           &value, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR,
+                           device);
+                     }));
+  TIR_ASSIGN_OR_RETURN(
+      int minor, callDriverWithOutput<int>(
+                     "cuDeviceGetAttribute",
+                     [device](DriverDispatch &dispatch, int &value) {
+                       return dispatch.deviceGetAttribute(
+                           &value, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR,
+                           device);
+                     }));
+  return major * 10 + minor;
+}
+
 StatusOr<CUlibrary> loadLibrary(const void *deviceCode) {
-  return callDriverWithOutput<CUlibrary>(
-      "cuLibraryLoadData",
-      [deviceCode](DriverDispatch &dispatch, CUlibrary &library) {
-        return dispatch.libraryLoadData(&library, deviceCode,
-                                        /*jitOptions=*/nullptr,
-                                        /*jitOptionsValues=*/nullptr,
-                                        /*numJitOptions=*/0,
-                                        /*libraryOptions=*/nullptr,
-                                        /*libraryOptionValues=*/nullptr,
-                                        /*numLibraryOptions=*/0);
-      });
+  DriverDispatch &dispatch = getDriverDispatch();
+  if (!dispatch.status.ok()) {
+    return dispatch.status;
+  }
+  CUlibrary library = nullptr;
+  CUresult result = dispatch.libraryLoadData(&library, deviceCode,
+                                             /*jitOptions=*/nullptr,
+                                             /*jitOptionsValues=*/nullptr,
+                                             /*numJitOptions=*/0,
+                                             /*libraryOptions=*/nullptr,
+                                             /*libraryOptionValues=*/nullptr,
+                                             /*numLibraryOptions=*/0);
+  TIR_RETURN_IF_ERROR(
+      getDeviceImageCallStatus(dispatch, result, "cuLibraryLoadData"));
+  return library;
 }
 
 StatusOr<CUkernel> getKernel(CUlibrary library, const char *name) {
-  return callDriverWithOutput<CUkernel>(
-      "cuLibraryGetKernel",
-      [library, name](DriverDispatch &dispatch, CUkernel &kernel) {
-        return dispatch.libraryGetKernel(&kernel, library, name);
-      });
+  DriverDispatch &dispatch = getDriverDispatch();
+  if (!dispatch.status.ok()) {
+    return dispatch.status;
+  }
+  CUkernel kernel = nullptr;
+  CUresult result = dispatch.libraryGetKernel(&kernel, library, name);
+  if (result == CUDA_ERROR_NOT_FOUND) {
+    return Status::NotFound(
+        std::string("cuLibraryGetKernel failed: kernel '") + name +
+        "' was not found: " + formatDriverError(dispatch, result));
+  }
+  TIR_RETURN_IF_ERROR(
+      getDeviceImageCallStatus(dispatch, result, "cuLibraryGetKernel"));
+  return kernel;
+}
+
+StatusOr<CUfunction> getFunction(CUkernel kernel) {
+  DriverDispatch &dispatch = getDriverDispatch();
+  if (!dispatch.status.ok()) {
+    return dispatch.status;
+  }
+  CUfunction function = nullptr;
+  CUresult result = dispatch.kernelGetFunction(&function, kernel);
+  TIR_RETURN_IF_ERROR(
+      getDeviceImageCallStatus(dispatch, result, "cuKernelGetFunction"));
+  return function;
 }
 
 Status unloadLibrary(CUlibrary library) {

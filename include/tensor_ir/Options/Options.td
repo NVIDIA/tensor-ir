@@ -55,8 +55,6 @@ def CompilerDebugOptions : ComponentOptions<"CompilerDebug"> {
                "Path to dump CUDA Tile IR">,
     StringOption<"dumpTileIRBCPath", "dump-tileir-bc",
                "Path to dump Tile IR bytecode">,
-    StringOption<"loadTileIRBCPath", "load-tileir-bc",
-               "Path to load Tile IR bytecode">,
     FlagOption<"printCudaTileIR", "print-cuda-tile-ir",
            "Print CUDA Tile IR">,
   ];
@@ -85,8 +83,9 @@ def AutoGdcInsertionOpt
     : EnumOption<"autoGdcInsertion", "auto-gdc-insertion", AutoGdcInsertionEnum,
                  "None",
                  "Wait before global memory access so the kernel can be "
-                 "launched with Programmatic Dependent Launch (requires CUDA "
-                 "Tile bytecode 13.4 or newer)">;
+                 "launched with Programmatic Dependent Launch (on SM90+, "
+                 "requires CUDA Tile bytecode 13.4 or newer; ignored on older "
+                 "targets)">;
 
 def CodegenOptions : ComponentOptions<"Codegen"> {
   let clCategory = "TensorIR Codegen Options";

@@ -10,6 +10,7 @@
 #include "tensor_ir/Options/BytecodeVersionOptions.h"
 #include "tensor_ir/Options/Options.h"
 #include "tensor_ir/Support/Status.h"
+#include "tensor_ir/Support/TileIRAssembly.h"
 
 #include "mlir/IR/BuiltinOps.h"
 
@@ -35,7 +36,9 @@ namespace mlir::nv_tensor_ir::backend::cuda_tile {
 /// CudaTileCompiler - Compiles TensorIR MLIR to CudaTile artifacts
 class CudaTileCompiler : public ICompiler {
 public:
-  CudaTileCompiler() = default;
+  explicit CudaTileCompiler(
+      TileIRAssemblerProvider assembler = TileIRAssemblerProvider::Automatic)
+      : assembler_(assembler) {}
 
   StatusOr<std::unique_ptr<::tensor_ir::rt::TensorIRArtifact>>
   compile(mlir::ModuleOp module, const CompilerInvocation &options) override;
@@ -51,6 +54,9 @@ public:
   /// The module may also be modified on failure.
   StatusOr<std::vector<::tensor_ir::TileCandidate>>
   analyzeModule(mlir::ModuleOp module, const CompilerInvocation &options);
+
+private:
+  TileIRAssemblerProvider assembler_;
 };
 
 } // namespace mlir::nv_tensor_ir::backend::cuda_tile

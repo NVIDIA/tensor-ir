@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-/// CudaTileRuntimeKernel - Compiled runtime kernel for CudaTile backend
+/// CudaTileRuntimeKernel - Loaded executable for the CudaTile backend
 
 #ifndef TENSOR_IR_RUNTIME_CUDATILE_CUDATILERUNTIMEKERNEL_H
 #define TENSOR_IR_RUNTIME_CUDATILE_CUDATILERUNTIMEKERNEL_H
@@ -13,16 +13,11 @@
 #include "tensor_ir/Support/Status.h"
 
 #include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/SmallVector.h"
-#include "llvm/ADT/StringRef.h"
-#include "llvm/Support/MemoryBuffer.h"
 
 #include "cuda.h"
 #include "cuda_tile/Bytecode/Common/Version.h"
-#include <functional>
 #include <memory>
 #include <optional>
-#include <shared_mutex>
 #include <string>
 
 namespace tensor_ir::rt {
@@ -67,23 +62,36 @@ using RuntimeArgPacker =
 using RuntimeGridComputer =
     ::tensor_ir::rt::GridSizeComputer<RuntimeOperandAccessor>;
 
+/// A loaded CUDA Tile executable: an optional device image loaded as a CUDA
+/// library, plus its native host entrypoint when the artifact has one.
+/// Artifacts without a device image load and execute without CUDA calls.
+///
+/// Objects exist only in the loaded state and are immutable, so every const
+/// method may be called concurrently. The CUDA library and kernel handles are
+/// context-independent: CUDA loads them into each context that launches them,
+/// which can defer part of the loading cost to the first launch in a context.
+/// An executable is valid only on devices with the compute capability it was
+/// loaded for.
 class CudaTileRuntimeKernel : public IRuntimeKernel {
 public:
-  using TileIRFallbackAssembler =
-      std::function<StatusOr<llvm::SmallVector<char, 0>>(
-          llvm::ArrayRef<char>, int deviceComputeCapability)>;
+  /// Loads `artifact` for the current CUDA context's device, querying its
+  /// compute capability through the driver. Rejects a device that is
+  /// incompatible with the artifact's target. TileIR bytecode that the driver
+  /// rejects is assembled for the device by the bundled assembler; other
+  /// driver failures are returned as is. Returns a complete executable or an
+  /// error; partially loaded resources are released before an error is
+  /// returned.
+  /// When a device image is present, the caller must make a CUDA context
+  /// current.
+  static StatusOr<std::unique_ptr<CudaTileRuntimeKernel>>
+  load(std::shared_ptr<const TensorIRArtifact> artifact);
 
-  /// Builds a ready-to-launch kernel from an artifact: initializes the argument
-  /// packer and grid computer from the artifact's layout, so the
-  /// result needs no further setup before initializeRuntimeState()/launch().
-  static StatusOr<IRuntimeKernelPtr>
-  create(std::unique_ptr<TensorIRArtifact> artifact);
+  /// Destroys `kernel` and returns the status of unloading its CUDA library.
+  /// The executable is gone whatever the status; a failure reports only that
+  /// CUDA did not confirm the release. A null kernel is ignored.
+  static Status unload(std::unique_ptr<CudaTileRuntimeKernel> kernel);
 
-  /// Rebuilds a kernel from bytes produced by serializeArtifact(), restoring
-  /// the same launch-readiness as create(), plus the TileIR JIT fallback
-  /// when the artifact carries bytecode.
-  static StatusOr<IRuntimeKernelPtr> deserialize(llvm::MemoryBufferRef bytes);
-
+  /// Unloads the CUDA library and discards the status.
   ~CudaTileRuntimeKernel() override;
 
   Kind getKind() const override { return Kind::CudaTile; }
@@ -93,74 +101,47 @@ public:
     return kernel->getKind() == Kind::CudaTile;
   }
 
-  Status initializeRuntimeState() const override;
-
-  Status unloadRuntimeState() const override;
-
-  Status checkSupport(PackedArgs /*args*/) const override;
+  /// Validates native host arguments against the entrypoint signature. Accepts
+  /// any arguments for artifacts without a native host entrypoint.
+  Status checkSupport(PackedArgs args) const override;
 
   size_t queryWorkspaceSize(PackedArgs /*args*/) const override;
 
   Status launch(PackedArgs args, Workspace workspace,
                 Stream stream) const override;
 
-  bool hasDeviceCode() const { return !activeDeviceCode().empty(); }
-
-  llvm::ArrayRef<char> deviceCode() const { return activeDeviceCode(); }
-
-  bool hasTileIRBytecode() const {
-    static constexpr char kTileIRMagic[] = "\x7fTileIR\x00";
-    llvm::ArrayRef<char> code = activeDeviceCode();
-    return llvm::StringRef(code.data(), code.size())
-        .starts_with(llvm::StringRef(kTileIRMagic, sizeof(kTileIRMagic) - 1));
-  }
+  /// Launch device code with arguments already packed by an embedding runtime.
+  Status launchDevice(GridDims grid, llvm::ArrayRef<void *> parameters,
+                      Stream stream) const;
 
   const std::string &name() const override {
     return artifact_->getKernelName();
   }
 
-  const std::string &funcName() const { return artifact_->getFuncName(); }
-
   const TensorIRArtifact &getArtifact() const { return *artifact_; }
 
 private:
   explicit CudaTileRuntimeKernel(
-      std::unique_ptr<const TensorIRArtifact> artifact);
+      std::shared_ptr<const TensorIRArtifact> artifact);
 
-  Status initializeDeviceState() const;
+  CudaTileRuntimeKernel(const CudaTileRuntimeKernel &) = delete;
+  CudaTileRuntimeKernel &operator=(const CudaTileRuntimeKernel &) = delete;
 
-  void setGridComputer(std::unique_ptr<RuntimeGridComputer> computer) {
-    gridComputer_ = std::move(computer);
-  }
+  /// Loads the device code for a device with `deviceComputeCapability`.
+  Status loadDeviceCode(int deviceComputeCapability);
 
-  /// Set when the artifact carries TileIR bytecode, for the case the CUDA
-  /// driver can't JIT it directly.
-  void setTileIRFallbackAssembler(TileIRFallbackAssembler assembler) {
-    tileIRFallbackAssembler_ = std::move(assembler);
-  }
+  /// Loads `code` as a CUDA library and resolves the artifact's kernel.
+  Status loadLibrary(llvm::ArrayRef<char> code, bool forceCompilation = false);
 
-  /// The original binary, unless a TileIR fallback JIT has since replaced
-  /// it (fallbackCubin_ non-empty), in which case that takes precedence.
-  /// The artifact's own binary is never mutated -- it stays the immutable
-  /// compile product.
-  llvm::ArrayRef<char> activeDeviceCode() const {
-    if (!fallbackCubin_.empty()) {
-      return llvm::ArrayRef<char>(fallbackCubin_);
-    }
-    return std::visit(
-        [](const auto &b) { return llvm::ArrayRef<char>(b.bytes); },
-        artifact_->getBinary());
-  }
+  /// Releases the host entrypoint and unloads the CUDA library. Clears the
+  /// handles before unloading, so the object never retains a handle whose
+  /// release was attempted.
+  Status releaseResources();
 
-  std::unique_ptr<const TensorIRArtifact> artifact_;
-  mutable llvm::SmallVector<char, 0> fallbackCubin_;
-  TileIRFallbackAssembler tileIRFallbackAssembler_;
-
-  mutable std::shared_mutex stateMutex_;
-  mutable std::unique_ptr<NativeHostModule> hostModule_;
-
-  mutable CUlibrary lib_ = nullptr;
-  mutable CUkernel kernel_ = nullptr;
+  std::shared_ptr<const TensorIRArtifact> artifact_;
+  std::unique_ptr<NativeHostModule> hostModule_;
+  CUlibrary library_ = nullptr;
+  CUkernel kernel_ = nullptr;
 
   /// Packs arguments according to the artifact's compiled signature.
   RuntimeArgPacker argPacker_;

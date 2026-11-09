@@ -17,11 +17,26 @@ namespace driver {
 /// Return the CUDA driver version encoded as major * 1000 + minor * 10.
 StatusOr<int> getVersion();
 
-/// Load CUDA device code through the CUDA Library API.
+/// Return the current context's device compute capability as major * 10 + minor.
+/// The caller must make a CUDA context current.
+StatusOr<int> getCurrentDeviceComputeCapability();
+
+/// Load CUDA device code through the CUDA Library API. Returns NotSupported
+/// when the driver rejects the device image, for example because it cannot
+/// parse or JIT compile it, NotInitialized when the CUDA driver library is
+/// unavailable, and CudaError for other failures.
 StatusOr<CUlibrary> loadLibrary(const void *deviceCode);
 
-/// Resolve a kernel by name from a loaded CUDA library.
+/// Resolve a kernel by name from a loaded CUDA library. Returns NotFound when
+/// the library has no kernel with that name, NotSupported when the driver
+/// rejects the device image while loading the kernel lazily, and CudaError for
+/// other failures.
 StatusOr<CUkernel> getKernel(CUlibrary library, const char *name);
+
+/// Resolve a kernel's function in the current context, forcing compilation.
+/// Returns NotSupported for device-image rejections and CudaError for other
+/// failures. The caller must make the target context current.
+StatusOr<CUfunction> getFunction(CUkernel kernel);
 
 /// Unload a CUDA library.
 Status unloadLibrary(CUlibrary library);

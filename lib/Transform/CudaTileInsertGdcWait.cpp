@@ -13,6 +13,7 @@
 /// `gdc_launch_dependents_tko` does not count: it releases dependent grids but
 /// does not order this kernel's own memory accesses after the preceding grid.
 
+#include "tensor_ir/Options/BytecodeVersionOptions.h"
 #include "tensor_ir/Transform/Passes.h"
 
 #include "mlir/IR/Dominance.h"
@@ -83,67 +84,102 @@ LogicalResult threadWaitTokenToGlobalMemoryAccess(OpBuilder &builder,
       });
 }
 
+} // namespace
+
+/// Insert a single wait before the first global-memory access of `entryOp`
+/// unless the entry already waits or performs no global-memory access. Reject
+/// unsupported bytecode targets before inserting or preserving a wait.
+static LogicalResult insertGdcWait(cuda_tile::EntryOp entryOp,
+                                   cuda_tile::BytecodeVersion version) {
+  cuda_tile::GdcWaitTkoOp explicitWait;
+  bool hasGlobalMemoryAccess = false;
+  entryOp.walk([&](Operation *op) {
+    if (auto waitOp = dyn_cast<cuda_tile::GdcWaitTkoOp>(op)) {
+      explicitWait = waitOp;
+      return WalkResult::interrupt();
+    }
+    hasGlobalMemoryAccess |= isGlobalMemoryAccess(op);
+    return WalkResult::advance();
+  });
+  if (!explicitWait && !hasGlobalMemoryAccess) {
+    return success();
+  }
+
+  auto minimumVersion = cuda_tile::BytecodeVersion::fromVersion(13, 4);
+  assert(minimumVersion && "CUDA Tile bytecode 13.4 must be supported");
+  if (version < *minimumVersion) {
+    Operation *diagnosticOp =
+        explicitWait ? explicitWait.getOperation() : entryOp.getOperation();
+    return diagnosticOp->emitError() << "gdc_wait_tko requires CUDA Tile "
+                                        "bytecode 13.4 or newer; target is "
+                                     << version.toString();
+  }
+  if (explicitWait) {
+    return success();
+  }
+
+  Block &entryBlock = entryOp.getBody().front();
+  Operation *waitInsertionPoint = entryBlock.getTerminator();
+  for (Operation &op : entryBlock) {
+    if (findFirstGlobalMemoryAccess(&op)) {
+      waitInsertionPoint = &op;
+      break;
+    }
+  }
+
+  OpBuilder builder(entryOp.getContext());
+  builder.setInsertionPoint(waitInsertionPoint);
+  auto waitOp = cuda_tile::GdcWaitTkoOp::create(
+      builder, waitInsertionPoint->getLoc(),
+      cuda_tile::TokenType::get(builder.getContext()),
+      /*token=*/Value());
+
+  DominanceInfo dominanceInfo(entryOp);
+  SmallVector<Operation *> memoryOps;
+  entryOp.walk<WalkOrder::PreOrder>([&](Operation *op) {
+    if (op != waitOp && isGlobalMemoryAccess(op) &&
+        dominanceInfo.dominates(waitOp.getOperation(), op)) {
+      memoryOps.push_back(op);
+    }
+  });
+
+  if (memoryOps.empty()) {
+    waitOp.emitOpError()
+        << "dominates no global memory access despite one being present";
+    return failure();
+  }
+
+  for (Operation *memoryOp : memoryOps) {
+    Operation *isolatedAncestor =
+        memoryOp->getParentWithTrait<OpTrait::IsIsolatedFromAbove>();
+    if (isolatedAncestor && isolatedAncestor != entryOp.getOperation()) {
+      memoryOp->emitOpError()
+          << "is nested under isolated op '" << isolatedAncestor->getName()
+          << "' and cannot depend on the automatic PDL wait";
+      return failure();
+    }
+    if (failed(threadWaitTokenToGlobalMemoryAccess(builder, memoryOp,
+                                                   waitOp.getResultToken()))) {
+      return failure();
+    }
+  }
+  return success();
+}
+
+namespace {
 struct CudaTileInsertGdcWaitPass
     : public impl::CudaTileInsertGdcWaitPassBase<CudaTileInsertGdcWaitPass> {
+  using Base::Base;
+
   void runOnOperation() override {
     cuda_tile::EntryOp entryOp = getOperation();
-
-    bool hasExplicitWait = false;
-    bool hasGlobalMemoryAccess = false;
-    entryOp.walk([&](Operation *op) {
-      hasExplicitWait |= isa<cuda_tile::GdcWaitTkoOp>(op);
-      hasGlobalMemoryAccess |= isGlobalMemoryAccess(op);
-      return hasExplicitWait && hasGlobalMemoryAccess ? WalkResult::interrupt()
-                                                      : WalkResult::advance();
-    });
-    if (hasExplicitWait || !hasGlobalMemoryAccess) {
-      return;
-    }
-
-    Block &entryBlock = entryOp.getBody().front();
-    Operation *waitInsertionPoint = entryBlock.getTerminator();
-    for (Operation &op : entryBlock) {
-      if (findFirstGlobalMemoryAccess(&op)) {
-        waitInsertionPoint = &op;
-        break;
-      }
-    }
-
-    OpBuilder builder(entryOp.getContext());
-    builder.setInsertionPoint(waitInsertionPoint);
-    auto waitOp = cuda_tile::GdcWaitTkoOp::create(
-        builder, waitInsertionPoint->getLoc(),
-        cuda_tile::TokenType::get(builder.getContext()),
-        /*token=*/Value());
-
-    DominanceInfo dominanceInfo(entryOp);
-    SmallVector<Operation *> memoryOps;
-    entryOp.walk<WalkOrder::PreOrder>([&](Operation *op) {
-      if (op != waitOp && isGlobalMemoryAccess(op) &&
-          dominanceInfo.dominates(waitOp.getOperation(), op)) {
-        memoryOps.push_back(op);
-      }
-    });
-
-    if (memoryOps.empty()) {
-      waitOp.emitOpError()
-          << "dominates no global memory access despite one being present";
+    auto version = backend::cuda_tile::resolveBytecodeVersion(bytecodeVersion);
+    if (!version.ok()) {
+      entryOp.emitError() << version.status().message();
       return signalPassFailure();
     }
-
-    for (Operation *memoryOp : memoryOps) {
-      Operation *isolatedAncestor =
-          memoryOp->getParentWithTrait<OpTrait::IsIsolatedFromAbove>();
-      if (isolatedAncestor && isolatedAncestor != entryOp.getOperation()) {
-        memoryOp->emitOpError()
-            << "is nested under isolated op '" << isolatedAncestor->getName()
-            << "' and cannot depend on the automatic PDL wait";
-        return signalPassFailure();
-      }
-      if (failed(threadWaitTokenToGlobalMemoryAccess(
-              builder, memoryOp, waitOp.getResultToken()))) {
-        return signalPassFailure();
-      }
+    if (failed(insertGdcWait(entryOp, *version))) {
+      return signalPassFailure();
     }
   }
 };

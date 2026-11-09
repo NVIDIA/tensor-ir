@@ -12,10 +12,10 @@
 #include "tensor_ir/Support/TileIRAssembly.h"
 
 #include "mlir/Pass/PassManager.h"
+#include "mlir/Support/Timing.h"
 
 #include "llvm/ADT/SmallString.h"
 #include "llvm/Support/FileSystem.h"
-#include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -80,34 +80,26 @@ CudaTileCompiler::compile(mlir::ModuleOp module,
       createUniqueReproducerDir(options.debug.reproducerDir);
 
   const auto &debug = effectiveInvocation.debug;
-  auto frontendOr =
-      compiler::cuda_tile::lowerTensorIRToCudaTile(module, effectiveInvocation);
+  mlir::DefaultTimingManager timingManager;
+  timingManager.setEnabled(debug.enableTiming);
+  auto timing = timingManager.getRootScope().nest("compile");
+  std::function<void(mlir::ModuleOp)> onTensorIRReady;
+  auto frontendOr = compiler::cuda_tile::lowerTensorIRToCudaTile(
+      module, effectiveInvocation, &timing, std::move(onTensorIRReady));
   if (failed(frontendOr)) {
     return Status::CompilationError(
         "Failed to lower TensorIR to CudaTile dialect");
   }
   compiler::cuda_tile::CudaTileFrontendResult frontend = std::move(*frontendOr);
-  bool usesPDL = frontend.usesPDL;
 
+  std::string remarksYaml;
   llvm::SmallVector<char, 0> tileirBytecode;
   TIR_ASSIGN_OR_RETURN(
       auto bytecodeVersion,
       resolveBytecodeVersion(options.cudaTile.bytecodeVersion));
-  if (usesPDL) {
-    auto minimumPDLVersion =
-        mlir::cuda_tile::BytecodeVersion::fromVersion(13, 4);
-    assert(minimumPDLVersion && "CUDA Tile bytecode 13.4 must be supported");
-    if (bytecodeVersion < *minimumPDLVersion) {
-      return Status::InvalidArgument(
-          "auto-gdc-insertion=conservative requires CUDA Tile bytecode 13.4 "
-          "or newer");
-    }
-  }
-  std::optional<mlir::cuda_tile::BytecodeVersion> runtimeBytecodeVersion =
-      bytecodeVersion;
   llvm::raw_svector_ostream os(tileirBytecode);
   if (failed(mlir::cuda_tile::writeBytecode(os, frontend.cudaTileModule,
-                                            *runtimeBytecodeVersion))) {
+                                            bytecodeVersion))) {
     return Status::CompilationError("Failed to write tile-ir bytecode");
   }
 
@@ -123,52 +115,25 @@ CudaTileCompiler::compile(mlir::ModuleOp module,
     }
   }
 
-  if (!debug.loadTileIRBCPath.empty()) {
-    auto bufOrErr = llvm::MemoryBuffer::getFile(debug.loadTileIRBCPath,
-                                                /*IsText=*/false);
-    if (!bufOrErr) {
-      return Status::CompilationError("Cannot load Tile IR bytecode from '" +
-                                      debug.loadTileIRBCPath +
-                                      "': " + bufOrErr.getError().message());
-    }
-    llvm::StringRef bc = (*bufOrErr)->getBuffer();
-    tileirBytecode.assign(bc.begin(), bc.end());
-    // This file's bytecode version is unknown (it wasn't written by
-    // writeBytecode() above); the assembler and the runtime fallback
-    // assembler both still work without it -- they recover the version from
-    // the bytecode's own contents -- but the version-aware driver
-    // compatibility diagnostic on failure needs a known version, so that
-    // diagnostic won't be available for this artifact.
-    runtimeBytecodeVersion = std::nullopt;
-    // The loaded bytecode may not match the generated CUDA Tile IR inspected
-    // above. Falling back to ordinary stream serialization is always safe.
-    usesPDL = false;
-  }
-
-  // The binary starts out as the TileIR bytecode just produced above (with
-  // whatever version -- possibly unknown, if the load-from-disk debug path
-  // ran) -- unless artifactKind asks for a cubin, in which case it's
-  // assembled into a real cubin below regardless of whether the version is
-  // known.
   auto compiledTarget = options.getKernelSmTarget();
   if (failed(compiledTarget)) {
     return Status::InvalidArgument("Invalid target SM '" +
                                    options.deviceTarget.kernelTarget + "'");
   }
-  ::tensor_ir::rt::Binary binary = ::tensor_ir::rt::TileIRBytecode{
-      std::move(tileirBytecode), runtimeBytecodeVersion};
+  ::tensor_ir::rt::DeviceImage binary = ::tensor_ir::rt::TileIRBytecode{
+      std::move(tileirBytecode), bytecodeVersion};
   TIR_ASSIGN_OR_RETURN(auto filters,
                        resolveRemarkFilters(options.optimizationRemarks));
-  std::string remarksYaml;
   if (options.cudaTile.artifactKind == ArtifactKind::Cubin ||
       filters.isEnabled()) {
     const auto &tileirBinary =
         std::get<::tensor_ir::rt::TileIRBytecode>(binary);
     llvm::raw_string_ostream remarksStream(remarksYaml);
+    auto assemblyTiming = timing.nest("Assemble CUDA Tile bytecode");
     TIR_ASSIGN_OR_RETURN(
-        auto cubin,
-        assembleTileIRToCubin(tileirBinary.bytes, *compiledTarget,
-                              runtimeBytecodeVersion, options, remarksStream));
+        auto cubin, assembleTileIRToCubin(tileirBinary.bytes, *compiledTarget,
+                                          bytecodeVersion, options,
+                                          remarksStream, assembler_));
     if (cubin && options.cudaTile.artifactKind == ArtifactKind::Cubin) {
       binary = ::tensor_ir::rt::Cubin{std::move(*cubin)};
     }
@@ -204,8 +169,9 @@ CudaTileCompiler::compile(mlir::ModuleOp module,
   }
   return ::tensor_ir::rt::TensorIRArtifact::create(
       frontend.runtimeKernelName, frontend.entryFunctionName, std::move(binary),
-      *compiledTarget, std::move(frontend.argLayout), staticGrid, usesPDL,
-      std::move(hostModule), std::move(entrypointName), std::move(remarksYaml));
+      *compiledTarget, std::move(frontend.argLayout), staticGrid,
+      frontend.usesPDL, std::move(hostModule), std::move(entrypointName),
+      std::move(remarksYaml));
 }
 
 //===----------------------------------------------------------------------===//

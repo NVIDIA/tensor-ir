@@ -59,6 +59,7 @@ add_tensor_ir_library(NVTensorIRTransform
   CudaTileDialect
   MLIRTargetLLVMIRExport
   NVTensorIR::Analysis
+  NVTensorIR::CompilerOptions
   NVTensorIR::Dialect
   NVTensorIR::Utils
 )

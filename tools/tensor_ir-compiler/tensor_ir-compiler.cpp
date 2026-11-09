@@ -16,7 +16,6 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/Support/Casting.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Format.h"
@@ -94,44 +93,36 @@ StatusOr<std::unique_ptr<ParsedModule>> parseModule(llvm::StringRef inputFile) {
   return std::make_unique<ParsedModule>(std::move(context), std::move(module));
 }
 
-StatusOr<IRuntimeKernelPtr> compileModule(ICompiler &compiler,
-                                          mlir::ModuleOp module,
-                                          const ToolInvocation &invocation) {
+StatusOr<std::shared_ptr<const TensorIRArtifact>>
+compileModule(ICompiler &compiler, mlir::ModuleOp module,
+              const ToolInvocation &invocation) {
   llvm::outs() << "  Compiling...\n";
   TIR_ASSIGN_OR_RETURN(auto artifact,
                        compiler.compile(module, invocation.invocation));
-  return CudaTileRuntimeKernel::create(std::move(artifact));
+  return std::shared_ptr<const TensorIRArtifact>(std::move(artifact));
 }
 
-Status dumpArtifact(IRuntimeKernel &runtimeKernel,
+Status dumpArtifact(const TensorIRArtifact &artifact,
                     const ToolInvocation &invocation) {
   if (invocation.toolDebugOptions.dumpArtifactPath.empty()) {
     return Status::Ok();
   }
 
-  auto *tileRuntimeKernel =
-      llvm::dyn_cast<CudaTileRuntimeKernel>(&runtimeKernel);
-  if (!tileRuntimeKernel) {
-    return Status::InvalidArgument(
-        "Failed to dump artifact: runtime kernel is not a CudaTile runtime "
-        "kernel");
-  }
-  if (!tileRuntimeKernel->hasDeviceCode()) {
-    return Status::InvalidArgument(
-        "Failed to dump artifact: runtime kernel has no CudaTile device code");
-  }
-
   std::error_code error;
-  llvm::raw_fd_ostream artifactOut(invocation.toolDebugOptions.dumpArtifactPath,
-                                   error, llvm::sys::fs::OF_None);
-  if (error) {
-    return Status::InvalidArgument(
-        "Failed to open artifact path " +
-        invocation.toolDebugOptions.dumpArtifactPath + ": " + error.message());
+  const auto &image = artifact.getDeviceImage();
+  if (image) {
+    llvm::raw_fd_ostream artifactOut(
+        invocation.toolDebugOptions.dumpArtifactPath, error,
+        llvm::sys::fs::OF_None);
+    if (error) {
+      return Status::InvalidArgument(
+          "Failed to open artifact path " +
+          invocation.toolDebugOptions.dumpArtifactPath + ": " +
+          error.message());
+    }
+    llvm::ArrayRef<char> deviceCode = artifact.getDeviceImageBytes();
+    artifactOut.write(deviceCode.data(), deviceCode.size());
   }
-  artifactOut.write(tileRuntimeKernel->deviceCode().data(),
-                    tileRuntimeKernel->deviceCode().size());
-  artifactOut.close();
 
   std::string metadataPath =
       invocation.toolDebugOptions.dumpArtifactPath + ".meta";
@@ -140,19 +131,25 @@ Status dumpArtifact(IRuntimeKernel &runtimeKernel,
     return Status::InvalidArgument("Failed to open artifact metadata path " +
                                    metadataPath + ": " + error.message());
   }
-  metadataOut << "format="
-              << (tileRuntimeKernel->hasTileIRBytecode() ? "cuda_tile_bytecode"
-                                                         : "cubin")
-              << "\n";
-  metadataOut << "runtime_kernel_name=" << tileRuntimeKernel->name() << "\n";
-  metadataOut << "kernel_name=" << tileRuntimeKernel->funcName() << "\n";
+  metadataOut << "has_device_image=" << (image ? "true" : "false") << "\n";
+  if (image) {
+    metadataOut << "format="
+                << (std::holds_alternative<TileIRBytecode>(*image)
+                        ? "cuda_tile_bytecode"
+                        : "cubin")
+                << "\n";
+  }
+  metadataOut << "runtime_kernel_name=" << artifact.getKernelName() << "\n";
+  metadataOut << "kernel_name=" << artifact.getFuncName() << "\n";
   llvm::StringRef runtimeApi =
-      "cuLibraryLoadData,cuLibraryGetKernel,cuLaunchKernelEx";
+      image ? "cuLibraryLoadData,cuLibraryGetKernel,cuLaunchKernelEx" : "";
   metadataOut << "runtime_api=" << runtimeApi << "\n";
   metadataOut.close();
 
-  llvm::outs() << "  Wrote CudaTile artifact: "
-               << invocation.toolDebugOptions.dumpArtifactPath << "\n";
+  if (image) {
+    llvm::outs() << "  Wrote CudaTile artifact: "
+                 << invocation.toolDebugOptions.dumpArtifactPath << "\n";
+  }
   llvm::outs() << "  Wrote CudaTile artifact metadata: " << metadataPath
                << "\n";
   return Status::Ok();
@@ -335,16 +332,18 @@ void printBenchmarkResults(const BenchmarkResults &results,
                << " us/iter  (wall - GPU = arg packing + launch)\n";
 }
 
-StatusOr<OutputResults> runOnDevice(IRuntimeKernel &runtimeKernel,
-                                    ReferenceGraph &graph,
-                                    const ToolInvocation &invocation) {
+StatusOr<OutputResults>
+runOnDevice(std::shared_ptr<const TensorIRArtifact> artifact,
+            ReferenceGraph &graph, const ToolInvocation &invocation) {
   TIR_ASSIGN_OR_RETURN(
       DeviceRun deviceRun,
       DeviceRun::create(graph.getInputTensors(), graph.getOutputTensors()));
   llvm::ArrayRef<Any> args = deviceRun.args();
   PackedArgs packedArgs(args.data(), args.size());
 
-  TIR_RETURN_IF_ERROR(runtimeKernel.initializeRuntimeState());
+  TIR_ASSIGN_OR_RETURN(std::unique_ptr<CudaTileRuntimeKernel> loaded,
+                       CudaTileRuntimeKernel::load(std::move(artifact)));
+  IRuntimeKernel &runtimeKernel = *loaded;
   TIR_RETURN_IF_ERROR(runWarmups(runtimeKernel, packedArgs));
   TIR_ASSIGN_OR_RETURN(auto benchmarkResults,
                        benchmark(runtimeKernel, packedArgs,
@@ -358,6 +357,7 @@ StatusOr<OutputResults> runOnDevice(IRuntimeKernel &runtimeKernel,
   if (invocation.toolDebugOptions.verbose) {
     printDeviceTensors(deviceRun);
   }
+  TIR_RETURN_IF_ERROR(CudaTileRuntimeKernel::unload(std::move(loaded)));
 
   printBenchmarkResults(benchmarkResults, invocation);
   return outputResults;
@@ -407,9 +407,9 @@ Status processInputFile(llvm::StringRef inputFile,
                         const ToolInvocation &invocation, ICompiler &compiler) {
   TIR_ASSIGN_OR_RETURN(auto parsedModule, parseModule(inputFile));
   TIR_ASSIGN_OR_RETURN(
-      auto runtimeKernel,
+      auto artifact,
       compileModule(compiler, *parsedModule->module, invocation));
-  TIR_RETURN_IF_ERROR(dumpArtifact(*runtimeKernel, invocation));
+  TIR_RETURN_IF_ERROR(dumpArtifact(*artifact, invocation));
 
   llvm::outs() << "  Compiled successfully\n";
   if (!invocation.toolTestOptions.launch &&
@@ -432,7 +432,7 @@ Status processInputFile(llvm::StringRef inputFile,
 
   llvm::outs() << "  Running on device...\n";
   TIR_ASSIGN_OR_RETURN(auto outputResults,
-                       runOnDevice(*runtimeKernel, graph, invocation));
+                       runOnDevice(std::move(artifact), graph, invocation));
 
   if (!invocation.toolTestOptions.outputFile.empty()) {
     TIR_RETURN_IF_ERROR(

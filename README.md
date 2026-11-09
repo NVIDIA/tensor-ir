@@ -146,7 +146,8 @@ option list and defaults, run `build/bin/tensor_ir-compiler --help`.
 **General:**
 - `--verbose` - Enable verbose output
 - `--dump-artifact=<path>` - Write compiled CUDA Tile device code to `<path>`
-  and metadata to `<path>.meta`
+  and metadata to `<path>.meta`. Artifacts without device code emit only
+  metadata, with `has_device_image=false`.
 
 **Compilation:**
 - `--dump-ir=<path>` - Dump lowered CUDA Tile dialect MLIR
@@ -352,12 +353,21 @@ artifact = nv_tensor_ir.compile(module, options=options)
 ```
 
 Compilation and deserialization return an `Artifact`, the Python counterpart
-of C++ `TensorIRArtifact`. They do not load host or device code. Calling
+of C++ `TensorIRArtifact`. Its optional device image contains either TileIR
+bytecode or a cubin. `artifact.get_bytecode()` returns those bytes, or `None`
+when no device kernel is needed. Host code and argument metadata remain part
+of an artifact without a device image.
+
+Compilation and deserialization do not load host or device code. Calling
 `artifact.load()` creates an independently owned `RuntimeKernel` and initializes
-its host and device state before returning. Loading may compile device bytecode
-or fail if the artifact targets an incompatible GPU. Use a context
+its host and device state before returning. With a device image, the caller
+must make the target device's CUDA context current. Loading may compile device
+bytecode or fail if the artifact targets an incompatible GPU. Use a context
 manager or `kernel.destroy()` to unload it. Destroying the artifact does not
 invalidate kernels already loaded from it.
+
+Artifacts without a device image load and execute their host code when present
+and validate arguments without querying CUDA devices or launching a kernel.
 
 A compiled `artifact` can be serialized and written to disk, so a separate
 runtime process can load and launch it later without depending on the
@@ -373,6 +383,9 @@ with open("add_op.tirartifact", "wb") as f:
 # Runtime process: deserialize the artifact, then explicitly load its code.
 with open("add_op.tirartifact", "rb") as f:
     artifact = nv_tensor_ir.Artifact.deserialize(f.read())
+a = torch.randn((8, 8), device="cuda", dtype=torch.float32)
+b = torch.randn_like(a)
+out = torch.empty_like(a)
 with artifact.load() as kernel:
     kernel.launch(a, b, out)
 ```

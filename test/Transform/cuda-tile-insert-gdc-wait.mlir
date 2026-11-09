@@ -1,6 +1,15 @@
-// RUN: tensor_ir-opt %s --split-input-file \
+// RUN: split-file %s %t
+// RUN: tensor_ir-opt %t/insertion.mlir --split-input-file \
 // RUN:   --pass-pipeline='builtin.module(cuda_tile.module(cuda_tile.entry(tir-cuda-tile-insert-gdc-wait)))' \
 // RUN:   | FileCheck %s
+// RUN: tensor_ir-opt %t/insertion.mlir --split-input-file \
+// RUN:   --pass-pipeline='builtin.module(cuda_tile.module(cuda_tile.entry(tir-cuda-tile-insert-gdc-wait{bytecode-version=13.4})))' \
+// RUN:   | FileCheck %s
+// RUN: tensor_ir-opt %t/old-bytecode.mlir --split-input-file --verify-diagnostics \
+// RUN:   --pass-pipeline='builtin.module(cuda_tile.module(cuda_tile.entry(tir-cuda-tile-insert-gdc-wait{bytecode-version=13.3})))' \
+// RUN:   -o /dev/null
+
+//--- insertion.mlir
 
 // The wait is placed before the first global-memory access, and its token
 // reaches every access it dominates: directly when the access has no token and
@@ -137,6 +146,35 @@ cuda_tile.module @no_global_memory {
   entry @kernel(%x: tile<f32>) {
     // CHECK-NOT: gdc_wait_tko
     %sq = mulf %x, %x rounding<nearest_even> : tile<f32>
+    return
+  }
+}
+
+//--- old-bytecode.mlir
+
+cuda_tile.module @automatic_wait {
+  // expected-error@+1 {{gdc_wait_tko requires CUDA Tile bytecode 13.4 or newer; target is 13.3}}
+  entry @kernel(%ptr: tile<ptr<f32>>, %x: tile<f32>) {
+    %tok = store_ptr_tko weak %ptr, %x : tile<ptr<f32>>, tile<f32> -> token
+    return
+  }
+}
+
+// -----
+
+cuda_tile.module @explicit_wait {
+  entry @kernel() {
+    // expected-error@+1 {{gdc_wait_tko requires CUDA Tile bytecode 13.4 or newer; target is 13.3}}
+    %wait = gdc_wait_tko -> token
+    return
+  }
+}
+
+// -----
+
+// Older bytecode is valid when no wait is needed.
+cuda_tile.module @no_global_memory {
+  entry @kernel() {
     return
   }
 }

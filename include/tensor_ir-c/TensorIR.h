@@ -294,9 +294,14 @@ typedef struct MlirTensorIRArtifact {
   void *ptr;
 } MlirTensorIRArtifact;
 
-/// An owning loaded runtime kernel. Delete each non-null handle exactly once
-/// with mlirTensorIRRuntimeKernelDestroy. Loading retains an independent copy
-/// of the artifact, so the original artifact can be destroyed immediately.
+/// An owning loaded runtime kernel. Destroy each non-null handle exactly once
+/// with mlirTensorIRRuntimeKernelDestroy. The kernel shares ownership of the
+/// immutable artifact it was loaded from, so the artifact handle can be
+/// destroyed immediately.
+/// Launches are asynchronous: keep the kernel alive until the work it
+/// submitted has completed and every CUDA graph that captured one of its
+/// launches has been destroyed. Runtime operations on one kernel may run
+/// concurrently.
 typedef struct MlirTensorIRRuntimeKernel {
   void *ptr;
 } MlirTensorIRRuntimeKernel;
@@ -325,7 +330,8 @@ MLIR_CAPI_EXPORTED MlirLogicalResult mlirTensorIRArtifactGetRemarks(
     MlirStringCallback errorCallback, void *errorUserData);
 
 /// Send the original device binary to callback (required). The binary string
-/// borrows storage valid only during the callback. Rejects a null artifact.
+/// borrows storage valid only during the callback. Returns failure without a
+/// diagnostic when no device image is present. Rejects a null artifact.
 MLIR_CAPI_EXPORTED MlirLogicalResult mlirTensorIRArtifactGetBytecode(
     MlirTensorIRArtifact artifact, MlirStringCallback callback, void *userData,
     MlirStringCallback errorCallback, void *errorUserData);
@@ -341,16 +347,23 @@ MLIR_CAPI_EXPORTED MlirLogicalResult mlirTensorIRArtifactSerialize(
 MLIR_CAPI_EXPORTED MlirTensorIRArtifact mlirTensorIRArtifactDeserialize(
     MlirStringRef bytes, MlirStringCallback errorCallback, void *errorUserData);
 
-/// Copy the artifact into a new runtime kernel and initialize host and device
-/// state. Returns a ready-to-launch kernel, or null on failure (including null
-/// input). The artifact remains valid and can be loaded more than once.
+/// Load the artifact's host and device code for the current CUDA device into a
+/// new runtime kernel that shares ownership of the artifact. Returns a
+/// ready-to-launch kernel, or null on failure (including null input or an
+/// incompatible device). The artifact remains valid and can be loaded more
+/// than once. With a device image, the caller must make a context for the
+/// target device current. Artifacts without an image load only their host code,
+/// when present, without querying CUDA devices or loading device code.
 MLIR_CAPI_EXPORTED MlirTensorIRRuntimeKernel
 mlirTensorIRArtifactLoad(MlirTensorIRArtifact artifact,
                          MlirStringCallback errorCallback, void *errorUserData);
 
-/// Unload and destroy the runtime kernel. A null handle is ignored.
-MLIR_CAPI_EXPORTED void
-mlirTensorIRRuntimeKernelDestroy(MlirTensorIRRuntimeKernel kernel);
+/// Unload and destroy the runtime kernel. The handle is invalid after the call
+/// whatever the result; a failure reports only that CUDA did not confirm the
+/// release of the kernel's resources. A null handle is ignored.
+MLIR_CAPI_EXPORTED MlirLogicalResult mlirTensorIRRuntimeKernelDestroy(
+    MlirTensorIRRuntimeKernel kernel, MlirStringCallback errorCallback,
+    void *errorUserData);
 
 /// Runtime operations reject null kernel handles. Arguments and workspace
 /// borrow caller-owned storage for the duration of the call. Output pointers
@@ -367,8 +380,9 @@ mlirTensorIRRuntimeKernelQueryWorkspaceSize(MlirTensorIRRuntimeKernel kernel,
                                             MlirStringCallback errorCallback,
                                             void *errorUserData);
 
-/// Launch on stream (null selects the default stream). Workspace may be null
-/// when its size is zero. No implicit loading is performed.
+/// Submit the kernel to stream (null selects the default stream). Success means
+/// the launch was submitted, not that it completed. Workspace may be null when
+/// its size is zero.
 MLIR_CAPI_EXPORTED MlirLogicalResult mlirTensorIRRuntimeKernelLaunch(
     MlirTensorIRRuntimeKernel kernel, MlirTensorIRPackedArgs args,
     void *workspaceData, size_t workspaceSize, void *stream,
