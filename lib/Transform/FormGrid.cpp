@@ -59,6 +59,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <numeric>
 #include <optional>
 
 namespace mlir::nv_tensor_ir {
@@ -386,6 +387,43 @@ struct LogicalDescriptor {
   IntegerAttr alignment;
 };
 
+/// Return TensorIR's physical storage width. Boolean tensors remain
+/// byte-addressable, while four-bit element types retain their packed width.
+static uint64_t getStorageBitWidth(Type elementType) {
+  uint64_t bitWidth = elementType.getIntOrFloatBitWidth();
+  return bitWidth == 1 ? 8 : bitWidth;
+}
+
+/// Derive the guaranteed byte alignment after a logical element offset without
+/// multiplying the offset by the element bit width. A sub-byte origin that is
+/// not byte-addressable conservatively has alignment one.
+static int64_t getByteAlignmentAfterElementOffset(int64_t baseAlignment,
+                                                  int64_t elementOffset,
+                                                  uint64_t elementBitWidth) {
+  constexpr uint64_t kBitsPerByte = 8;
+  if (baseAlignment <= 1 || elementBitWidth == 0) {
+    return 1;
+  }
+
+  uint64_t offsetMagnitude =
+      elementOffset < 0 ? static_cast<uint64_t>(-(elementOffset + 1)) + 1
+                        : static_cast<uint64_t>(elementOffset);
+  uint64_t bitGroup = std::gcd(elementBitWidth, kBitsPerByte);
+  uint64_t elementsPerByteGroup = kBitsPerByte / bitGroup;
+  if (offsetMagnitude % elementsPerByteGroup != 0) {
+    return 1;
+  }
+
+  // Each complete group advances bytesPerGroup bytes. Factor its gcd with the
+  // base alignment first so offsetGroups * bytesPerGroup never overflows.
+  uint64_t offsetGroups = offsetMagnitude / elementsPerByteGroup;
+  uint64_t bytesPerGroup = elementBitWidth / bitGroup;
+  uint64_t alignment = static_cast<uint64_t>(baseAlignment);
+  uint64_t byteFactor = std::gcd(alignment, bytesPerGroup);
+  uint64_t groupFactor = std::gcd(alignment / byteFactor, offsetGroups);
+  return static_cast<int64_t>(byteFactor * groupFactor);
+}
+
 /// Decode a TensorSourceAttr's CuTe layout into concrete OpFoldResult sizes and
 /// strides.
 ///
@@ -442,13 +480,9 @@ decodeLogicalDescriptor(TensorSourceAttr source, const BoundaryAccess &access,
            << " unused dynamic descriptor value(s)";
   }
 
-  int64_t alignment = access.alignment.getInt();
-  unsigned elementBytes =
-      std::max(1u, access.elementType.getIntOrFloatBitWidth() / 8);
-  int64_t offsetBytes = source.getOffset() * elementBytes;
-  if (offsetBytes != 0) {
-    alignment = std::gcd(alignment, std::abs(offsetBytes));
-  }
+  int64_t alignment = getByteAlignmentAfterElementOffset(
+      access.alignment.getInt(), source.getOffset(),
+      getStorageBitWidth(access.elementType));
   return LogicalDescriptor{builder.getIndexAttr(source.getOffset()),
                            std::move(sizes), std::move(strides),
                            builder.getI64IntegerAttr(alignment)};
@@ -1301,15 +1335,11 @@ private:
                                    : getAsOpFoldResult(coordinates[axis]));
       }
       // descriptor.alignment already accounts for the static source offset.
-      // Every step adds scanStride elements (also for reverse scans), so the
-      // view origin retains the gcd of that byte stride and its alignment.
-      // Factor out the element-byte gcd to avoid overflowing stride * bytes.
-      int64_t alignment = descriptor.alignment.getInt();
-      int64_t elementBytes =
-          std::max(1u, access.elementType.getIntOrFloatBitWidth() / 8);
-      int64_t byteAlignment = std::gcd(alignment, elementBytes);
-      alignment = byteAlignment *
-                  std::gcd(alignment / byteAlignment, input.getScanStride());
+      // Every step adds scanStride elements (also for reverse scans), so use
+      // the alignment after one stride as the guarantee shared by all steps.
+      int64_t alignment = getByteAlignmentAfterElementOffset(
+          descriptor.alignment.getInt(), input.getScanStride(),
+          getStorageBitWidth(access.elementType));
       descriptor.offset = offset;
       descriptor.alignment = builder.getI64IntegerAttr(alignment);
       Value tile = createTiledLoad(builder, loc, access, descriptor, indices,
