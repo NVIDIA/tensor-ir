@@ -40,8 +40,10 @@ public:
 
     // Handle scalar constants (e.g. "constant 0.0 : f32").
     if (!isa<RankedTensorType>(op.getType())) {
-      auto tileType =
-          cast<ShapedType>(getTypeConverter()->convertType(op.getType()));
+      auto tileType = getTileType({}, op.getType());
+      if (!tileType) {
+        return rewriter.notifyMatchFailure(op, "invalid scalar constant tile");
+      }
       auto literal = dyn_cast_or_null<DenseTypedElementsAttr>(
           fromScalarLiteral(tileType, op.getValue()));
       if (!literal) {
@@ -56,8 +58,10 @@ public:
     if (auto denseAttr = dyn_cast<DenseElementsAttr>(op.getValue());
         denseAttr && denseAttr.isSplat()) {
       auto tileType =
-          cast<ShapedType>(getTypeConverter()->convertType(op.getType()))
-              .clone(state.getTileShape());
+          getTileType(state.getTileShape(), getElementTypeOrSelf(op.getType()));
+      if (!tileType) {
+        return rewriter.notifyMatchFailure(op, "invalid splat constant tile");
+      }
       auto literal = dyn_cast_or_null<DenseTypedElementsAttr>(
           fromSplatLiteral(tileType, denseAttr));
       if (!literal) {
@@ -109,16 +113,23 @@ public:
     // Pre-rewrite legality: the splat input must be scalar.
     MLIR_RETURN_IF_ERROR(validateSplatOpLowerable(op));
 
-    // The converted input is the tile form of the (scalar) splat input.
-    auto inputType = cast<ShapedType>(adaptor.getInput().getType());
+    auto input = state.getTile(op->getOpOperand(0), adaptor.getInput());
+    if (failed(input)) {
+      return rewriter.notifyMatchFailure(op,
+                                         "expected a converted scalar tile");
+    }
+    auto inputType = cast<cuda_tile::TileType>(input->getType());
 
     // Use iteration space shape for the resulting tile type.
-    assert(isa<cuda_tile::TileType>(inputType) && "expected tile type");
-    ShapedType tileType = inputType.clone(state.getTileShape());
+    auto tileType =
+        getTileType(state.getTileShape(), inputType.getElementType());
+    if (!tileType) {
+      return rewriter.notifyMatchFailure(op, "invalid splat result tile");
+    }
 
     // Handle splat of a constant.
-    auto constantOp = dyn_cast_if_present<cuda_tile::ConstantOp>(
-        adaptor.getInput().getDefiningOp());
+    auto constantOp =
+        dyn_cast_if_present<cuda_tile::ConstantOp>(input->getDefiningOp());
     if (constantOp) {
       auto literal = cast<DenseTypedElementsAttr>(
           constantOp.getValue().resizeSplat(tileType));
@@ -133,10 +144,13 @@ public:
 
     // Handle splat of an input (reshape + broadcast).
     SmallVector<int64_t> unitShape(tileType.getShape().size(), 1);
-    ShapedType unitType = inputType.clone(unitShape);
+    auto unitType = getTileType(unitShape, inputType.getElementType());
+    if (!unitType) {
+      return rewriter.notifyMatchFailure(op, "invalid splat unit tile");
+    }
 
-    Value reshaped = cuda_tile::ReshapeOp::create(rewriter, op.getLoc(),
-                                                  unitType, adaptor.getInput());
+    Value reshaped =
+        cuda_tile::ReshapeOp::create(rewriter, op.getLoc(), unitType, *input);
     rewriter.replaceOpWithNewOp<cuda_tile::BroadcastOp>(op, tileType, reshaped);
     return success();
   }
@@ -181,11 +195,10 @@ Value buildExp(OpBuilder &rewriter, Location loc, Value tile,
 class PointwiseOpConversion
     : public OpTraitConversionPattern<OpTrait::Elementwise> {
 public:
-  PointwiseOpConversion(ConversionState &state,
-                        const TypeConverter &typeConverter, MLIRContext *ctx,
+  PointwiseOpConversion(ConversionState &state, MLIRContext *ctx,
                         bool enableExperimentalCudaTileOps,
                         cuda_tile::BytecodeVersion targetBytecodeVersion)
-      : OpTraitConversionPattern(typeConverter, ctx), state(state),
+      : OpTraitConversionPattern(ctx), state(state),
         enableExperimentalCudaTileOps(enableExperimentalCudaTileOps),
         targetBytecodeVersion(targetBytecodeVersion) {}
 
@@ -201,21 +214,20 @@ public:
     SmallVector<Value> operands;
     operands.reserve(convertedOperands.size());
     for (auto [source, converted] :
-         llvm::zip_equal(op->getOperands(), convertedOperands)) {
-      if (converted.size() != 1) {
-        return rewriter.notifyMatchFailure(
-            op, "expected one converted value per operand");
+         llvm::zip_equal(op->getOpOperands(), convertedOperands)) {
+      auto value = state.getTile(source, converted);
+      if (failed(value)) {
+        return rewriter.notifyMatchFailure(op,
+                                           "expected a converted operand tile");
       }
-      Value value = converted.front();
-      operands.push_back(isa<RankedTensorType>(source.getType())
-                             ? state.getTile(value)
-                             : value);
+      operands.push_back(*value);
     }
 
-    auto convertedType = cast<cuda_tile::TileType>(
-        getTypeConverter()->convertType(op->getResult(0).getType()));
-    auto resultType = cuda_tile::TileType::get(state.getTileShape(),
-                                               convertedType.getElementType());
+    auto resultType = getTileType(
+        state.getTileShape(), getElementTypeOrSelf(op->getResult(0).getType()));
+    if (!resultType) {
+      return rewriter.notifyMatchFailure(op, "invalid pointwise result tile");
+    }
     return lowerPointwiseOp(op, operands, resultType, rewriter,
                             enableExperimentalCudaTileOps,
                             targetBytecodeVersion);
@@ -411,8 +423,6 @@ LogicalResult validateSplatOpLowerable(SplatOp op) {
 /// performs depend on the converted tile type and iteration-space tile shape,
 /// so they remain inline in `ConstantOpConversion::matchAndRewrite`.
 LogicalResult validateConstantOpLowerable(ConstantOp op) {
-  // Scalar constants are handled by the pattern's scalar literal path; their
-  // legality depends on the converted tile type, so defer to the pattern.
   if (!isa<RankedTensorType>(op.getType())) {
     return success();
   }
@@ -431,13 +441,11 @@ LogicalResult validateConstantOpLowerable(ConstantOp op) {
 
 void registerPointwisePatterns(
     RewritePatternSet &patterns, ConversionState &state,
-    const TypeConverter &typeConverter, bool enableExperimentalCudaTileOps,
+    bool enableExperimentalCudaTileOps,
     cuda_tile::BytecodeVersion targetBytecodeVersion) {
   MLIRContext *ctx = patterns.getContext();
-  patterns.add<ConstantOpConversion, SplatOpConversion>(state, typeConverter,
-                                                        ctx);
-  patterns.add<PointwiseOpConversion>(state, typeConverter, ctx,
-                                      enableExperimentalCudaTileOps,
+  patterns.add<ConstantOpConversion, SplatOpConversion>(state, ctx);
+  patterns.add<PointwiseOpConversion>(state, ctx, enableExperimentalCudaTileOps,
                                       targetBytecodeVersion);
 }
 

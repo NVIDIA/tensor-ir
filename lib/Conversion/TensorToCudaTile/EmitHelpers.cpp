@@ -65,6 +65,58 @@ createOptimizationHints(MLIRContext *ctx, ArrayRef<NamedAttribute> hintAttrs) {
 
 } // namespace
 
+Type convertElementType(MLIRContext *context, Type type) {
+  auto integerType = dyn_cast<IntegerType>(type);
+  if (!integerType || integerType.isSignless()) {
+    return type;
+  }
+  return IntegerType::get(context, integerType.getWidth());
+}
+
+cuda_tile::TileType getTileType(ArrayRef<int64_t> shape, Type elementType) {
+  MLIRContext *context = elementType.getContext();
+  return cuda_tile::TileType::getChecked(
+      [&] {
+        // Verifiers require an active diagnostic, but conversion queries must
+        // not report errors. Abandon it before the verifier adds its message.
+        auto diagnostic = emitError(UnknownLoc::get(context));
+        diagnostic.abandon();
+        return diagnostic;
+      },
+      context,
+      shape, convertElementType(context, elementType));
+}
+
+LogicalResult validateTileType(Location loc, ArrayRef<int64_t> shape,
+                               Type elementType) {
+  return success(static_cast<bool>(cuda_tile::TileType::getChecked(
+      [&] { return emitError(loc); }, loc.getContext(),
+      shape, convertElementType(loc.getContext(), elementType))));
+}
+
+LogicalResult validateFP4Representable(Operation *op) {
+  if (isa<ReduceOp, ReduceUDOp>(op) &&
+      llvm::any_of(op->getOperandTypes(), [](Type type) {
+        return isa<Float4E2M1FNType>(getElementTypeOrSelf(type));
+      })) {
+    return op->emitError("FP4 reductions require scalar combine values that "
+                         "CUDA Tile cannot represent");
+  }
+  SmallVector<Value> values(op->getResults());
+  for (Region &region : op->getRegions()) {
+    for (Block &block : region) {
+      llvm::append_range(values, block.getArguments());
+    }
+  }
+  for (Value value : values) {
+    if (isa<Float4E2M1FNType>(value.getType())) {
+      return emitError(value.getLoc())
+             << "scalar FP4 values cannot be represented as CUDA Tile tiles";
+    }
+  }
+  return success();
+}
+
 /// Create floating-point constant.
 Value createConstant(OpBuilder &rewriter, Location loc, ShapedType type,
                      double value) {

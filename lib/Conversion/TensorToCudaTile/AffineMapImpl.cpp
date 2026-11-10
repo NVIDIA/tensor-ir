@@ -22,11 +22,18 @@
 #include "cuda_tile/Dialect/CudaTile/IR/Attributes.h"
 #include "cuda_tile/Dialect/CudaTile/IR/Ops.h"
 #include "cuda_tile/Dialect/CudaTile/IR/Types.h"
+#include <numeric>
 
 #define DEBUG_TYPE "convert-tensor-to-cuda-tile-affine-map"
 
 using namespace mlir;
 using namespace mlir::nv_tensor_ir;
+using namespace mlir::nv_tensor_ir::tensor_to_cuda_tile;
+
+static constexpr StringLiteral kMissingIterationSpaceMessage =
+    "Iteration space map not found for affine map codegen. Please run "
+    "\"discover-iteration-space-info\" pass to discover the iteration space "
+    "map.";
 
 namespace {
 
@@ -343,21 +350,6 @@ static size_t processTensorDescriptor(
   return numArgsConsumed;
 }
 
-/// Strips unrealized conversion casts from a value.
-///
-/// The conversion infra converts the Tensor IR tensor to a pointer tile type by
-/// default. Since the actual reaching converted value is a shaped tile, it will
-/// introduce an unrealized conversion op from cuda.tile<XxYxZxelmType> to
-/// cuda.tile<ptr<elmType>>. We skip over the unrealized conversion op and use
-/// the value directly.
-static Value stripUnrealizedConversionCast(Value value) {
-  if (auto unrealCast =
-          dyn_cast_or_null<UnrealizedConversionCastOp>(value.getDefiningOp())) {
-    return unrealCast.getOperand(0);
-  }
-  return value;
-}
-
 /// Get default memory alignment for a given tensor element type.
 static int64_t getDefaultAlignment(Type tensorElementType) {
   if (auto intType = dyn_cast<IntegerType>(tensorElementType)) {
@@ -582,6 +574,60 @@ getTileSizesForIterSpaceMap(AffineMap iterSpaceMap,
   // between SmallVector<int64_t, 4> (from compose) and SmallVector<int64_t>
   // which fails on GCC 11.2+ due to stricter template type checking.
   return {opTileSizes.begin(), opTileSizes.end()};
+}
+
+/// Compute a result's scheduled tile shape, using unit extents for unit tensor
+/// dimensions.
+static SmallVector<int64_t>
+getComputeTileSizes(Operation *op, ArrayRef<int32_t> iterSpaceTileSizes) {
+  auto map = op->getAttrOfType<AffineMapAttr>(
+      TensorIRDialect::getIterSpaceMapAttrName());
+  assert(map && "expected iteration-space map");
+  auto shape =
+      getTileSizesForIterSpaceMap(map.getAffineMap(), iterSpaceTileSizes);
+  if (auto tensorType = dyn_cast<ShapedType>(op->getResult(0).getType())) {
+    for (size_t i = 0;
+         i < shape.size() && i < static_cast<size_t>(tensorType.getRank());
+         ++i) {
+      if (tensorType.getDimSize(i) == 1) {
+        shape[i] = 1;
+      }
+    }
+  }
+  return shape;
+}
+
+enum class PartitionViewPadding { None, Zero };
+
+/// Construct the partition view type that tiles `tensorViewType` for an
+/// iteration-space map. Partition extents are capped to each statically known
+/// tensor dimension. Returns a null type after reporting through `emitError`
+/// when the type is invalid.
+static cuda_tile::PartitionViewType getPartitionViewType(
+    function_ref<InFlightDiagnostic()> emitError,
+    cuda_tile::TensorViewType tensorViewType, AffineMap iterSpaceMap,
+    ArrayRef<int32_t> iterSpaceTileSizes, PartitionViewPadding padding) {
+  MLIRContext *ctx = tensorViewType.getContext();
+  auto shape = getTileSizesForIterSpaceMap(iterSpaceMap, iterSpaceTileSizes);
+  for (auto [index, size] : llvm::enumerate(tensorViewType.getShape())) {
+    if (!ShapedType::isDynamic(size)) {
+      shape[index] = std::min(shape[index], size);
+    }
+  }
+  SmallVector<int32_t> dimMap(shape.size());
+  std::iota(dimMap.begin(), dimMap.end(), 0);
+  cuda_tile::PaddingValueAttr paddingValue;
+  if (padding == PartitionViewPadding::Zero) {
+    paddingValue =
+        cuda_tile::PaddingValueAttr::get(ctx, cuda_tile::PaddingValue::zero);
+  }
+  auto tileShape = DenseI32ArrayAttr::get(ctx, convertInt64ToI32(shape));
+  if (failed(cuda_tile::PartitionViewType::verifyInvariants(
+          emitError, tileShape, tensorViewType, dimMap, paddingValue))) {
+    return {};
+  }
+  return cuda_tile::PartitionViewType::get(ctx, tileShape, tensorViewType,
+                                           dimMap, paddingValue);
 }
 
 //===----------------------------------------------------------------------===//
@@ -850,9 +896,9 @@ public:
   /// CUDA Tile function.
   LogicalResult computeCudaTileInOutTensorDescriptors(
       nv_tensor_ir::GraphOp graphOp, FunctionType origFuncType,
-      Block *tensorIREntryBlock, cuda_tile::EntryOp entryOp,
+      ArrayRef<Value> tensorIRArgs, cuda_tile::EntryOp entryOp,
       TypeConverter::SignatureConversion &signatureConversion,
-      ArrayAttr tensorIRArgAttrs, ArrayAttr tensorIRResAttrs);
+      ArrayAttr tensorIRArgAttrs);
 
   /// Cache and reuse the GetTileBlockIdOp.
   cuda_tile::GetTileBlockIdOp getGetTileBlockIdOp() const;
@@ -872,11 +918,9 @@ public:
   const CudaTileTensorDescriptor *
   findDescriptorForInput(Value inputTensor) const;
 
-  /// Get the tile value for an operand. If the original operand is an input
-  /// tensor pointer, return the loaded tile from the descriptor. Otherwise,
-  /// return the converted adaptor operand (stripping unrealized conversion
-  /// casts if needed).
-  Value getOperandTile(Value adaptorOperand) const;
+  /// Resolve graph inputs through their descriptors and intermediate values
+  /// through the conversion driver's SSA mapping.
+  FailureOr<Value> getOperandTile(OpOperand &operand, ValueRange mapped) const;
 
   /// Iteration space utilities.
   AffineMap getIterSpaceMapForValue(Value value) const;
@@ -938,6 +982,10 @@ public:
 
   /// Holds kernel-level information that is common across all iteration spaces.
   KernelInfo kernelInfo;
+
+  /// Signature descriptors of the graph's arguments and results.
+  SmallVector<TensorDescriptor> argumentDescriptors;
+  SmallVector<TensorDescriptor> resultDescriptors;
 
   /// Per-iteration-space dimension information. Each iteration space may have
   /// different dimension sizes, tile counts, and tiling loops.
@@ -1001,6 +1049,8 @@ void TensorToCudaTileConversionState::clear() {
   tensorViewToDescriptorMap.clear();
   threadToIterSpaceMapping = ThreadToIterSpaceMapping();
   kernelInfo = KernelInfo();
+  argumentDescriptors.clear();
+  resultDescriptors.clear();
   iterSpaceDimInfos.clear();
   iterSpaceDimInsertPoints.clear();
   persistenceStrategy.reset();
@@ -1027,9 +1077,9 @@ TensorToCudaTileConversionState::getOutputTensorDescriptors() {
 LogicalResult
 TensorToCudaTileConversionState::computeCudaTileInOutTensorDescriptors(
     nv_tensor_ir::GraphOp graphOp, FunctionType origFuncType,
-    Block *tensorIREntryBlock, cuda_tile::EntryOp entryOp,
+    ArrayRef<Value> tensorIRArgs, cuda_tile::EntryOp entryOp,
     TypeConverter::SignatureConversion &signatureConversion,
-    ArrayAttr tensorIRArgAttrs, ArrayAttr tensorIRResAttrs) {
+    ArrayAttr tensorIRArgAttrs) {
 
   auto cudaTileArgs = entryOp.getArguments();
   size_t numInputs = origFuncType.getNumInputs();
@@ -1046,16 +1096,7 @@ TensorToCudaTileConversionState::computeCudaTileInOutTensorDescriptors(
   // Compute input tensor descriptors.
   //===--------------------------------------------------------------------===//
 
-  auto argumentDescriptors =
-      getTensorDescriptors(graphOp.getArgumentTypes(), tensorIRArgAttrs);
-  if (failed(argumentDescriptors)) {
-    return graphOp.emitError(
-        "failed to get tensor descriptors for input tensors");
-  }
-
-  // Get the original Tensor IR block arguments.
-  auto tensorIRArgs = tensorIREntryBlock->getArguments();
-  assert(tensorIRArgs.size() == argumentDescriptors->size() &&
+  assert(tensorIRArgs.size() == argumentDescriptors.size() &&
          "Number of graph arguments must match number of tensor descriptors");
 
   size_t lastArgEnd = 0;
@@ -1094,16 +1135,13 @@ TensorToCudaTileConversionState::computeCudaTileInOutTensorDescriptors(
       }
     }
     if (!iterSpaceMap) {
-      return graphOp.emitError(
-          "Iteration space map not found for affine map codegen. Please run "
-          "\"discover-iteration-space-info\" pass to discover the iteration "
-          "space map.");
+      return graphOp.emitError(kMissingIterationSpaceMessage);
     }
 
     // Get the original Tensor IR argument.
     Value tensorIRArg = tensorIRArgs[tensorIdx];
 
-    const TensorDescriptor &descriptor = (*argumentDescriptors)[tensorIdx];
+    const TensorDescriptor &descriptor = argumentDescriptors[tensorIdx];
     TensorDescriptorStaticMetadata metadata =
         getTensorDescriptorStaticMetadata(descriptor);
 
@@ -1125,20 +1163,13 @@ TensorToCudaTileConversionState::computeCudaTileInOutTensorDescriptors(
   // Compute output tensor descriptors.
   //===--------------------------------------------------------------------===//
 
-  auto resultDescriptors =
-      getTensorDescriptors(graphOp.getResultTypes(), tensorIRResAttrs);
-  if (failed(resultDescriptors)) {
-    return graphOp.emitError(
-        "failed to get tensor descriptors for output tensors");
-  }
-
   // Get the result values from the results operation.
   auto resultsOp =
       cast<nv_tensor_ir::ResultsOp>(entryOp.getBody().back().back());
   ValueRange returnValues = resultsOp.getOperands();
   assert(returnValues.size() == origFuncType.getNumResults() &&
          "Graph return value count mismatch");
-  assert(returnValues.size() == resultDescriptors->size() &&
+  assert(returnValues.size() == resultDescriptors.size() &&
          "Number of graph results must match number of tensor descriptors");
 
   size_t outputArgIdx = lastArgEnd;
@@ -1153,7 +1184,7 @@ TensorToCudaTileConversionState::computeCudaTileInOutTensorDescriptors(
     int32_t iterSpaceId = getIterSpaceIdForValue(returnValue);
     assert(iterSpaceMap && "Iteration space map not found for input tensor");
 
-    const TensorDescriptor &descriptor = (*resultDescriptors)[tensorIdx];
+    const TensorDescriptor &descriptor = resultDescriptors[tensorIdx];
     TensorDescriptorStaticMetadata metadata =
         getTensorDescriptorStaticMetadata(descriptor);
 
@@ -1251,15 +1282,29 @@ TensorToCudaTileConversionState::findDescriptorForInput(
   return nullptr;
 }
 
-Value TensorToCudaTileConversionState::getOperandTile(
-    Value adaptorOperand) const {
-  Value operand = stripUnrealizedConversionCast(adaptorOperand);
-  if (isa<BlockArgument>(operand)) {
-    if (auto *descriptor = findDescriptorForInput(operand)) {
+FailureOr<Value>
+TensorToCudaTileConversionState::getOperandTile(OpOperand &operand,
+                                                ValueRange mapped) const {
+  Value source = operand.get();
+  if (isa<BlockArgument>(source) && isa<RankedTensorType>(source.getType())) {
+    if (auto *descriptor = findDescriptorForInput(source)) {
+      return descriptor->getLoadedTile();
+    }
+    return failure();
+  }
+  // A folded alias of a graph input (e.g. a same-type convert) keeps its
+  // original result but maps to the input's pointer/size/stride ABI values.
+  if (!mapped.empty()) {
+    if (auto *descriptor = findDescriptorForInput(mapped.front());
+        descriptor && descriptor->isInput()) {
       return descriptor->getLoadedTile();
     }
   }
-  return operand;
+  if (mapped.size() != 1 ||
+      !isa<cuda_tile::TileType>(mapped.front().getType())) {
+    return failure();
+  }
+  return mapped.front();
 }
 
 void TensorToCudaTileConversionState::setInsertPointForIterSpaceDim(
@@ -1391,32 +1436,27 @@ void StaticPersistenceStrategy::createReturnOp(OpBuilder &builder, Location loc,
 /// descriptor arguments: pointer, dimension sizes and strides.
 ///
 /// \param numDynamicStrides Number of dynamic strides from stride attribute.
-LogicalResult functionArgumentConverter(Type argType,
-                                        const TypeConverter &typeConverter,
-                                        SmallVectorImpl<Type> &result,
-                                        int numDynamicStrides) {
-
-  // Convert input type to CUDA Tile type.
-  auto converted =
-      dyn_cast_or_null<cuda_tile::TileType>(typeConverter.convertType(argType));
-  if (!converted) {
-    return failure();
-  }
-
-  // Handle non-tensor type (e.g. a scalar).
+static LogicalResult functionArgumentConverter(Type argType,
+                                               SmallVectorImpl<Type> &result,
+                                               int numDynamicStrides) {
   auto tensorTy = dyn_cast<RankedTensorType>(argType);
   if (!tensorTy) {
-    result.push_back(converted);
+    if (!isa<FloatType, IntegerType>(argType)) {
+      return failure();
+    }
+    auto scalarType = getTileType({}, argType);
+    if (!scalarType) {
+      return failure();
+    }
+    result.push_back(scalarType);
     return success();
   }
 
-  // Tensor IR tensor type: expand into descriptor arguments.
+  // Tensor arguments use a pointer/size/stride ABI independent of compute tiles.
   MLIRContext *ctx = tensorTy.getContext();
-
-  // Convert pointer type.
-  auto ptrType = cuda_tile::PointerType::get(converted.getElementType());
-  auto ptrTileTy =
-      cuda_tile::TileType::get(/*shape=*/llvm::ArrayRef<int64_t>{}, ptrType);
+  Type elementType = convertElementType(ctx, tensorTy.getElementType());
+  auto ptrType = cuda_tile::PointerType::get(elementType);
+  auto ptrTileTy = cuda_tile::TileType::get(ArrayRef<int64_t>{}, ptrType);
   result.push_back(ptrTileTy);
 
   int numSizeArgs = countDynamicDimensions(tensorTy.getShape());
@@ -1442,11 +1482,11 @@ LogicalResult functionArgumentConverter(Type argType,
 /// dynamic strides independently from dynamic shape dimensions.
 /// When hasExplicitStride is false, strides are computed from sizes at runtime
 /// (row-major default), so no stride args are added to the signature.
-Type convertGraphOpSignature(FunctionType funcTy,
-                             const TypeConverter &typeConverter,
-                             ArrayRef<TensorDescriptor> argDescriptors,
-                             ArrayRef<TensorDescriptor> resDescriptors,
-                             TypeConverter::SignatureConversion &result) {
+static Type
+convertGraphOpSignature(FunctionType funcTy,
+                        ArrayRef<TensorDescriptor> argDescriptors,
+                        ArrayRef<TensorDescriptor> resDescriptors,
+                        TypeConverter::SignatureConversion &result) {
 
   LLVM_DEBUG(llvm::dbgs() << "Converting GraphOp signature with "
                           << funcTy.getNumInputs() << " inputs and "
@@ -1465,8 +1505,7 @@ Type convertGraphOpSignature(FunctionType funcTy,
           });
     }
 
-    if (failed(functionArgumentConverter(argType, typeConverter, converted,
-                                         numStrideArgs))) {
+    if (failed(functionArgumentConverter(argType, converted, numStrideArgs))) {
       return {};
     }
 
@@ -1486,8 +1525,7 @@ Type convertGraphOpSignature(FunctionType funcTy,
           });
     }
 
-    if (failed(functionArgumentConverter(resType, typeConverter, converted,
-                                         numStrideArgs))) {
+    if (failed(functionArgumentConverter(resType, converted, numStrideArgs))) {
       return {};
     }
 
@@ -1645,16 +1683,12 @@ class TensorToCudaTileConversionPattern : public OpConversionPattern<OpTy> {
 
 public:
   TensorToCudaTileConversionPattern(
-      TensorToCudaTileConversionState &conversionState,
-      const TypeConverter &typeConverter, MLIRContext *ctx)
-      : OpConversionPattern<OpTy>(typeConverter, ctx),
-        conversionState(conversionState) {}
+      TensorToCudaTileConversionState &conversionState, MLIRContext *ctx)
+      : OpConversionPattern<OpTy>(ctx), conversionState(conversionState) {}
 
 protected:
   TensorToCudaTileConversionState &conversionState;
 };
-
-enum class PartitionViewPadding { None, Zero };
 
 static cuda_tile::MakePartitionViewOp
 buildPartitionView(ConversionPatternRewriter &rewriter,
@@ -1768,6 +1802,7 @@ generateTensorViews(ConversionPatternRewriter &rewriter,
   // Generate a tensor view for each tensor argument.
   for (auto &descriptor : conversionState.getInOutTensorDescriptors()) {
     BlockArgument tensorPtr = descriptor.getCudaTilePtr();
+    Location loc = descriptor.getTensorIRTensor().getLoc();
 
     auto tileTy = dyn_cast<cuda_tile::TileType>(tensorPtr.getType());
     if (!tileTy || !isa<cuda_tile::PointerType>(tileTy.getElementType())) {
@@ -1782,11 +1817,11 @@ generateTensorViews(ConversionPatternRewriter &rewriter,
     if (alignment <= 0) {
       alignment = tensor_to_cuda_tile::kDefaultPointerAlignment;
     }
-    Value alignedPtr = applyAlignmentIfNeeded(rewriter, tensorPtr.getLoc(),
-                                              tensorPtr, elemType, alignment);
+    Value alignedPtr =
+        applyAlignmentIfNeeded(rewriter, loc, tensorPtr, elemType, alignment);
 
-    DynamicTensorViewOperands dynamicOperands = buildDynamicTensorViewOperands(
-        rewriter, tensorPtr.getLoc(), descriptor);
+    DynamicTensorViewOperands dynamicOperands =
+        buildDynamicTensorViewOperands(rewriter, loc, descriptor);
 
     // Create tensor view with aligned pointer.
     auto viewType = cuda_tile::TensorViewType::get(
@@ -1794,8 +1829,8 @@ generateTensorViews(ConversionPatternRewriter &rewriter,
         descriptor.getStaticStrides());
 
     Value tensorView = cuda_tile::MakeTensorViewOp::create(
-        rewriter, tensorPtr.getLoc(), viewType, alignedPtr,
-        dynamicOperands.sizes, dynamicOperands.strides);
+        rewriter, loc, viewType, alignedPtr, dynamicOperands.sizes,
+        dynamicOperands.strides);
     descriptor.setTensorView(tensorView);
 
     conversionState.mapTensorViewToDescriptor(tensorView, &descriptor);
@@ -2017,12 +2052,8 @@ TensorToCudaTileConversionState::getOpUnionIterSpaceMap(Operation *op) const {
     }
   };
 
-  // Set to true the dimensions used by the inputs. We need to skip unrealized
-  // conversion casts and retrieve the iteration space map from the original
-  // operand.
   for (Value operand : op->getOperands()) {
-    Value origOperand = stripUnrealizedConversionCast(operand);
-    auto iterSpaceMap = getIterSpaceMapForValue(origOperand);
+    auto iterSpaceMap = getIterSpaceMapForValue(operand);
     setUsedDims(iterSpaceMap);
   }
 
@@ -2073,46 +2104,21 @@ buildPartitionView(ConversionPatternRewriter &rewriter,
   }
 
   Value tensorView = tensorDescr.getTensorView();
-  auto tensorViewTy = cast<cuda_tile::TensorViewType>(tensorView.getType());
-  MLIRContext *ctx = tensorView.getContext();
   Location loc = tensorView.getLoc();
 
   const auto &iterSpaceTileSizes = conversionState.kernelInfo.tileSizes;
   assert(!iterSpaceTileSizes.empty() &&
          "Tile sizes should always be computed by computeOptimalTileSizes");
 
-  AffineMap iterSpaceMap = tensorDescr.getIterSpaceMap();
-  SmallVector<int64_t> tensorTileSizes =
-      getTileSizesForIterSpaceMap(iterSpaceMap, iterSpaceTileSizes);
-
-  // Cap tile sizes to actual tensor dimensions
-  auto tensorSizes = tensorDescr.getStaticSizes();
-  size_t tensorRank = tensorDescr.getRank();
-  for (size_t i = 0; i < tensorRank; ++i) {
-    // Only cap if dimension is static (not dynamic)
-    if (tensorSizes[i] != cuda_tile::TensorViewType::kDynamic) {
-      tensorTileSizes[i] =
-          std::min(tensorTileSizes[i], static_cast<int64_t>(tensorSizes[i]));
-    }
-  }
-
-  auto tileSizesAttr =
-      DenseI32ArrayAttr::get(ctx, convertInt64ToI32(tensorTileSizes));
-  SmallVector<int32_t> dimMap(tensorRank);
-  for (size_t i = 0; i < tensorRank; ++i) {
-    dimMap[i] = static_cast<int32_t>(i);
-  }
-
-  cuda_tile::PaddingValueAttr paddingValue;
-  if (useZeroPadding) {
-    paddingValue =
-        cuda_tile::PaddingValueAttr::get(ctx, cuda_tile::PaddingValue::zero);
-  }
-  auto partitionTy = cuda_tile::PartitionViewType::get(
-      ctx, tileSizesAttr, tensorViewTy, dimMap, paddingValue);
+  // validateAffineTileShapes verifies this type before conversion starts.
+  auto partitionTy = getPartitionViewType(
+      [&] { return emitError(loc); },
+      cast<cuda_tile::TensorViewType>(tensorView.getType()),
+      tensorDescr.getIterSpaceMap(), iterSpaceTileSizes, padding);
+  assert(partitionTy && "expected a validated partition view type");
 
   return cuda_tile::MakePartitionViewOp::create(rewriter, loc, partitionTy,
-                                                tensorDescr.getTensorView());
+                                                tensorView);
 }
 
 static LogicalResult computeAddressAndTileSizesForLoadOrStore(
@@ -2277,7 +2283,10 @@ static LogicalResult computeAddressAndTileSizesForLoadOrStore(
   }
 
   auto tileSizes = convertInt32ToI64(partViewOp.getType().getTileShape());
-  tileType = cuda_tile::TileType::get(tileSizes, tensorViewTy.getElementType());
+  tileType = getTileType(tileSizes, tensorViewTy.getElementType());
+  if (!tileType) {
+    return failure();
+  }
 
   LLVM_DEBUG({
     llvm::dbgs() << llvm::indent(4) << "Partition view: " << partViewOp << "\n";
@@ -2540,9 +2549,10 @@ static ThreadToIterSpaceMapping computeThreadToIterSpaceMapping(
 
   // TODO: This is just a special-case for matmul operations that sets the
   // reduction dimension to be unmapped. This should be reimplemented based on
-  // operation properties.
+  // operation properties. Without an iteration space there is no reduction
+  // dimension; validateAffineTileShapes rejects such a matmul.
   graphOp.walk([&](Operation *op) -> WalkResult {
-    if (isa<nv_tensor_ir::MatmulOp>(op)) {
+    if (isa<nv_tensor_ir::MatmulOp>(op) && iterSpaceRank > 0) {
       threadToIterSpaceMapping.setDimMapping(
           iterSpaceRank - 1, ThreadToIterSpaceMapping::kUnmappedIterSpaceDim);
     }
@@ -2964,22 +2974,6 @@ public:
              << graphOp.getGraphBody().getBlocks().size() << " blocks";
     }
 
-    // Get stride info from graph attributes for stride-aware signature
-    // conversion. Also check which args have explicit stride attributes.
-    auto argDescriptors = getTensorDescriptors(graphOp.getArgumentTypes(),
-                                               graphOp.getAllArgAttrs());
-    if (failed(argDescriptors)) {
-      return graphOp.emitError(
-          "Failed to get tensor descriptors for input tensors");
-    }
-
-    auto resDescriptors = getTensorDescriptors(graphOp.getResultTypes(),
-                                               graphOp.getAllResultAttrs());
-    if (failed(resDescriptors)) {
-      return graphOp.emitError(
-          "Failed to get tensor descriptors for output tensors");
-    }
-
     // Convert the function signature using custom converter that expands tensor
     // arguments into non-aggregate descriptor arguments and moves outputs to
     // arguments. Use stride-aware overload for correct dynamic stride handling.
@@ -2989,8 +2983,8 @@ public:
     TypeConverter::SignatureConversion signatureConversion(
         origFuncType.getNumInputs());
     auto convFuncType = convertGraphOpSignature(
-        origFuncType, *getTypeConverter(), *argDescriptors, *resDescriptors,
-        signatureConversion);
+        origFuncType, conversionState.argumentDescriptors,
+        conversionState.resultDescriptors, signatureConversion);
 
     if (!convFuncType) {
       return graphOp.emitError("Failed to convert graph signature");
@@ -3001,11 +2995,6 @@ public:
       llvm::dbgs() << "  Converted function type: " << convFuncType << "\n";
     });
 
-    // Initialize iteration-space info and tile sizes for this graph BEFORE
-    // moving the region.
-    MLIR_RETURN_IF_ERROR(
-        computeKernelInfoAndTileSizes(graphOp, conversionState));
-
     LLVM_DEBUG({
       llvm::dbgs() << "Iteration space IDs in graph: [";
       llvm::interleaveComma(conversionState.getIterSpaceIds(), llvm::dbgs());
@@ -3014,7 +3003,6 @@ public:
 
     // Extract attribute information from the graph BEFORE moving the region.
     ArrayAttr tensorIRArgAttrs = graphOp.getAllArgAttrs();
-    ArrayAttr tensorIRResAttrs = graphOp.getAllResultAttrs();
 
     MLIRContext *ctx = rewriter.getContext();
     auto entryOpHint = tensor_to_cuda_tile::createEntryOptimizationHints(
@@ -3026,28 +3014,31 @@ public:
         cast<FunctionType>(convFuncType),
         /*argAttrs=*/ArrayAttr{}, /*resAttrs=*/ArrayAttr{}, entryOpHint);
 
+    SmallVector<Value> sourceArguments(graphOp.getArguments());
+
     // Move the graph region into the entry function.
     rewriter.inlineRegionBefore(graphOp.getRegion(), entryOp.getBody(),
                                 entryOp.getBody().end());
 
     // Apply the signature conversion to update block arguments.
-    Block *tensorIREntryBlock = &entryOp.getRegion().front();
-    rewriter.applySignatureConversion(tensorIREntryBlock, signatureConversion,
-                                      typeConverter);
+    Block *entryBlock = rewriter.applySignatureConversion(
+        &entryOp.getRegion().front(), signatureConversion);
+    if (!entryBlock) {
+      return failure();
+    }
 
     // Compute and store tensor descriptors for all function arguments.
     // This information will be used by other conversion patterns.
     auto descriptorInitStatus =
         conversionState.computeCudaTileInOutTensorDescriptors(
-            graphOp, origFuncType, tensorIREntryBlock, entryOp,
-            signatureConversion, tensorIRArgAttrs, tensorIRResAttrs);
+            graphOp, origFuncType, sourceArguments, entryOp,
+            signatureConversion, tensorIRArgAttrs);
     if (failed(descriptorInitStatus)) {
       return failure();
     }
 
     // Set insertion point to the beginning of the function body.
     OpBuilder::InsertionGuard guard(rewriter);
-    Block *entryBlock = &entryOp.getBlocks().front();
     rewriter.setInsertionPointToStart(entryBlock);
 
     // For every tensor argument, generate a CUDA Tile tensor view and replace
@@ -3111,15 +3102,22 @@ public:
   using Base::TensorToCudaTileConversionPattern;
 
   LogicalResult
-  matchAndRewrite(nv_tensor_ir::ResultsOp resultsOp, OpAdaptor adaptor,
+  matchAndRewrite(nv_tensor_ir::ResultsOp resultsOp, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
 
-    // Generate stores for all the output tensors.
-    for (auto [tensorDescr, origOperand, adaptorOperand] :
-         llvm::zip_equal(conversionState.getOutputTensorDescriptors(),
-                         resultsOp.getOperands(), adaptor.getOperands())) {
-      Value tileToStore = conversionState.getOperandTile(adaptorOperand);
+    // Resolve every output tile before emitting stores.
+    SmallVector<Value> tilesToStore;
+    for (auto [operand, adaptorOperand] :
+         llvm::zip_equal(resultsOp->getOpOperands(), adaptor.getOperands())) {
+      auto tile = conversionState.getOperandTile(operand, adaptorOperand);
+      if (failed(tile)) {
+        return rewriter.notifyMatchFailure(resultsOp, "expected output tile");
+      }
+      tilesToStore.push_back(*tile);
+    }
 
+    for (auto [tensorDescr, tileToStore] : llvm::zip_equal(
+             conversionState.getOutputTensorDescriptors(), tilesToStore)) {
       LLVM_DEBUG(
           { llvm::dbgs() << "Storing tensor: " << tileToStore << "\n"; });
 
@@ -3157,28 +3155,33 @@ public:
   using Base::TensorToCudaTileConversionPattern;
 
   LogicalResult
-  matchAndRewrite(nv_tensor_ir::BroadcastOp op, OpAdaptor adaptor,
+  matchAndRewrite(nv_tensor_ir::BroadcastOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     OpBuilder::InsertionGuard guard(rewriter);
     auto insertPoint = conversionState.getInsertPointForOp(op);
     rewriter.restoreInsertionPoint(insertPoint);
 
     // Get input tile.
-    Value inputTile = conversionState.getOperandTile(adaptor.getInput());
+    auto input =
+        conversionState.getOperandTile(op->getOpOperand(0), adaptor.getInput());
+    if (failed(input)) {
+      return rewriter.notifyMatchFailure(op, "expected broadcast input tile");
+    }
+    Value inputTile = *input;
 
     // Get the output tensor type and compute tile sizes from iteration space.
     auto resultType = cast<RankedTensorType>(op.getType());
 
-    auto &iterSpaceTileSizes = conversionState.kernelInfo.tileSizes;
-    AffineMap outputIterSpaceMap =
-        conversionState.getOutputIterSpaceMapForOperation(op);
-    auto outputTileSizes =
-        getTileSizesForIterSpaceMap(outputIterSpaceMap, iterSpaceTileSizes);
+    auto outputTileSizes = getTileSizesForIterSpaceMap(
+        conversionState.getOutputIterSpaceMapForOperation(op),
+        conversionState.kernelInfo.tileSizes);
 
     // Convert TensorIR tensor type to CudaTile tile type with shape.
-    Type outputTileType =
-        cast<ShapedType>(getTypeConverter()->convertType(resultType))
-            .clone(outputTileSizes);
+    auto outputTileType =
+        getTileType(outputTileSizes, resultType.getElementType());
+    if (!outputTileType) {
+      return rewriter.notifyMatchFailure(op, "invalid broadcast result tile");
+    }
 
     // Create the broadcast operation.
     rewriter.replaceOpWithNewOp<cuda_tile::BroadcastOp>(op, outputTileType,
@@ -3242,7 +3245,7 @@ public:
   using Base::TensorToCudaTileConversionPattern;
 
   LogicalResult
-  matchAndRewrite(nv_tensor_ir::MatmulOp matmulOp, OpAdaptor adaptor,
+  matchAndRewrite(nv_tensor_ir::MatmulOp matmulOp, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     OpBuilder::InsertionGuard guard(rewriter);
     auto insertPoint = conversionState.getInsertPointForOp(matmulOp);
@@ -3251,24 +3254,32 @@ public:
     auto resultType = matmulOp.getResult().getType();
     bool isFloat = resultType.getElementType().isFloat();
 
-    auto &iterSpaceTileSizes = conversionState.kernelInfo.tileSizes;
-    AffineMap outputIterSpaceMap =
-        conversionState.getOutputIterSpaceMapForOperation(matmulOp);
-    auto outputTileSizes =
-        getTileSizesForIterSpaceMap(outputIterSpaceMap, iterSpaceTileSizes);
-    Type convResType =
-        cast<ShapedType>(getTypeConverter()->convertType(resultType))
-            .clone(outputTileSizes);
+    auto outputTileSizes = getTileSizesForIterSpaceMap(
+        conversionState.getOutputIterSpaceMapForOperation(matmulOp),
+        conversionState.kernelInfo.tileSizes);
+    auto convResType =
+        getTileType(outputTileSizes, resultType.getElementType());
+    if (!convResType) {
+      return rewriter.notifyMatchFailure(matmulOp,
+                                         "invalid matmul result tile");
+    }
 
-    Value aTile = conversionState.getOperandTile(adaptor.getA());
-    Value bTile = conversionState.getOperandTile(adaptor.getB());
+    auto a = conversionState.getOperandTile(matmulOp->getOpOperand(0),
+                                            adaptor.getA());
+    auto b = conversionState.getOperandTile(matmulOp->getOpOperand(1),
+                                            adaptor.getB());
+    if (failed(a) || failed(b)) {
+      return rewriter.notifyMatchFailure(matmulOp,
+                                         "expected matmul input tiles");
+    }
+    Value aTile = *a;
+    Value bTile = *b;
 
     // Update reduction loop.
     auto reductionForOp =
         cast<cuda_tile::ForOp>(insertPoint.getBlock()->getParentOp());
-    Value accTile = initializeAccTileForReduction(
-        rewriter, matmulOp.getLoc(), reductionForOp,
-        cast<cuda_tile::TileType>(convResType));
+    Value accTile = initializeAccTileForReduction(rewriter, matmulOp.getLoc(),
+                                                  reductionForOp, convResType);
 
     Value mmaResTile;
     if (isFloat) {
@@ -3313,7 +3324,7 @@ public:
   using Base::TensorToCudaTileConversionPattern;
 
   LogicalResult
-  matchAndRewrite(nv_tensor_ir::ReduceOp op, OpAdaptor adaptor,
+  matchAndRewrite(nv_tensor_ir::ReduceOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     // Get insertion point for the operation
     OpBuilder::InsertionGuard guard(rewriter);
@@ -3321,11 +3332,13 @@ public:
     rewriter.restoreInsertionPoint(insertPoint);
 
     // Get input and validate
-    Value loadedInput = conversionState.getOperandTile(adaptor.getInput());
-    auto inputTileType = dyn_cast<cuda_tile::TileType>(loadedInput.getType());
-    if (!inputTileType) {
-      return op.emitError("Expected cuda_tile::TileType for reduction input");
+    auto input =
+        conversionState.getOperandTile(op->getOpOperand(0), adaptor.getInput());
+    if (failed(input)) {
+      return rewriter.notifyMatchFailure(op, "expected reduction input tile");
     }
+    Value loadedInput = *input;
+    auto inputTileType = cast<cuda_tile::TileType>(loadedInput.getType());
 
     auto elementType = inputTileType.getElementType();
     tensor_to_cuda_tile::ReductionEmissionHelper reductionEmission{
@@ -3351,14 +3364,8 @@ public:
 
     int32_t reductionDim = adaptor.getDimensions()[0];
 
-    auto identityAttr = reductionEmission.getIdentity(rewriter);
-    auto identitiesArray = rewriter.getArrayAttr({identityAttr});
-
-    // Pre-process input based on reduction mode
-    Value reductionInput =
-        reductionEmission.buildPrologue(rewriter, loadedInput);
-
-    // Get input shape to compute output shape
+    // The result shape follows the loaded input tile. Resolve every target
+    // type before creating operations.
     auto inputShape = inputTileType.getShape();
     SmallVector<int64_t> outputShape;
     outputShape.reserve(inputShape.size() - 1);
@@ -3367,8 +3374,22 @@ public:
         outputShape.push_back(inputShape[i]);
       }
     }
+    SmallVector<int64_t> reshapeShape(outputShape);
+    reshapeShape.insert(reshapeShape.begin() + reductionDim, 1);
 
-    auto outputTileType = cuda_tile::TileType::get(outputShape, elementType);
+    auto outputTileType = getTileType(outputShape, elementType);
+    auto reshapeType = getTileType(reshapeShape, elementType);
+    auto scalarType = getTileType({}, elementType);
+    if (!outputTileType || !reshapeType || !scalarType) {
+      return rewriter.notifyMatchFailure(op, "invalid reduction tile type");
+    }
+
+    auto identityAttr = reductionEmission.getIdentity(rewriter);
+    auto identitiesArray = rewriter.getArrayAttr({identityAttr});
+
+    // Pre-process input based on reduction mode
+    Value reductionInput =
+        reductionEmission.buildPrologue(rewriter, loadedInput);
 
     // Create the reduce operation
     auto reduceOp = cuda_tile::ReduceOp::create(
@@ -3377,13 +3398,10 @@ public:
 
     // Create the combine operation block
     SmallVector<Location> locs(2, op.getLoc());
-    Block *combineBlock = rewriter.createBlock(
-        &reduceOp.getBody(), /*insertPt=*/{},
-        /*argTypes=*/
-        TypeRange{
-            cuda_tile::TileType::get(llvm::ArrayRef<int64_t>{}, elementType),
-            cuda_tile::TileType::get(llvm::ArrayRef<int64_t>{}, elementType)},
-        locs);
+    Block *combineBlock =
+        rewriter.createBlock(&reduceOp.getBody(), /*insertPt=*/{},
+                             /*argTypes=*/
+                             TypeRange{scalarType, scalarType}, locs);
 
     // Add the combine operation in the block
     rewriter.setInsertionPointToEnd(combineBlock);
@@ -3404,24 +3422,161 @@ public:
     }
 
     // Add a unit dimension to match a retained-rank result.
-    SmallVector<int64_t> reshapeShape(outputShape.begin(), outputShape.end());
-    reshapeShape.insert(reshapeShape.begin() + reductionDim, 1);
-    auto reshapeType = cuda_tile::TileType::get(reshapeShape, elementType);
-
     rewriter.replaceOpWithNewOp<cuda_tile::ReshapeOp>(op, reshapeType, result);
 
     return success();
   }
 };
 
+/// Validate the iteration-space maps and the compute, load, and store types
+/// that conversion constructs, so patterns do not fail after mutating IR.
+static LogicalResult
+validateAffineTileShapes(GraphOp graphOp,
+                         const TensorToCudaTileConversionState &state) {
+  ArrayRef<int32_t> iterSpaceTileSizes = state.kernelInfo.tileSizes;
+  auto getIterSpaceMap = [&](Location loc,
+                             AffineMapAttr attr) -> FailureOr<AffineMap> {
+    if (!attr) {
+      return graphOp.emitError(kMissingIterationSpaceMessage);
+    }
+    AffineMap map = attr.getAffineMap();
+    if (map.getNumInputs() != iterSpaceTileSizes.size()) {
+      return emitError(loc)
+             << "iteration space map " << attr << " has " << map.getNumInputs()
+             << " dimensions, but " << iterSpaceTileSizes.size()
+             << " tile sizes were resolved";
+    }
+    return map;
+  };
+
+  WalkResult result = graphOp.walk<WalkOrder::PreOrder>([&](Operation *op) {
+    if (failed(validateFP4Representable(op))) {
+      return WalkResult::interrupt();
+    }
+    if (op->getNumResults() != 1 ||
+        (!isa<ConstantOp, SplatOp, BroadcastOp, MatmulOp, ReduceOp>(op) &&
+         !op->hasTrait<OpTrait::Elementwise>())) {
+      return WalkResult::advance();
+    }
+    FailureOr<AffineMap> map = getIterSpaceMap(
+        op->getLoc(), op->getAttrOfType<AffineMapAttr>(
+                          TensorIRDialect::getIterSpaceMapAttrName()));
+    if (failed(map)) {
+      return WalkResult::interrupt();
+    }
+    Type resultType = op->getResult(0).getType();
+    Type elementType = getElementTypeOrSelf(resultType);
+    // Mirror the shapes the patterns build: broadcast and matmul results use
+    // the scheduled tile, other tensor results use unit extents for unit
+    // dimensions, and reductions follow their loaded input tile, so only their
+    // scalar combine type is checked here.
+    SmallVector<int64_t> shape;
+    if (isa<BroadcastOp, MatmulOp>(op)) {
+      shape = getTileSizesForIterSpaceMap(*map, iterSpaceTileSizes);
+    } else if (isa<RankedTensorType>(resultType) && !isa<ReduceOp>(op)) {
+      shape = getComputeTileSizes(op, iterSpaceTileSizes);
+    }
+    return failed(validateTileType(op->getLoc(), shape, elementType))
+               ? WalkResult::interrupt()
+               : WalkResult::advance();
+  });
+  if (result.wasInterrupted()) {
+    return failure();
+  }
+
+  for (BlockArgument argument : graphOp.getArguments()) {
+    if (isa<FloatType, IntegerType>(argument.getType()) &&
+        failed(validateTileType(argument.getLoc(), {}, argument.getType()))) {
+      return failure();
+    }
+  }
+
+  MLIRContext *context = graphOp.getContext();
+  auto validatePartitions = [&](Value value, AffineMapAttr mapAttr,
+                                const TensorDescriptor &descriptor,
+                                ArrayRef<PartitionViewPadding> paddings) {
+    auto type = dyn_cast<RankedTensorType>(value.getType());
+    if (!type) {
+      return success();
+    }
+    FailureOr<AffineMap> map = getIterSpaceMap(value.getLoc(), mapAttr);
+    if (failed(map)) {
+      return failure();
+    }
+    auto emitDiagnostic = [&] { return emitError(value.getLoc()); };
+    Type elementType = convertElementType(context, type.getElementType());
+    if (!cuda_tile::PointerType::getChecked(emitDiagnostic, elementType)) {
+      return failure();
+    }
+    auto metadata = getTensorDescriptorStaticMetadata(descriptor);
+    auto tensorViewType = cuda_tile::TensorViewType::getChecked(
+        emitDiagnostic, context, elementType, ArrayRef<int64_t>(metadata.sizes),
+        ArrayRef<int64_t>(metadata.strides));
+    if (!tensorViewType) {
+      return failure();
+    }
+    for (PartitionViewPadding padding : paddings) {
+      auto partitionType = getPartitionViewType(
+          emitDiagnostic, tensorViewType, *map, iterSpaceTileSizes, padding);
+      if (!partitionType ||
+          failed(validateTileType(
+              value.getLoc(), convertInt32ToI64(partitionType.getTileShape()),
+              elementType))) {
+        return failure();
+      }
+    }
+    return success();
+  };
+
+  SmallVector<PartitionViewPadding, 2> inputPaddings = {
+      PartitionViewPadding::None};
+  if (state.kernelInfo.useZeroPaddedInputLoads) {
+    inputPaddings.push_back(PartitionViewPadding::Zero);
+  }
+  for (auto [argument, descriptor] :
+       llvm::zip_equal(graphOp.getArguments(), state.argumentDescriptors)) {
+    if (failed(
+            validatePartitions(argument,
+                               graphOp.getArgAttrOfType<AffineMapAttr>(
+                                   argument.getArgNumber(),
+                                   TensorIRDialect::getIterSpaceMapAttrName()),
+                               descriptor, inputPaddings))) {
+      return failure();
+    }
+  }
+
+  if (!graphOp.getGraphBody().hasOneBlock()) {
+    return success();
+  }
+  auto results = dyn_cast<ResultsOp>(graphOp.getBody()->getTerminator());
+  if (!results) {
+    return success();
+  }
+  for (auto [value, descriptor] :
+       llvm::zip_equal(results.getOperands(), state.resultDescriptors)) {
+    AffineMapAttr mapAttr;
+    if (auto argument = dyn_cast<BlockArgument>(value)) {
+      mapAttr = graphOp.getArgAttrOfType<AffineMapAttr>(
+          argument.getArgNumber(), TensorIRDialect::getIterSpaceMapAttrName());
+    } else {
+      mapAttr = value.getDefiningOp()->getAttrOfType<AffineMapAttr>(
+          TensorIRDialect::getIterSpaceMapAttrName());
+    }
+    if (failed(validatePartitions(value, mapAttr, descriptor,
+                                  PartitionViewPadding::None))) {
+      return failure();
+    }
+  }
+  return success();
+}
+
 class ConversionStateImpl : public tensor_to_cuda_tile::ConversionState {
 public:
-  ConversionStateImpl(MLIRContext *context, const TypeConverter &typeConverter,
+  ConversionStateImpl(MLIRContext *context,
                       TensorToCudaTileConversionState conversionState,
                       bool enableExperimentalCudaTileOps,
                       cuda_tile::BytecodeVersion targetBytecodeVersion)
-      : context(context), typeConverter(typeConverter),
-        conversionState(std::move(conversionState)),
+      : context(context), conversionState(std::move(conversionState)),
         enableExperimentalCudaTileOps(enableExperimentalCudaTileOps),
         targetBytecodeVersion(targetBytecodeVersion) {
     patterns = registerPatterns();
@@ -3429,6 +3584,24 @@ public:
 
   LogicalResult start(GraphOp graphOp) override {
     conversionState.clear();
+    auto argumentDescriptors = getTensorDescriptors(graphOp.getArgumentTypes(),
+                                                    graphOp.getAllArgAttrs());
+    if (failed(argumentDescriptors)) {
+      return graphOp.emitError(
+          "Failed to get tensor descriptors for input tensors");
+    }
+    auto resultDescriptors = getTensorDescriptors(graphOp.getResultTypes(),
+                                                  graphOp.getAllResultAttrs());
+    if (failed(resultDescriptors)) {
+      return graphOp.emitError(
+          "Failed to get tensor descriptors for output tensors");
+    }
+    conversionState.argumentDescriptors = std::move(*argumentDescriptors);
+    conversionState.resultDescriptors = std::move(*resultDescriptors);
+    if (failed(computeKernelInfoAndTileSizes(graphOp, conversionState)) ||
+        failed(validateAffineTileShapes(graphOp, conversionState))) {
+      return failure();
+    }
 
     ConversionTarget target(*context);
     target.addLegalDialect<cuda_tile::CudaTileDialect>();
@@ -3454,26 +3627,12 @@ public:
                            : conversionState.getInsertPointForOp(op);
     rewriter.restoreInsertionPoint(insertPoint);
 
-    // Get the result tile shape from the operation's iteration space map.
-    tileShape = getTileSizesForIterSpaceMap(
-        conversionState.getOutputIterSpaceMapForOperation(op),
-        conversionState.kernelInfo.tileSizes);
-
-    if (auto tensorType = dyn_cast<ShapedType>(op->getResult(0).getType())) {
-      // Adjust tile sizes based on tensor shape - if a dimension is 1 in the
-      // tensor shape, use tile size 1. This handles reduced dimensions.
-      auto tensorShape = tensorType.getShape();
-      for (size_t i = 0; i < tileShape.size() && i < tensorShape.size(); ++i) {
-        if (tensorShape[i] == 1) {
-          tileShape[i] = 1;
-        }
-      }
-    }
+    tileShape = getComputeTileSizes(op, conversionState.kernelInfo.tileSizes);
     return success();
   }
 
-  Value getTile(Value operand) override {
-    return conversionState.getOperandTile(operand);
+  FailureOr<Value> getTile(OpOperand &source, ValueRange mapped) override {
+    return conversionState.getOperandTile(source, mapped);
   }
 
   ArrayRef<int64_t> getTileShape() override { return tileShape; }
@@ -3482,7 +3641,6 @@ public:
 
 private:
   MLIRContext *context;
-  const TypeConverter &typeConverter;
   TensorToCudaTileConversionState conversionState;
   bool enableExperimentalCudaTileOps;
   cuda_tile::BytecodeVersion targetBytecodeVersion;
@@ -3495,23 +3653,21 @@ private:
     RewritePatternSet patterns(context);
 
     // Pointwise operations.
-    registerPointwisePatterns(patterns, *this, typeConverter,
-                              enableExperimentalCudaTileOps,
+    registerPointwisePatterns(patterns, *this, enableExperimentalCudaTileOps,
                               targetBytecodeVersion);
 
     // Function/kernel-level operations.
-    patterns.add<GraphOpConversion>(conversionState, typeConverter, context);
-    patterns.add<ResultsOpConversion>(conversionState, typeConverter, context);
+    patterns.add<GraphOpConversion>(conversionState, context);
+    patterns.add<ResultsOpConversion>(conversionState, context);
 
     // Contraction operations.
-    patterns.add<MatmulOpConversion>(conversionState, typeConverter, context);
+    patterns.add<MatmulOpConversion>(conversionState, context);
 
     // Reduction operations
-    patterns.add<ReduceOpConversion>(conversionState, typeConverter, context);
+    patterns.add<ReduceOpConversion>(conversionState, context);
 
     // Constant and broadcast operations
-    patterns.add<BroadcastOpConversion>(conversionState, typeConverter,
-                                        context);
+    patterns.add<BroadcastOpConversion>(conversionState, context);
 
     return patterns;
   }
@@ -3524,7 +3680,6 @@ namespace tensor_to_cuda_tile {
 
 std::unique_ptr<ConversionState>
 createAffineMapConversionState(MLIRContext *context,
-                               const TypeConverter &typeConverter,
                                const CodegenOptions &codegenOptions,
                                const CudaTileOptions &cudaTileOptions) {
 
@@ -3542,9 +3697,9 @@ createAffineMapConversionState(MLIRContext *context,
   state.persistence = cudaTileOptions.persistenceMode;
 
   bool enableExperimentalCudaTileOps = false;
-  return std::make_unique<ConversionStateImpl>(
-      context, typeConverter, std::move(state), enableExperimentalCudaTileOps,
-      *targetBytecodeVersion);
+  return std::make_unique<ConversionStateImpl>(context, std::move(state),
+                                               enableExperimentalCudaTileOps,
+                                               *targetBytecodeVersion);
 }
 
 } // namespace tensor_to_cuda_tile

@@ -68,8 +68,8 @@ module @shape_module {
         : tensor<4x2xf32> -> tensor<2x4xf32>
     %slice = nv_tensor_ir.slice %transpose starts = [0, 2] limits = [2, 4] strides = [1, 1]
         : tensor<2x4xf32> -> tensor<2x2xf32>
-    %concat = nv_tensor_ir.concatenate %slice, %slice dimension = 0
-        : (tensor<2x2xf32>, tensor<2x2xf32>) -> tensor<4x2xf32>
+    %concat = nv_tensor_ir.concatenate %slice, %slice, %slice, %slice dimension = 0
+        : (tensor<2x2xf32>, tensor<2x2xf32>, tensor<2x2xf32>, tensor<2x2xf32>) -> tensor<8x2xf32>
     %iota = nv_tensor_ir.iota dimension = 0 : tensor<4x2xui32>
     return
   }
@@ -85,7 +85,9 @@ module @shape_module {
 // CHECK: %[[ZERO:.*]] = constant <i32: 0> : tile<i32>
 // CHECK: %[[ONE:.*]] = constant <i32: 1> : tile<i32>
 // CHECK: %[[SLICE:.*]] = extract %[[TRANSPOSE]][%[[ZERO]], %[[ONE]]] : tile<2x4xf32> -> tile<2x2xf32>
-// CHECK: cat %[[SLICE]], %[[SLICE]] dim = 0 : tile<2x2xf32>, tile<2x2xf32> -> tile<4x2xf32>
+// CHECK: %[[LHS:.*]] = cat %[[SLICE]], %[[SLICE]] dim = 0 : tile<2x2xf32>, tile<2x2xf32> -> tile<4x2xf32>
+// CHECK: %[[RHS:.*]] = cat %[[SLICE]], %[[SLICE]] dim = 0 : tile<2x2xf32>, tile<2x2xf32> -> tile<4x2xf32>
+// CHECK: cat %[[LHS]], %[[RHS]] dim = 0 : tile<4x2xf32>, tile<4x2xf32> -> tile<8x2xf32>
 // CHECK: %[[IOTA:.*]] = iota : tile<4xi32>
 // CHECK: reshape %[[IOTA]] : tile<4xi32> -> tile<4x1xi32>
 // CHECK: broadcast {{.*}} : tile<4x1xi32> -> tile<4x2xi32>

@@ -33,14 +33,6 @@ static SmallVector<Value> flatten(ArrayRef<ValueRange> ranges) {
   return values;
 }
 
-static Type convertElementType(MLIRContext *context, Type type) {
-  auto integerType = dyn_cast<IntegerType>(type);
-  if (!integerType || integerType.isSignless()) {
-    return type;
-  }
-  return IntegerType::get(context, integerType.getWidth());
-}
-
 static cuda_tile::PaddingValue convertPaddingValue(TilePadding padding) {
   switch (padding) {
   case TilePadding::Zero:
@@ -128,6 +120,8 @@ static SmallVector<Value> convertIndices(ConversionPatternRewriter &rewriter,
 /// fields come from the memref type. Identity-layout strides are derived from
 /// sizes. Reinterpret casts replace the offset relative to the aligned pointer,
 /// leaving that pointer unchanged.
+/// The kernel preflight verifies all source element and tile types before
+/// conversion callbacks construct their target representations.
 class OutlinedKernelTypeConverter : public TypeConverter {
 public:
   explicit OutlinedKernelTypeConverter(MLIRContext *context) {
@@ -799,7 +793,46 @@ static LogicalResult verifyOutlinedKernel(func::FuncOp kernel) {
              << type;
     }
   }
-  return success();
+  auto validateConvertedType = [](Location loc, Type type) -> LogicalResult {
+    if (isa<FloatType, IntegerType>(type)) {
+      return validateTileType(loc, {}, type);
+    }
+    if (auto tensor = dyn_cast<RankedTensorType>(type)) {
+      return validateTileType(loc, tensor.getShape(), tensor.getElementType());
+    }
+    if (auto memref = dyn_cast<MemRefType>(type)) {
+      auto pointerType = cuda_tile::PointerType::getChecked(
+          [&] { return emitError(loc); },
+          convertElementType(loc.getContext(), memref.getElementType()));
+      if (!pointerType) {
+        return failure();
+      }
+      return validateTileType(loc, {}, pointerType);
+    }
+    return success();
+  };
+  WalkResult result = kernel.walk<WalkOrder::PreOrder>([&](Operation *op) {
+    if (failed(validateFP4Representable(op))) {
+      return WalkResult::interrupt();
+    }
+    for (Value value : op->getResults()) {
+      if (failed(validateConvertedType(value.getLoc(), value.getType()))) {
+        return WalkResult::interrupt();
+      }
+    }
+    for (Region &region : op->getRegions()) {
+      for (Block &block : region) {
+        for (BlockArgument argument : block.getArguments()) {
+          if (failed(validateConvertedType(argument.getLoc(),
+                                           argument.getType()))) {
+            return WalkResult::interrupt();
+          }
+        }
+      }
+    }
+    return WalkResult::advance();
+  });
+  return success(!result.wasInterrupted());
 }
 
 LogicalResult

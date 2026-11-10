@@ -250,8 +250,10 @@ public:
     }
 
     SmallVector<int64_t> unitShape(resultType->getRank(), 1);
-    auto unitType =
-        cuda_tile::TileType::get(unitShape, resultType->getElementType());
+    auto unitType = getTileType(unitShape, resultType->getElementType());
+    if (!unitType) {
+      return rewriter.notifyMatchFailure(op, "invalid splat unit tile");
+    }
     Value reshaped =
         cuda_tile::ReshapeOp::create(rewriter, op.getLoc(), unitType, input);
     rewriter.replaceOpWithNewOp<cuda_tile::BroadcastOp>(op, *resultType,
@@ -1006,21 +1008,56 @@ public:
     if (inputs.empty() || failed(resultType)) {
       return op.emitError("staged concatenate requires static tile types");
     }
-    Value result = inputs.front();
     unsigned dimension = op.getDimension();
-    for (Value input : llvm::drop_begin(inputs)) {
-      SmallVector<int64_t> shape(cast<ShapedType>(result.getType()).getShape());
-      shape[dimension] +=
-          cast<ShapedType>(input.getType()).getDimSize(dimension);
-      auto intermediateType =
-          cuda_tile::TileType::get(shape, (*resultType).getElementType());
-      result = cuda_tile::CatOp::create(rewriter, op.getLoc(), intermediateType,
-                                        result, input, dimension);
+
+    // `cuda_tile.cat` joins two tiles whose extents are powers of two, so a
+    // join is valid only when both extents along `dimension` are equal. Join
+    // the two most recent tiles whenever their extents match; this finds an
+    // order-preserving join tree when one exists. Plan every join before
+    // creating operations.
+    SmallVector<SmallVector<int64_t>> pending;
+    SmallVector<unsigned> joinsAfterInput;
+    SmallVector<cuda_tile::TileType> joinTypes;
+    for (Value input : inputs) {
+      pending.emplace_back(cast<ShapedType>(input.getType()).getShape());
+      unsigned joins = 0;
+      while (pending.size() >= 2 &&
+             pending.back()[dimension] ==
+                 pending[pending.size() - 2][dimension]) {
+        pending.pop_back();
+        pending.back()[dimension] *= 2;
+        auto joinType =
+            getTileType(pending.back(), resultType->getElementType());
+        if (!joinType) {
+          return op.emitError("staged concatenate requires valid tile types "
+                              "for each pairwise join");
+        }
+        joinTypes.push_back(joinType);
+        ++joins;
+      }
+      joinsAfterInput.push_back(joins);
     }
-    if (result.getType() != *resultType) {
+    if (pending.size() != 1) {
+      return op.emitError()
+             << "staged concatenate requires inputs that join pairwise with "
+                "equal extents along dimension "
+             << dimension;
+    }
+    if (ArrayRef<int64_t>(pending.front()) != resultType->getShape()) {
       return op.emitError("concatenated tile shape does not match result type");
     }
-    rewriter.replaceOp(op, result);
+
+    SmallVector<Value> joined;
+    auto *joinType = joinTypes.begin();
+    for (auto [input, joins] : llvm::zip_equal(inputs, joinsAfterInput)) {
+      joined.push_back(input);
+      for (unsigned i = 0; i < joins; ++i) {
+        Value rhs = joined.pop_back_val();
+        joined.back() = cuda_tile::CatOp::create(
+            rewriter, op.getLoc(), *joinType++, joined.back(), rhs, dimension);
+      }
+    }
+    rewriter.replaceOp(op, joined.front());
     return success();
   }
 };

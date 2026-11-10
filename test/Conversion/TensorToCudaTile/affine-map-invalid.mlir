@@ -13,14 +13,38 @@
 // RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map \
 // RUN:   persistence=static sm-count=1 tile-size=2,2" -verify-diagnostics
 
+// RUN: tensor_ir-opt %t/fp4.mlir -split-input-file -discover-iteration-space-info \
+// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map tile-size=2,2" \
+// RUN:   -verify-diagnostics
+// RUN: tensor_ir-opt %t/partition-shape.mlir -discover-iteration-space-info \
+// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map tile-size=4" \
+// RUN:   -verify-diagnostics
+
 //--- undiscovered.mlir
 
-// Graphs that carry their own iteration-space attributes.
+// Graphs lowered without iteration-space discovery.
+
+// expected-error @+1 {{Iteration space map not found for affine map codegen}}
+nv_tensor_ir.graph @matmul_missing_iteration_space(
+    %lhs: tensor<2x2xf32>, %rhs: tensor<2x2xf32>) -> tensor<2x2xf32> {
+  %result = matmul(%lhs, %rhs)
+      : (tensor<2x2xf32>, tensor<2x2xf32>) -> tensor<2x2xf32>
+  results %result : tensor<2x2xf32>
+}
+
+// -----
+
+// expected-error @+1 {{Iteration space map not found for affine map codegen}}
+nv_tensor_ir.graph @constant_missing_iteration_space() -> tensor<8xf32> {
+  %result = constant dense<1.0> : tensor<8xf32>
+  results %result : tensor<8xf32>
+}
+
+// -----
 
 // An operation map establishes the iteration-space rank, but cannot replace
 // the input descriptor map that the affine lowering requires.
-// expected-error @+2 {{Iteration space map not found for affine map codegen}}
-// expected-error @+1 {{failed to legalize operation 'nv_tensor_ir.graph'}}
+// expected-error @+1 {{Iteration space map not found for affine map codegen}}
 nv_tensor_ir.graph @missing_map(%a: tensor<8x8xf32>)
     -> tensor<8x8xf32> {
   %r = abs %a {
@@ -32,8 +56,7 @@ nv_tensor_ir.graph @missing_map(%a: tensor<8x8xf32>)
 // -----
 
 // Having other descriptor attributes does not supply an iteration-space map.
-// expected-error @+2 {{Iteration space map not found for affine map codegen}}
-// expected-error @+1 {{failed to legalize operation 'nv_tensor_ir.graph'}}
+// expected-error @+1 {{Iteration space map not found for affine map codegen}}
 nv_tensor_ir.graph @missing_map_with_strides(
     %a: tensor<8x8xf32> {nv_tensor_ir.stride = "(8, 1)"})
     -> tensor<8x8xf32> {
@@ -151,10 +174,8 @@ nv_tensor_ir.graph @customize_reduction(%a: tensor<8xf32>)
 
 // -----
 
-// An empty extent can lower with explicit tiles, but automatic tile analysis
-// cannot currently select tiles for it. This is not a rank-zero graph.
-// expected-error @+2 {{cannot analyze tile size: the graph's tensor shape or stride is not statically known}}
-// expected-error @+1 {{failed to legalize operation 'nv_tensor_ir.graph'}}
+// Automatic tile analysis rejects an empty tensor extent.
+// expected-error @+1 {{cannot analyze tile size: the graph's tensor shape or stride is not statically known}}
 nv_tensor_ir.graph @empty_auto(%a: tensor<0x8xf32>) -> tensor<0x8xf32> {
   %r = abs %a : tensor<0x8xf32>
   results %r : tensor<0x8xf32>
@@ -199,10 +220,54 @@ nv_tensor_ir.graph @uniform_index(%value: f32, %n: index) -> tensor<?xf32> {
 
 // Dynamic descriptors are supported by ordinary lowering, but static
 // persistence requires a compile-time grid size even with explicit tiles.
-// expected-error @+2 {{cannot compute grid size: the graph's tensor shape is not statically known}}
-// expected-error @+1 {{failed to legalize operation 'nv_tensor_ir.graph'}}
+// expected-error @+1 {{cannot compute grid size: the graph's tensor shape is not statically known}}
 nv_tensor_ir.graph @dynamic_persistence(%a: tensor<8x?xf32>)
     -> tensor<8x?xf32> {
   %r = abs %a : tensor<8x?xf32>
   results %r : tensor<8x?xf32>
+}
+
+//--- fp4.mlir
+
+// expected-error @+1 {{scalar FP4 values cannot be represented as CUDA Tile tiles}}
+nv_tensor_ir.graph @fp4_scalar_argument(%value: f4E2M1FN) -> tensor<2x2xf4E2M1FN> {
+  %tile = splat %value : tensor<2x2xf4E2M1FN>
+  results %tile : tensor<2x2xf4E2M1FN>
+}
+
+// -----
+
+nv_tensor_ir.graph @fp4_scalar_constant() -> tensor<2x2xf4E2M1FN> {
+  // expected-error @+1 {{scalar FP4 values cannot be represented as CUDA Tile tiles}}
+  %value = constant 1.0 : f4E2M1FN
+  %tile = splat %value : tensor<2x2xf4E2M1FN>
+  results %tile : tensor<2x2xf4E2M1FN>
+}
+
+// -----
+
+nv_tensor_ir.graph @fp4_single_element() -> tensor<1x1xf4E2M1FN> {
+  // expected-error @+1 {{F4E2M1FN tiles must have an even number of elements}}
+  %tile = constant dense<1.0> : tensor<1x1xf4E2M1FN>
+  results %tile : tensor<1x1xf4E2M1FN>
+}
+
+// -----
+
+nv_tensor_ir.graph @fp4_reduction_combine(%input: tensor<2x4xf4E2M1FN>)
+    -> tensor<2x1xf4E2M1FN> {
+  // expected-error @+1 {{FP4 reductions require scalar combine values that CUDA Tile cannot represent}}
+  %result = reduce(%input) <dimensions = [1], reduction_mode = <add>>
+      : tensor<2x4xf4E2M1FN> -> tensor<2x1xf4E2M1FN>
+  results %result : tensor<2x1xf4E2M1FN>
+}
+
+//--- partition-shape.mlir
+
+// The partition shape is bounded by the input extent even with explicit tiles.
+// expected-error @+1 {{tile shape dimensions must have power of two length}}
+nv_tensor_ir.graph @non_power_of_two_partition(%input: tensor<3xf32>)
+    -> tensor<3xf32> {
+  %result = abs %input : tensor<3xf32>
+  results %result : tensor<3xf32>
 }

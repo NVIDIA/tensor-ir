@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt -materialize-default-strides -discover-iteration-space-info -convert-tensor-to-cuda-tile="codegen-strategy=affine_map" -split-input-file %s | FileCheck %s
+// RUN: tensor_ir-opt -materialize-default-strides -discover-iteration-space-info -convert-tensor-to-cuda-tile="codegen-strategy=affine_map" -split-input-file %s | FileCheck %s --implicit-check-not=unrealized_conversion_cast
 
 // ============================================================================
 // Tests for mixed dynamic shapes and strides.
@@ -183,4 +183,19 @@ nv_tensor_ir.graph @no_stride_3d_first_dim_dynamic(
 ) -> tensor<?x64x128xf32> {
     %relu_fwd = relu_fwd %in : tensor<?x64x128xf32>
     results %relu_fwd : tensor<?x64x128xf32>
+}
+
+// -----
+
+// CHECK-LABEL: entry @fp4_dynamic_shape_and_stride
+// CHECK-SAME: (%[[FP4_PTR:[^:]+]]: tile<ptr<f4E2M1FN>>, %{{[^:]+}}: tile<i32>, %{{[^:]+}}: tile<i32>, %[[FP32_PTR:[^:]+]]: tile<ptr<f32>>, %{{[^:]+}}: tile<i32>, %{{[^:]+}}: tile<i32>)
+// CHECK: %[[FP4_ALIGNED:.*]] = assume div_by<1>, %[[FP4_PTR]] : tile<ptr<f4E2M1FN>>
+// CHECK: make_tensor_view %[[FP4_ALIGNED]], shape = [{{.*}}, 128], strides = [1, {{.*}}]
+// CHECK: %[[INPUT:.*]], %{{.*}} = load_view_tko {{.*}} -> [[FP4_TILE:tile<[0-9]+x[0-9]+xf4E2M1FN>]], token
+// CHECK: ftof %[[INPUT]] : [[FP4_TILE]] -> tile<{{[0-9]+x[0-9]+}}xf32>
+nv_tensor_ir.graph @fp4_dynamic_shape_and_stride(
+    %input: tensor<?x128xf4E2M1FN> {nv_tensor_ir.stride = "(1,?)"}
+) -> (tensor<?x128xf32> {nv_tensor_ir.stride = "(1,?)"}) {
+  %result = convert %input : tensor<?x128xf4E2M1FN> -> tensor<?x128xf32>
+  results %result : tensor<?x128xf32>
 }

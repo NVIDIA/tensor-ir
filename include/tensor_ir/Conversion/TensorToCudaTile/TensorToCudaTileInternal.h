@@ -86,10 +86,25 @@ Value buildErfApprox(OpBuilder &rewriter, Location loc, Value tile);
 /// Conversion pattern registration.
 void registerPointwisePatterns(
     RewritePatternSet &patterns, ConversionState &state,
-    const TypeConverter &typeConverter, bool enableExperimentalCudaTileOps,
+    bool enableExperimentalCudaTileOps,
     cuda_tile::BytecodeVersion targetBytecodeVersion);
 
 /// ----- Implemented in `EmitHelpers.cpp` -------------------------------------
+
+/// Convert an element's representation without constructing a tile.
+Type convertElementType(MLIRContext *context, Type type);
+
+/// Construct an actual compute or ABI tile without reporting diagnostics.
+/// Returns a null type on failure.
+cuda_tile::TileType getTileType(ArrayRef<int64_t> shape, Type elementType);
+
+/// Validate a tile type before conversion, reporting invalid types at loc.
+LogicalResult validateTileType(Location loc, ArrayRef<int64_t> shape,
+                               Type elementType);
+
+/// Report FP4 results, region arguments, or reduction combines of `op` that
+/// would need scalar CUDA Tile tiles. Nested operations are not visited.
+LogicalResult validateFP4Representable(Operation *op);
 
 /// Create load/store optimization hints. Returns null when `allowTma` is true
 /// and `latency` is negative, which are the CUDA Tile defaults.

@@ -28,46 +28,6 @@ using namespace mlir::nv_tensor_ir;
 
 namespace {
 
-/// Type converter for transforming Tensor IR types to CUDA Tile types.
-/// Note: Tensor IR operates on signed/unsigned integers, while CUDA Tile
-/// operates on signless integers and signedness is defined by the operations.
-class TensorToCudaTileTypeConverter : public TypeConverter {
-public:
-  TensorToCudaTileTypeConverter(MLIRContext *ctx) {
-    // Pass-through conversion for CUDA Tile types.
-    addConversion([=](cuda_tile::TileType tileTy) -> Type { return tileTy; });
-
-    // Convert scalar float types to 0-D tiles.
-    addConversion([=](FloatType floatTy) -> Type {
-      return cuda_tile::TileType::get(/*shape=*/llvm::ArrayRef<int64_t>{},
-                                      floatTy);
-    });
-
-    // Convert scalar integer types to 0-D tiles (signless).
-    addConversion([=](IntegerType intTy) -> Type {
-      if (intTy.isSignedInteger() || intTy.isUnsignedInteger()) {
-        intTy = IntegerType::get(ctx, intTy.getIntOrFloatBitWidth(),
-                                 IntegerType::SignednessSemantics::Signless);
-      }
-      return cuda_tile::TileType::get(/*shape=*/llvm::ArrayRef<int64_t>{},
-                                      intTy);
-    });
-
-    // Convert tensor types to 0-D tiles, as the actual tile shape is not
-    // available during the type conversion (depends on the iteration space).
-    addConversion([=](RankedTensorType tensorTy) -> Type {
-      return convertType(tensorTy.getElementType());
-    });
-  }
-};
-
-/// Create the type converter that the TensorIR-to-CudaTile conversion uses.
-/// File-local: the conversion pass below is the only construction site.
-std::unique_ptr<TypeConverter>
-createTensorToCudaTileTypeConverter(MLIRContext *context) {
-  return std::make_unique<TensorToCudaTileTypeConverter>(context);
-}
-
 class TensorToCudaTileConversionPass
     : public nv_tensor_ir::impl::TensorToCudaTileConversionPassBase<
           TensorToCudaTileConversionPass> {
@@ -171,9 +131,6 @@ public:
       return signalPassFailure();
     }
 
-    std::unique_ptr<TypeConverter> typeConverterPtr =
-        createTensorToCudaTileTypeConverter(ctx);
-    TypeConverter &typeConverter = *typeConverterPtr;
     CodegenOptions codegenOptions;
     codegenOptions.tileSize.assign(tile_size.begin(), tile_size.end());
     codegenOptions.ctaCount = num_ctas;
@@ -185,8 +142,8 @@ public:
     cudaTileOptions.persistenceMode = persistence;
     cudaTileOptions.codegenStrategy = codegen_strategy;
     std::unique_ptr<tensor_to_cuda_tile::ConversionState> state =
-        tensor_to_cuda_tile::createAffineMapConversionState(
-            ctx, typeConverter, codegenOptions, cudaTileOptions);
+        tensor_to_cuda_tile::createAffineMapConversionState(ctx, codegenOptions,
+                                                            cudaTileOptions);
 
     // Preserve the affine path's automatically resolved tile for backends that
     // run analysis and conversion as a single pipeline.

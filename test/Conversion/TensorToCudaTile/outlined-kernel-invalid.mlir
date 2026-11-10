@@ -191,3 +191,85 @@ module {
     }
   }
 }
+
+
+// -----
+
+module {
+  gpu.module @kernels {
+    // expected-error @+1 {{scalar FP4 values cannot be represented as CUDA Tile tiles}}
+    func.func @fp4_scalar_argument(%value: f4E2M1FN) attributes {gpu.kernel} {
+      return
+    }
+  }
+}
+
+// -----
+
+module {
+  gpu.module @kernels {
+    func.func @fp4_single_element() attributes {gpu.kernel} {
+      // expected-error @+1 {{F4E2M1FN tiles must have an even number of elements}}
+      %value = nv_tensor_ir.constant dense<1.0> : tensor<1xf4E2M1FN>
+      return
+    }
+  }
+}
+
+// -----
+
+module {
+  gpu.module @kernels {
+    func.func @fp4_scalar_constant() attributes {gpu.kernel} {
+      // expected-error @+1 {{scalar FP4 values cannot be represented as CUDA Tile tiles}}
+      %value = nv_tensor_ir.constant 1.0 : f4E2M1FN
+      %tile = nv_tensor_ir.splat %value : tensor<8xf4E2M1FN>
+      return
+    }
+  }
+}
+
+// -----
+
+module {
+  gpu.module @kernels {
+    func.func @fp4_reduction_combine() attributes {gpu.kernel} {
+      %input = nv_tensor_ir.constant dense<1.0> : tensor<2x4xf4E2M1FN>
+      // expected-error @+1 {{FP4 reductions require scalar combine values that CUDA Tile cannot represent}}
+      %result = nv_tensor_ir.reduce(%input)
+          <dimensions = [1], reduction_mode = <add>>
+          : tensor<2x4xf4E2M1FN> -> tensor<2x1xf4E2M1FN>
+      return
+    }
+  }
+}
+
+// -----
+
+module {
+  gpu.module @kernels {
+    // expected-error @+1 {{failed to verify 'elementType'}}
+    func.func @unsupported_scalar_type(%value: f80) attributes {gpu.kernel} {
+      return
+    }
+  }
+}
+
+// -----
+
+module {
+  gpu.module @kernels {
+    func.func @concat_invalid_intermediate() attributes {gpu.kernel} {
+      %first = nv_tensor_ir.constant dense<1.0> : tensor<2xf32>
+      %second = nv_tensor_ir.constant dense<2.0> : tensor<4xf32>
+      %third = nv_tensor_ir.constant dense<3.0> : tensor<2xf32>
+      // The source types are valid, but every order-preserving join needs a
+      // six-element tile.
+      // expected-error @+2 {{staged concatenate requires inputs that join pairwise with equal extents along dimension 0}}
+      // expected-error @+1 {{failed to legalize operation 'nv_tensor_ir.concatenate'}}
+      %result = nv_tensor_ir.concatenate %first, %second, %third dimension = 0
+          : (tensor<2xf32>, tensor<4xf32>, tensor<2xf32>) -> tensor<8xf32>
+      return
+    }
+  }
+}

@@ -41,8 +41,8 @@ public:
   virtual LogicalResult update(ConversionPatternRewriter &rewriter,
                                Operation *op) = 0;
 
-  /// Get the tile for an operand.
-  virtual Value getTile(Value operand) = 0;
+  /// Resolve a source operand and its converted values to a compute tile.
+  virtual FailureOr<Value> getTile(OpOperand &source, ValueRange mapped) = 0;
 
   /// Get the tile shape for the current iteration space.
   virtual ArrayRef<int64_t> getTileShape() = 0;
@@ -55,9 +55,9 @@ public:
 template <typename OpTy>
 class ConversionPattern : public OpConversionPattern<OpTy> {
 public:
-  ConversionPattern(ConversionState &state, const TypeConverter &typeConverter,
-                    MLIRContext *ctx, PatternBenefit benefit = 1)
-      : OpConversionPattern<OpTy>(typeConverter, ctx, benefit), state(state) {}
+  ConversionPattern(ConversionState &state, MLIRContext *ctx,
+                    PatternBenefit benefit = 1)
+      : OpConversionPattern<OpTy>(ctx, benefit), state(state) {}
 
 protected:
   ConversionState &state;
@@ -68,7 +68,6 @@ protected:
 /// State factory for the "affine_map" codegen strategy.
 std::unique_ptr<ConversionState>
 createAffineMapConversionState(MLIRContext *context,
-                               const TypeConverter &typeConverter,
                                const CodegenOptions &codegenOptions,
                                const CudaTileOptions &cudaTileOptions);
 

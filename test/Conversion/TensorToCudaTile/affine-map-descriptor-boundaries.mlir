@@ -14,6 +14,19 @@
 // RUN:     persistence=static sm-count=148 tile-size=2,2" \
 // RUN:   | tensor_ir-opt | FileCheck %s --check-prefix=SMALL \
 // RUN:     --implicit-check-not='for %'
+// RUN: tensor_ir-opt %t/capped-reduction.mlir -discover-iteration-space-info \
+// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map tile-size=3,2" \
+// RUN:   | FileCheck %s --check-prefix=CAPPED
+// RUN: tensor_ir-opt %t/capped-reduction.mlir -discover-iteration-space-info \
+// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map tile-size=2,2" \
+// RUN:   | FileCheck %s --check-prefix=CAPPED
+
+// RUN: tensor_ir-opt %t/fp4-broadcast.mlir -discover-iteration-space-info \
+// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map tile-size=16,8" \
+// RUN:   | FileCheck %s --check-prefix=FP4 --implicit-check-not=unrealized_conversion_cast
+// RUN: tensor_ir-opt %t/fp4-broadcast.mlir \
+// RUN:   -layout-propagation-pipeline="tile-size=16,8" \
+// RUN:   | FileCheck %s --check-prefix=FP4 --implicit-check-not=unrealized_conversion_cast
 
 //--- descriptors.mlir
 
@@ -109,6 +122,32 @@ nv_tensor_ir.graph @implicit_row_major_static_stride_divisibility(
     results %relu_fwd : tensor<?x16x?xf32>
 }
 
+// -----
+
+// Same-type converts fold to the graph input during conversion; their uses
+// must still read the input's loaded tile rather than its pointer.
+// DESC-LABEL: entry @folded_dynamic_identity
+// DESC: %[[TILE:.+]], %{{.+}} = load_view_tko {{.*}} -> tile<2xf32>, token
+// DESC: store_view_tko weak %[[TILE]], {{.*}} : tile<2xf32>,
+nv_tensor_ir.graph @folded_dynamic_identity(%a: tensor<?xf32>)
+    -> tensor<?xf32> {
+  %id = convert %a : tensor<?xf32> -> tensor<?xf32>
+  results %id : tensor<?xf32>
+}
+
+// -----
+
+// DESC-LABEL: entry @folded_static_identity
+// DESC: %[[TILE:.+]], %{{.+}} = load_view_tko {{.*}} -> tile<8xf32>, token
+// DESC: %[[ABS:.+]] = absf %[[TILE]] : tile<8xf32>
+// DESC: store_view_tko weak %[[ABS]], {{.*}} : tile<8xf32>,
+nv_tensor_ir.graph @folded_static_identity(%a: tensor<8xf32>)
+    -> tensor<8xf32> {
+  %id = convert %a : tensor<8xf32> -> tensor<8xf32>
+  %result = abs %id : tensor<8xf32>
+  results %result : tensor<8xf32>
+}
+
 //--- tile-rank.mlir
 
 // A short tile list fills missing dimensions with 2; a long list is truncated.
@@ -140,4 +179,35 @@ nv_tensor_ir.graph @persistent_small(%a: tensor<2x2xf32>)
     -> tensor<2x2xf32> {
   %r = abs %a : tensor<2x2xf32>
   results %r : tensor<2x2xf32>
+}
+
+//--- capped-reduction.mlir
+
+// The reduction result follows the loaded input tile, whose extents are capped
+// to the tensor shape, rather than the requested tile sizes.
+// CAPPED-LABEL: entry @capped_reduction
+// CAPPED: %[[INPUT:.+]], %{{.+}} = load_view_tko {{.*}} -> tile<2x2xf32>, token
+// CAPPED: %[[REDUCE:.+]] = reduce %[[INPUT]] dim=1 {{.*}} : tile<2x2xf32> -> tile<2xf32>
+// CAPPED: %[[RESHAPE:.+]] = reshape %[[REDUCE]] : tile<2xf32> -> tile<2x1xf32>
+// CAPPED: store_view_tko weak %[[RESHAPE]], {{.*}} : tile<2x1xf32>,
+nv_tensor_ir.graph @capped_reduction(%input: tensor<2x2xf32>)
+    -> tensor<2x1xf32> {
+  %result = reduce(%input) <dimensions = [1], reduction_mode = <add>>
+      : tensor<2x2xf32> -> tensor<2x1xf32>
+  results %result : tensor<2x1xf32>
+}
+
+//--- fp4-broadcast.mlir
+
+// FP4-LABEL: entry @fp4_broadcast
+// FP4-SAME: tile<ptr<f4E2M1FN>>
+// FP4: %[[INPUT:.*]], %{{.*}} = load_view_tko {{.*}} -> tile<16x1xf4E2M1FN>, token
+// FP4: %[[BROADCAST:.*]] = broadcast %[[INPUT]] : tile<16x1xf4E2M1FN> -> tile<16x8xf4E2M1FN>
+// FP4: ftof %[[BROADCAST]] : tile<16x8xf4E2M1FN> -> tile<16x8xf32>
+nv_tensor_ir.graph @fp4_broadcast(
+    %input: tensor<16x1xf4E2M1FN> {nv_tensor_ir.stride = "(1,2)"})
+    -> tensor<16x8xf32> {
+  %tile = broadcast %input : tensor<16x1xf4E2M1FN> -> tensor<16x8xf4E2M1FN>
+  %result = convert %tile : tensor<16x8xf4E2M1FN> -> tensor<16x8xf32>
+  results %result : tensor<16x8xf32>
 }
