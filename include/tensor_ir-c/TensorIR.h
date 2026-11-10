@@ -27,6 +27,9 @@ MLIR_DECLARE_CAPI_DIALECT_REGISTRATION(nv_tensor_ir, nv_tensor_ir);
 MLIR_CAPI_EXPORTED void
 mlirTensorIRRegisterAllDialects(MlirDialectRegistry registry);
 
+/// Registers all passes provided by TensorIR.
+MLIR_CAPI_EXPORTED void mlirTensorIRRegisterAllPasses(void);
+
 //===----------------------------------------------------------------------===//
 // Bytecode version API.
 //===----------------------------------------------------------------------===//

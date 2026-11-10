@@ -48,6 +48,10 @@
 #include "mlir/Dialect/Tensor/IR/ValueBoundsOpInterfaceImpl.h"
 #include "mlir/Dialect/Tensor/Transforms/BufferizableOpInterfaceImpl.h"
 #include "mlir/Dialect/Tensor/Transforms/SubsetInsertionOpInterfaceImpl.h"
+#include "mlir/Dialect/Transform/IR/TransformDialect.h"
+#include "mlir/Dialect/Transform/Transforms/Passes.h"
+#include "mlir/Dialect/Transform/TuneExtension/TuneExtension.h"
+#include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/Dialect/Vector/IR/ValueBoundsOpInterfaceImpl.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/Dialect/Vector/Transforms/IndexedAccessOpInterfaceImpl.h"
@@ -72,6 +76,41 @@
 
 using namespace mlir;
 
+namespace {
+/// Loads the dialects that TensorIR passes create together with the Transform
+/// dialect. `transform.apply_registered_pass` runs its pass inside the
+/// interpreter pass, where the nested pipeline can no longer load its
+/// dependent dialects, so this list covers the `dependentDialects` of every
+/// TensorIR pass.
+class TensorIRTransformDialectExtension
+    : public transform::TransformDialectExtension<
+          TensorIRTransformDialectExtension> {
+public:
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(
+      TensorIRTransformDialectExtension)
+
+  using Base::Base;
+
+  void init() {
+    declareGeneratedDialect<arith::ArithDialect>();
+    declareGeneratedDialect<bufferization::BufferizationDialect>();
+    declareGeneratedDialect<cf::ControlFlowDialect>();
+    declareGeneratedDialect<cuda_tile::CudaTileDialect>();
+    declareGeneratedDialect<func::FuncDialect>();
+    declareGeneratedDialect<gpu::GPUDialect>();
+    declareGeneratedDialect<LLVM::LLVMDialect>();
+    declareGeneratedDialect<linalg::LinalgDialect>();
+    declareGeneratedDialect<math::MathDialect>();
+    declareGeneratedDialect<memref::MemRefDialect>();
+    declareGeneratedDialect<ptr::PtrDialect>();
+    declareGeneratedDialect<scf::SCFDialect>();
+    declareGeneratedDialect<tensor::TensorDialect>();
+    declareGeneratedDialect<ub::UBDialect>();
+    declareGeneratedDialect<nv_tensor_ir::TensorIRDialect>();
+  }
+};
+} // namespace
+
 void nv_tensor_ir::registerDialects(DialectRegistry &registry) {
   // clang-format off
   registry.insert<
@@ -88,6 +127,7 @@ void nv_tensor_ir::registerDialects(DialectRegistry &registry) {
     ptr::PtrDialect,
     scf::SCFDialect,
     tensor::TensorDialect,
+    transform::TransformDialect,
     vector::VectorDialect,
     cuda_tile::CudaTileDialect,
     nv_tensor_ir::TensorIRDialect
@@ -97,6 +137,10 @@ void nv_tensor_ir::registerDialects(DialectRegistry &registry) {
   // Register inliner extensions for every upstream dialect that provides one.
   func::registerInlinerExtension(registry);
   LLVM::registerInlinerInterface(registry);
+
+  // Register the Transform dialect extensions available to schedules.
+  registry.addExtensions<TensorIRTransformDialectExtension>();
+  transform::registerTuneExtension(registry);
 
   // Register the remaining interfaces that extend the LLVM dialect itself.
   registerLLVMDialectImport(registry);
@@ -147,6 +191,8 @@ void nv_tensor_ir::registerPasses() {
   registerNVTensorIRTransformPasses();
   mlir::registerTransformsPasses();
   mlir::registerSCFToControlFlowPass();
+  transform::registerInterpreterPass();
+  transform::registerPreloadLibraryPass();
   cuda_tile::registerCudaTilePasses();
 
   registerHostToLLVMPipeline();

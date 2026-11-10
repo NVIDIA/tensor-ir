@@ -10,6 +10,7 @@
 /// `ir.Context`. That is how the TensorIR dialect becomes available without an
 /// explicit `register_dialect()` call.
 NB_MODULE(_site_initialize_0, m) {
+  mlirTensorIRRegisterAllPasses();
   m.doc() = "TensorIR dialect registration hook for the nv_tensor_ir package";
 
   m.def("register_dialects", [](MlirDialectRegistry registry) {

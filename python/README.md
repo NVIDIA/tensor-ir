@@ -9,4 +9,5 @@ top-level `CMakeLists.txt` assembles both with the vendored MLIR sources and
 their shared C API library.
 
 The package installs a site initializer that registers the TensorIR dialect
-with every newly created MLIR context.
+with every newly created MLIR context and registers TensorIR passes when the
+package is imported.

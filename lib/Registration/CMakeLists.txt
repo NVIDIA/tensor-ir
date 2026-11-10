@@ -42,7 +42,11 @@ add_tensor_ir_library(NVTensorIRRegistration
   MLIRSCFTransforms
   MLIRTensorDialect
   MLIRTensorTransforms
+  MLIRTransformDialect
+  MLIRTransformDialectTransforms
+  MLIRTransformTuneExtension
   MLIRTransforms
+  MLIRUBDialect
   MLIRVectorDialect
   MLIRVectorToLLVM
   MLIRVectorTransforms

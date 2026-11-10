@@ -233,6 +233,8 @@ unwrapRuntimeKernel(MlirTensorIRRuntimeKernel kernel) {
   return static_cast<CudaTileRuntimeKernel *>(kernel.ptr);
 }
 
+void mlirTensorIRRegisterAllPasses() { mlir::nv_tensor_ir::registerPasses(); }
+
 void mlirTensorIRRegisterAllDialects(MlirDialectRegistry registry) {
   mlir::nv_tensor_ir::registerDialects(*unwrap(registry));
 }

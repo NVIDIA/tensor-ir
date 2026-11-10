@@ -38,6 +38,8 @@ add_subdirectory(bindings)
 
 set(_tensor_ir_python_capi_sources
   MLIRPythonExtension.Core
+  MLIRPythonExtension.Dialects.Transform.Nanobind
+  MLIRPythonExtension.TransformInterpreter
   TensorIRPythonSources
 )
 
@@ -53,6 +55,8 @@ add_mlir_python_common_capi_library(NVTensorIRPythonCAPI
   EMBED_LIBS
     # Static C API archives belong here, not in COMMON_CAPI_LINK_LIBS, so MLIR
     # TypeID and registry state is present exactly once in the package.
+    MLIRCAPITransformDialect
+    MLIRCAPITransformDialectTransforms
     MLIRCAPITransforms
 )
 tensor_ir_register_library(NVTensorIRPythonCAPI)
@@ -63,6 +67,13 @@ tensor_ir_register_library(NVTensorIRPythonCAPI)
 
 set(_tensor_ir_python_module_sources
   MLIRPythonSources.Core
+  MLIRPythonSources.Dialects.transform
+  MLIRPythonSources.Dialects.transform.extras
+  MLIRPythonSources.Dialects.transform.interpreter
+  MLIRPythonSources.Dialects.structured_transform
+  MLIRPythonSources.Dialects.transform_tune_extension
+  MLIRPythonExtension.Dialects.Transform.Nanobind
+  MLIRPythonExtension.TransformInterpreter
   TensorIRPythonSources
 )
 
