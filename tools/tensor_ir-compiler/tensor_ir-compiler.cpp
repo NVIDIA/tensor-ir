@@ -480,14 +480,6 @@ int main(int argc, char **argv) {
   llvm::cl::ParseCommandLineOptions(overriddenArgv.argc(),
                                     overriddenArgv.argv(),
                                     "TensorIR Compiler and Test Tool\n");
-  auto optionWasSpecified = [](llvm::StringRef name) {
-    auto &registeredOptions = llvm::cl::getRegisteredOptions();
-    auto option = registeredOptions.find(name);
-    return option != registeredOptions.end() &&
-           option->second->getNumOccurrences() != 0;
-  };
-  const bool iterationsSpecified = optionWasSpecified("iterations");
-  const bool repeatSpecified = optionWasSpecified("repeat");
 
   CompilerInvocation compilerInvocation;
   applyCompilerInvocationOptionsFromCL(compilerInvocation);
@@ -495,14 +487,6 @@ int main(int argc, char **argv) {
                             getCompilerToolDebugOptionsFromCL(),
                             getCompilerToolTestOptionsFromCL()};
 
-  if (iterationsSpecified && repeatSpecified) {
-    llvm::errs() << "Error: --iterations and --repeat cannot be used "
-                    "together\n";
-    return 1;
-  }
-  if (repeatSpecified) {
-    invocation.toolTestOptions.iterations = invocation.toolTestOptions.repeat;
-  }
   const bool rawIORequested = !invocation.toolTestOptions.inputPrefix.empty() ||
                               !invocation.toolTestOptions.outputFile.empty();
   if (rawIORequested) {

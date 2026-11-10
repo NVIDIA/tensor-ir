@@ -13,14 +13,8 @@
 // RUN: tensor_ir-compiler %S/../Integration/Compiler/matmul_8x8x8.mlir \
 // RUN:   --tile-size=2,2 --verbose 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=CSV-TILE
-// RUN: tensor_ir-compiler %s --repeat=7 2>&1 \
-// RUN:   | FileCheck %s --check-prefix=REPEAT
 // RUN: not tensor_ir-compiler %s --tile-size=8x4,2 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=BAD-MIXED-TILE
-// RUN: not tensor_ir-compiler %s --iterations=2 --repeat=2 2>&1 \
-// RUN:   | FileCheck %s --check-prefix=BAD-REPEAT
-// RUN: not tensor_ir-compiler %s --repeat=0 2>&1 \
-// RUN:   | FileCheck %s --check-prefix=BAD-REPEAT-VALUE
 // RUN: tensor_ir-compiler %s --auto-gdc-insertion=conservative \
 // RUN:   --bytecode-version=current --verbose 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=AUTO-GDC
@@ -38,10 +32,7 @@
 // BAD-ITERATIONS: --iterations must be greater than 0
 // CSV-TILE: Invocation: {{.*}}tile-size=2x2
 // CSV-TILE: Compiled successfully
-// REPEAT: Compiled successfully
 // BAD-MIXED-TILE: use either 'x' or ',' as the separator
-// BAD-REPEAT: --iterations and --repeat cannot be used together
-// BAD-REPEAT-VALUE: --iterations must be greater than 0
 // AUTO-GDC: Invocation: {{.*}}auto-gdc-insertion=conservative
 // AUTO-GDC: Compiled successfully
 // BAD-AUTO-GDC: for the --auto-gdc-insertion option: Cannot find option named 'bogus'

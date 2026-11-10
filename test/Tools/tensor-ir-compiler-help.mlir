@@ -10,7 +10,6 @@
 // CHECK-DAG: --output-file
 // CHECK-DAG: --persistence-mode
 // CHECK-DAG: --reproducer-dir
-// CHECK-DAG: --repeat
 // CHECK-DAG: --seed
 // CHECK-DAG: --sm-count
 // CHECK-DAG: --tolerance
