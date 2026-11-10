@@ -165,3 +165,29 @@ module {
     }
   }
 }
+
+// -----
+
+module {
+  gpu.module @kernels {
+    func.func @log1p() attributes {gpu.kernel} {
+      %input = nv_tensor_ir.constant dense<1.0> : tensor<4xf32>
+      // expected-error @+1 {{failed to legalize operation 'nv_tensor_ir.log1p'}}
+      nv_tensor_ir.log1p %input : tensor<4xf32>
+      return
+    }
+  }
+}
+
+// -----
+
+module {
+  gpu.module @kernels {
+    func.func @expm1() attributes {gpu.kernel} {
+      %input = nv_tensor_ir.constant dense<1.0> : tensor<4xf32>
+      // expected-error @+1 {{failed to legalize operation 'nv_tensor_ir.expm1'}}
+      nv_tensor_ir.expm1 %input : tensor<4xf32>
+      return
+    }
+  }
+}

@@ -30,7 +30,7 @@ Status buildGraphAnalysisPipeline(mlir::OpPassManager &pm,
   pm.addNestedPass<nv_tensor_ir::GraphOp>(
       nv_tensor_ir::createMaterializeDefaultStridesPass());
 
-  pm.addPass(nv_tensor_ir::createRewriteUnsupportedOpsPass());
+  pm.addPass(nv_tensor_ir::createExpandOpsPass());
   if (opts.cudaTile.codegenStrategy ==
       CudaTileCodegenStrategy::LayoutPropagation) {
     if (opts.codegen.tileSize.empty() && opts.cudaTile.maxTileCandidates > 0) {

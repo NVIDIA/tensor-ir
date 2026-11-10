@@ -34,15 +34,13 @@ def MaterializeDefaultStridesPass : Pass<"materialize-default-strides", "nv_tens
   }];
 }
 
-def RewriteUnsupportedOpsPass : Pass<"tir-rewrite-unsupported-ops"> {
-  let summary = "Rewrite ops that CudaTile does not support into supported forms";
+def ExpandOpsPass : Pass<"tir-expand-ops"> {
+  let summary = "Expand ops that CudaTile does not support into supported forms";
   let description = [{
-    This pass is the designated place for op-level legalization of TensorIR
-    ops that CudaTile cannot represent directly. It runs before the graph is
-    converted to CudaTile, so later passes can assume that the ops it handles
-    are in a CudaTile-compatible form.
-
-    Add new unsupported-op rewrites here rather than scattering them across
+    This pass rewrites TensorIR ops that CudaTile cannot represent directly.
+    It runs before the conversion to CudaTile. After this pass, the graph is
+    compatible with CudaTile.
+    Add new rewrites for unsupported ops to this pass. Do not add them to
     later passes.
   }];
 }

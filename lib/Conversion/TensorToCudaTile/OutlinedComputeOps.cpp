@@ -297,39 +297,6 @@ public:
               op, input, convertOverflow(neg.getOverflow()));
           return success();
         })
-        .Case<Log1POp>([&](Log1POp op) {
-          // Implements Kahan's method for log(1 + x)
-          // Check if rounded sum of `1 + x` is equal to 1. Use `x` if yes, otherwise use the computed approximation
-          // log1p(x): u = 1 + x;
-          //   select(u == inf, u, select(u == 1, x, log(u) * (x / (u - 1))))
-          // The `u == inf` case is needed since x / (u - 1) = inf / inf = NaN.
-          auto rounding = cuda_tile::RoundingMode::NEAREST_EVEN;
-
-          auto one = createConstant(rewriter, loc, resultType, 1.0);
-          auto u =
-              cuda_tile::AddFOp::create(rewriter, loc, input, one, rounding);
-          auto uMinusOne =
-              cuda_tile::SubFOp::create(rewriter, loc, u, one, rounding);
-          auto rhs = cuda_tile::DivFOp::create(rewriter, loc, input, uMinusOne,
-                                               rounding);
-          auto lhs = cuda_tile::LogOp::create(rewriter, loc, u);
-          auto log1pApprox =
-              cuda_tile::MulFOp::create(rewriter, loc, lhs, rhs, rounding);
-          auto cmp = cuda_tile::CmpFOp::create(
-              rewriter, loc, cuda_tile::ComparisonPredicate::EQUAL,
-              cuda_tile::ComparisonOrdering::ORDERED, u, one);
-          auto approx = cuda_tile::SelectOp::create(rewriter, loc, cmp, input,
-                                                    log1pApprox);
-          auto inf = createConstant(rewriter, loc, resultType,
-                                    std::numeric_limits<double>::infinity());
-          auto isInf = cuda_tile::CmpFOp::create(
-              rewriter, loc, cuda_tile::ComparisonPredicate::EQUAL,
-              cuda_tile::ComparisonOrdering::ORDERED, u, inf);
-          auto result =
-              cuda_tile::SelectOp::create(rewriter, loc, isInf, u, approx);
-          rewriter.replaceOp(op, result);
-          return success();
-        })
         .Case<NegOp>([&](auto) {
           return replaceUnary<cuda_tile::NegFOp>(op, input, rewriter);
         })
@@ -357,44 +324,6 @@ public:
         .Case<Exp2Op>([&](Exp2Op exp2) {
           rewriter.replaceOpWithNewOp<cuda_tile::Exp2Op>(op, input,
                                                          exp2.getFtz());
-          return success();
-        })
-        .Case<ExpM1Op>([&](ExpM1Op op) {
-          // Implements Kahan's method for exp(x) - 1
-          // expm1(x): u = exp(x);
-          //   select(u == inf, u, select(u == 1, x,
-          //          select(u - 1 == -1, -1, (u - 1) * (x / log(u)))))
-          // The `u == inf` case is needed since x / log(u) = inf / inf = NaN.
-
-          auto rounding = cuda_tile::RoundingMode::NEAREST_EVEN;
-
-          auto one = createConstant(rewriter, loc, resultType, 1.0);
-          auto minusOne = createConstant(rewriter, loc, resultType, -1.0);
-          Value u = buildExp(rewriter, loc, input, resultElementType);
-          auto logU = cuda_tile::LogOp::create(rewriter, loc, u);
-          auto rhs =
-              cuda_tile::DivFOp::create(rewriter, loc, input, logU, rounding);
-          auto um1 = cuda_tile::SubFOp::create(rewriter, loc, u, one, rounding);
-          auto approx0 =
-              cuda_tile::MulFOp::create(rewriter, loc, um1, rhs, rounding);
-          auto cmp0 = cuda_tile::CmpFOp::create(
-              rewriter, loc, cuda_tile::ComparisonPredicate::EQUAL,
-              cuda_tile::ComparisonOrdering::ORDERED, um1, minusOne);
-          auto approx1 = cuda_tile::SelectOp::create(rewriter, loc, cmp0,
-                                                     minusOne, approx0);
-          auto cmp1 = cuda_tile::CmpFOp::create(
-              rewriter, loc, cuda_tile::ComparisonPredicate::EQUAL,
-              cuda_tile::ComparisonOrdering::ORDERED, u, one);
-          auto approx2 =
-              cuda_tile::SelectOp::create(rewriter, loc, cmp1, input, approx1);
-          auto inf = createConstant(rewriter, loc, resultType,
-                                    std::numeric_limits<double>::infinity());
-          auto cmp2 = cuda_tile::CmpFOp::create(
-              rewriter, loc, cuda_tile::ComparisonPredicate::EQUAL,
-              cuda_tile::ComparisonOrdering::ORDERED, u, inf);
-          auto result =
-              cuda_tile::SelectOp::create(rewriter, loc, cmp2, u, approx2);
-          rewriter.replaceOp(op, result);
           return success();
         })
         .Case<Log2Op>([&](auto) {
