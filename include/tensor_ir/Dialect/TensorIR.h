@@ -70,9 +70,6 @@ LogicalResult verifyMatmulShapes(Operation *op, RankedTensorType aType,
 namespace detail {
 /// Verify the operand/result contract shared by DynamicDimsOpInterface ops.
 LogicalResult verifyDynamicDimsOpInterface(Operation *op);
-
-/// Converts a flat tcutegen shape to MLIR ranked tensor dimensions.
-SmallVector<int64_t> getFlatTensorShape(const tcutegen::Shape &shape);
 } // namespace detail
 
 /// Converts the dimensions of `tensorType` to a flat tcutegen shape.

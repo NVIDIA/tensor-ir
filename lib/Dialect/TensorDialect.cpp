@@ -25,16 +25,6 @@ namespace tcg = mlir::nv_tensor_ir::tcutegen;
 
 namespace mlir::nv_tensor_ir {
 
-SmallVector<int64_t> detail::getFlatTensorShape(const tcutegen::Shape &shape) {
-  SmallVector<int64_t> result;
-  result.reserve(tcutegen::rank(shape));
-  for (const auto &dimension : shape) {
-    result.push_back(tcutegen::is_static(dimension) ? dimension.as_int()
-                                                    : ShapedType::kDynamic);
-  }
-  return result;
-}
-
 tcutegen::Shape getShapeRef(RankedTensorType tensorType) {
   tcutegen::Shape shape;
   for (int64_t dim : tensorType.getShape()) {
