@@ -62,4 +62,5 @@ add_tensor_ir_library(NVTensorIRTransform
   NVTensorIR::CompilerOptions
   NVTensorIR::Dialect
   NVTensorIR::Utils
+  NVTensorIR::CompilerOptions
 )

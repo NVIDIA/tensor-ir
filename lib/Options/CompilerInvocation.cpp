@@ -6,6 +6,7 @@
 
 #include "llvm/Support/Format.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/TargetParser/Host.h"
 #include "llvm/TargetParser/Triple.h"
 
 #include <cassert>
@@ -40,6 +41,8 @@ std::string CompilerInvocation::toShaderNameSuffix() const {
     cacheOptions.deviceTarget.codegenTarget = toCcInt(*codegenTarget);
   }
   std::string serialized = cacheOptions.toString();
+  serialized +=
+      " host-triple=" + getHostTriple(codegen.hostArch, codegen.hostOS).str();
   std::string suffix;
   llvm::raw_string_ostream os(suffix);
   os << deviceTarget.kernelTarget << "_opts_"
@@ -138,3 +141,25 @@ std::string CompilerInvocation::getCudaToolkitPath() const {
 }
 
 } // namespace mlir::nv_tensor_ir
+
+llvm::Triple mlir::nv_tensor_ir::getHostTriple(HostArch hostArch,
+                                               HostOS hostOS) {
+  llvm::Triple triple;
+  if (hostArch == HostArch::Native) {
+    triple = llvm::Triple(llvm::sys::getProcessTriple());
+  } else {
+    triple.setArch(hostArch == HostArch::X86_64 ? llvm::Triple::x86_64
+                                                : llvm::Triple::aarch64);
+    triple.setVendor(llvm::Triple::UnknownVendor);
+    triple.setOS(hostOS == HostOS::Windows ? llvm::Triple::Win32
+                                           : llvm::Triple::Linux);
+    llvm::Triple process(llvm::sys::getProcessTriple());
+    triple.setEnvironment(
+        triple.getOS() == process.getOS()
+            ? process.getEnvironment()
+            : (triple.isOSWindows() ? llvm::Triple::MSVC : llvm::Triple::GNU));
+  }
+  // Match TileIR host functions: ELF avoids COFF relocation issues on Windows.
+  triple.setObjectFormat(llvm::Triple::ELF);
+  return triple;
+}

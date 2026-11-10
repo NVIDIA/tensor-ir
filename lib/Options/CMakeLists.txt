@@ -1,3 +1,10 @@
+add_tensor_ir_library(NVTensorIRCompilerOptionsEnums
+  OptionsEnums.cpp
+  PARTIAL_SOURCES_INTENDED
+  DEPENDS NVTensorIRCompilerOptionsIncGen
+  LINK_COMPONENTS Support
+)
+
 add_tensor_ir_library(NVTensorIRCompilerOptions
   Options.cpp
   CompilerInvocation.cpp
@@ -8,6 +15,7 @@ add_tensor_ir_library(NVTensorIRCompilerOptions
     TensorIRIncGen
   LINK_LIBS PUBLIC
     CudaTileBytecodeWriter
+    NVTensorIR::CompilerOptionsEnums
     NVTensorIR::Utils
   LINK_COMPONENTS Support TargetParser
 )

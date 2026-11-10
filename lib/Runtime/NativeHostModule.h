@@ -34,8 +34,5 @@ private:
   TensorIRHostEntryV1 entry_ = nullptr;
 };
 
-StatusOr<llvm::SmallVector<int64_t>>
-packNativeHostArgs(const KernelMetadata &metadata, PackedArgs args);
-
 } // namespace tensor_ir::rt
 #endif

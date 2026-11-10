@@ -34,7 +34,6 @@ mlir::nv_tensor_ir::opt_detail::forEachOption(llvm::StringRef str,
 
 #define GEN_OPTIONS_PARSER
 #include "tensor_ir/Options/CompilerOptions.h.inc"
-#include "tensor_ir/Options/OptionsEnums.cpp.inc"
 
 bool mlir::nv_tensor_ir::RemarkFilters::isEnabled() const {
   return llvm::any_of(categories, [](RemarkCategory category) {

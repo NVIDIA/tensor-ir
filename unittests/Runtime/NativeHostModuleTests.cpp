@@ -4,6 +4,7 @@
 #include "tensor_ir/Artifact/TensorIRArtifactCodec.h"
 #include "tensor_ir/Compiler/CudaTile/CudaTileCompiler.h"
 #include "tensor_ir/Registration/Registration.h"
+#include "tensor_ir/Runtime/CudaTile/CudaTileRuntimeKernel.h"
 
 #include "mlir/Parser/Parser.h"
 

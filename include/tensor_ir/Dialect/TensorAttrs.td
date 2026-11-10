@@ -41,6 +41,85 @@ class TensorIRAttr<string name, string attrMnemonic, list<Trait> traits=[]> : At
   let mnemonic = attrMnemonic;
 }
 
+def CudaTileBinaryAttr : TensorIRAttr<"CudaTileBinary", "cuda_tile_binary"> {
+  let summary = "Compiled CUDA Tile device resource and its interpretation";
+  let description = [{
+    Describes the device code in a `CudaTileCompilationAttr`. `data` references a
+    nonempty, rank-one i8 resource containing TileIR bytecode or a cubin, as
+    selected by `format` (`tileir` or `cubin`). `target` identifies the
+    kernel's SM architecture and portability contract.
+
+    `bytecodeVersion`, when present, contains the TileIR version's major, minor,
+    and tag components. It is absent for cubins and for bytecode whose version
+    is unknown. The major and minor components fit in uint8, and the tag fits
+    in uint16.
+  }];
+  let parameters = (ins "DenseI8ResourceElementsAttr":$data,
+                        EnumParameter<CudaTileBinaryFormat>:$format,
+                        StringRefParameter<"">:$target,
+                        OptionalParameter<"DenseI32ArrayAttr">:$bytecodeVersion);
+  let assemblyFormat = "`<` struct(params) `>`";
+  let genVerifyDecl = 1;
+}
+
+def EntrypointMetadataAttr : TensorIRAttr<"EntrypointMetadata", "entrypoint_metadata"> {
+  let summary = "Host entrypoint logical input/result signature";
+  let description = [{
+    Preserves the logical input/result signature on a host function as
+    `nv_tensor_ir.entrypoint_metadata`. Result destinations remain results in
+    this signature even when bufferization appends them to the function's
+    arguments. The function symbol identifies the entrypoint.
+  }];
+  let parameters = (ins "FunctionType":$signature);
+  let genVerifyDecl = 1;
+  let assemblyFormat = "`<` struct(params) `>`";
+}
+
+def ExportedEntrypointAttr : TensorIRAttr<"ExportedEntrypoint", "exported_entrypoint"> {
+  let summary = "Exported host entrypoint symbol and logical input/result signature";
+  let parameters = (ins StringRefParameter<"">:$name, "FunctionType":$signature);
+  let genVerifyDecl = 1;
+  let assemblyFormat = "`<` struct(params) `>`";
+}
+
+def KernelMetadataAttr : TensorIRAttr<"KernelMetadata", "kernel_metadata"> {
+  let summary = "Kernel symbol, logical argument ABI, and launch metadata";
+  let description = [{
+    Carries a device kernel's logical ABI as
+    `nv_tensor_ir.kernel_metadata`. Compiled records are collected in the
+    module's `CudaTileCompilationAttr` in kernel ordinal order. `kernel_name`
+    identifies the device kernel symbol. `signature` describes inputs and
+    result destinations as scalar types or memrefs. Identity layouts denote
+    implicit contiguous strides; explicit strided layouts have static zero
+    offsets.
+
+    `uses_pdl` records whether the device entrypoint waits on a grid dependency
+    and supports programmatic dependent launch.
+  }];
+  let parameters = (ins
+      StringRefParameter<"">:$kernel_name,
+      "FunctionType":$signature,
+      "bool":$uses_pdl);
+  let assemblyFormat = "`<` struct(params) `>`";
+  let genVerifyDecl = 1;
+}
+
+def CudaTileCompilationAttr : TensorIRAttr<"CudaTileCompilation", "cuda_tile_compilation"> {
+  let summary = "Compiled CUDA Tile device code, kernel records, and remarks";
+  let description = [{
+    Stores the result of `tir-cuda-tile-to-binary` under the module's
+    `nv_tensor_ir.cuda_tile_compilation` attribute. `binary` describes the
+    compiled device resource. `kernels` contains `KernelMetadataAttr` records
+    in kernel ordinal order, or is empty when the input has no logical kernel
+    metadata. Optional `remarks` contains LLVM optimization remark YAML.
+  }];
+  let parameters = (ins "CudaTileBinaryAttr":$binary,
+                        "ArrayAttr":$kernels,
+                        OptionalParameter<"StringAttr">:$remarks);
+  let assemblyFormat = "`<` struct(params) `>`";
+  let genVerifyDecl = 1;
+}
+
 def TensorSourceAttr : TensorIRAttr<"TensorSource", "tensor_source",
     [DeclareAttrInterfaceMethods<LayoutSourceAttrInterface>]> {
   let summary = [{

@@ -1183,3 +1183,40 @@ nv_tensor_ir.graph @boolean_storage(%x: tensor<4xi1>) -> tensor<4xi1> {
   %c = negi %b overflow <no_wrap> : tensor<4xi1>
   results %c : tensor<4xi1>
 }
+
+// -----
+
+// CHECK-LABEL: module @compiled_tileir
+// CHECK-SAME: nv_tensor_ir.cuda_tile_compilation = #nv_tensor_ir.cuda_tile_compilation<binary = <data = dense_resource<device> : tensor<4xi8>, format = tileir, target = "sm_100f", bytecodeVersion = [13, 4, 1]>, kernels = [#nv_tensor_ir.kernel_metadata<kernel_name = "kernel", signature = (memref<4xf32>) -> (), uses_pdl = true>], remarks = "--- !Passed\0A...\0A">
+module @compiled_tileir attributes {nv_tensor_ir.cuda_tile_compilation = #nv_tensor_ir.cuda_tile_compilation<binary = <data = dense_resource<device> : tensor<4xi8>, format = tileir, target = "sm_100f", bytecodeVersion = [13, 4, 1]>, kernels = [#nv_tensor_ir.kernel_metadata<kernel_name = "kernel", signature = (memref<4xf32>) -> (), uses_pdl = true>], remarks = "--- !Passed\n...\n">} {}
+
+// -----
+
+// CHECK-LABEL: module @compiled_cubin
+// CHECK-SAME: nv_tensor_ir.cuda_tile_compilation = #nv_tensor_ir.cuda_tile_compilation<binary = <data = dense_resource<device> : tensor<4xi8>, format = cubin, target = "sm_100f">, kernels = []>
+module @compiled_cubin attributes {nv_tensor_ir.cuda_tile_compilation = #nv_tensor_ir.cuda_tile_compilation<binary = <data = dense_resource<device> : tensor<4xi8>, format = cubin, target = "sm_100f">, kernels = []>} {}
+
+// -----
+
+// CHECK-LABEL: module @signature_layouts
+// CHECK-SAME: signature = (memref<?x?xf32>, memref<?x?xf32, strided<[?, 1]>>, memref<f32>) -> memref<?x?xf32>
+module @signature_layouts attributes {
+  test.metadata = #nv_tensor_ir.kernel_metadata<kernel_name = "kernel", signature = (memref<?x?xf32>, memref<?x?xf32, strided<[?, 1]>>, memref<f32>) -> memref<?x?xf32>, uses_pdl = false>
+} {}
+
+
+// -----
+
+// CHECK-LABEL: func.func private @host_signature
+// CHECK-SAME: nv_tensor_ir.entrypoint_metadata = #nv_tensor_ir.entrypoint_metadata<signature = (memref<8xf32>) -> memref<8xf32>>
+func.func private @host_signature(memref<8xf32>, memref<8xf32>) attributes {
+  nv_tensor_ir.entrypoint_metadata = #nv_tensor_ir.entrypoint_metadata<signature = (memref<8xf32>) -> memref<8xf32>>
+}
+
+// -----
+
+// CHECK-LABEL: module @host_export
+// CHECK-SAME: test.entry = #nv_tensor_ir.exported_entrypoint<name = "tensor_ir_host_entry_dispatch_v1", signature = (memref<8xf32>) -> memref<8xf32>>
+module @host_export attributes {
+  test.entry = #nv_tensor_ir.exported_entrypoint<name = "tensor_ir_host_entry_dispatch_v1", signature = (memref<8xf32>) -> memref<8xf32>>
+} {}

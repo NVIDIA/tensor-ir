@@ -24,6 +24,9 @@ namespace tensor_ir::rt {
 
 class NativeHostModule;
 
+StatusOr<llvm::SmallVector<int64_t>>
+packNativeHostArgs(const KernelMetadata &metadata, PackedArgs args);
+
 inline int requiredCudaDriverApiVersionForBytecode(
     ::mlir::cuda_tile::BytecodeVersion version) {
   // cuDriverGetVersion encodes CUDA x.y as (x * 1000) + (y * 10). CUDA Tile

@@ -7,6 +7,14 @@
 include "mlir/IR/EnumAttr.td"
 include "tensor_ir/Dialect/TensorDialect.td"
 
+def CudaTileBinaryFormat : I32EnumAttr<
+    "CudaTileBinaryFormat", "Format of a compiled CUDA Tile binary",
+    [I32EnumAttrCase<"TileIR", 0, "tileir">,
+     I32EnumAttrCase<"Cubin", 1, "cubin">]> {
+  let cppNamespace = TensorIR_Dialect.cppNamespace;
+  let genSpecializedAttr = 0;
+}
+
 def ExpRoundingFull : I32EnumAttrCase<"Full", 0, "full">;
 def ExpRoundingApprox : I32EnumAttrCase<"Approx", 1, "approx">;
 

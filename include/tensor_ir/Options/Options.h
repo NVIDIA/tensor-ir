@@ -20,6 +20,10 @@
 #include <string>   // IWYU pragma: keep
 #include <vector>   // IWYU pragma: keep
 
+namespace llvm {
+class Triple;
+}
+
 namespace llvm::cl {
 class OptionCategory;
 }
@@ -28,6 +32,9 @@ class OptionCategory;
 #include "tensor_ir/Options/CompilerOptions.h.inc"
 
 namespace mlir::nv_tensor_ir {
+
+/// Returns the LLVM triple for the given host architecture and operating system.
+llvm::Triple getHostTriple(HostArch hostArch, HostOS hostOS);
 
 /// Effective categories in passed, missed, failed, analysis order.
 /// Per-kind Inherit uses the global category; explicit None wins.

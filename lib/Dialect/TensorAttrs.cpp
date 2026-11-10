@@ -3,6 +3,7 @@
 
 #include "tensor_ir/Dialect/TensorIR.h"
 #include "tensor_ir/Dialect/TensorIRAttrs.h"
+#include "tensor_ir/Options/OptionsEnums.h"
 #include "tensor_ir/Support/TCutegen.h"
 
 #include "mlir/IR/BuiltinTypes.h"
@@ -29,6 +30,109 @@ namespace {
 constexpr int64_t kDynamic = mlir::ShapedType::kDynamic;
 
 } // namespace
+
+LogicalResult
+CudaTileBinaryAttr::verify(function_ref<InFlightDiagnostic()> emitError,
+                           DenseI8ResourceElementsAttr data,
+                           CudaTileBinaryFormat format, StringRef target,
+                           DenseI32ArrayAttr bytecodeVersion) {
+  if (!data || data.getType().getRank() != 1 ||
+      data.getType().getNumElements() == 0) {
+    return emitError()
+           << "CUDA Tile binary requires a nonempty rank-one i8 resource";
+  }
+  if (target.empty()) {
+    return emitError() << "CUDA Tile binary target must be nonempty";
+  }
+  if (bytecodeVersion) {
+    auto version = bytecodeVersion.asArrayRef();
+    if (format != CudaTileBinaryFormat::TileIR || version.size() != 3 ||
+        version[0] < 0 || version[0] > 255 || version[1] < 0 ||
+        version[1] > 255 || version[2] < 0 || version[2] > 65535) {
+      return emitError() << "TileIR bytecode version requires uint8 "
+                            "major/minor and uint16 tag components";
+    }
+  }
+  return success();
+}
+
+static LogicalResult
+verifyLogicalSignature(function_ref<InFlightDiagnostic()> emitError,
+                       FunctionType signature) {
+  SmallVector<Type> arguments(signature.getInputs());
+  llvm::append_range(arguments, signature.getResults());
+  for (Type type : arguments) {
+    auto memref = dyn_cast<MemRefType>(type);
+    Type elementType = memref ? memref.getElementType() : type;
+    bool nativeInteger =
+        (isa<IndexType>(elementType) ||
+         (elementType.isSignlessInteger() &&
+          llvm::is_contained(ArrayRef<unsigned>{1, 8, 16, 32, 64},
+                             elementType.getIntOrFloatBitWidth())));
+    if (!isValidElementType(elementType) && !nativeInteger) {
+      return emitError() << "logical signature requires supported scalar or "
+                            "memref element types";
+    }
+    if (!memref) {
+      continue;
+    }
+    auto layout = memref.getLayout();
+    auto strided = dyn_cast<StridedLayoutAttr>(layout);
+    if (!strided && !layout.isIdentity()) {
+      return emitError() << "logical memref layout must be identity or strided";
+    }
+    if (strided && strided.getOffset() != 0) {
+      return emitError()
+             << "logical memref layout must have static zero offset";
+    }
+    if (strided && llvm::any_of(strided.getStrides(), [](int64_t stride) {
+          return stride < 0 && !ShapedType::isDynamic(stride);
+        })) {
+      return emitError()
+             << "logical memref strides must be non-negative or dynamic";
+    }
+  }
+  return success();
+}
+
+LogicalResult
+KernelMetadataAttr::verify(function_ref<InFlightDiagnostic()> emitError,
+                           StringRef kernelName, FunctionType signature,
+                           bool usesPDL) {
+  if (kernelName.empty()) {
+    return emitError() << "kernel name must be nonempty";
+  }
+  return verifyLogicalSignature(emitError, signature);
+}
+
+LogicalResult
+CudaTileCompilationAttr::verify(function_ref<InFlightDiagnostic()> emitError,
+                                CudaTileBinaryAttr binary, ArrayAttr kernels,
+                                StringAttr remarks) {
+  if (!binary) {
+    return emitError() << "CUDA Tile compilation requires a binary";
+  }
+  if (!kernels || !llvm::all_of(kernels, llvm::IsaPred<KernelMetadataAttr>)) {
+    return emitError() << "CUDA Tile compilation requires an array of kernel "
+                          "metadata records";
+  }
+  return success();
+}
+
+LogicalResult
+EntrypointMetadataAttr::verify(function_ref<InFlightDiagnostic()> emitError,
+                               FunctionType signature) {
+  return verifyLogicalSignature(emitError, signature);
+}
+
+LogicalResult
+ExportedEntrypointAttr::verify(function_ref<InFlightDiagnostic()> emitError,
+                               StringRef name, FunctionType signature) {
+  if (name.empty()) {
+    return emitError() << "exported entrypoint name must be nonempty";
+  }
+  return verifyLogicalSignature(emitError, signature);
+}
 
 bool isValidElementType(Type type) {
   if (auto intTy = dyn_cast<IntegerType>(type)) {

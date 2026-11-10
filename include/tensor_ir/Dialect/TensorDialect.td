@@ -30,6 +30,21 @@ def TensorIR_Dialect : Dialect {
   let extraClassDeclaration = [{
     void registerTypes();
 
+    /// EntrypointMetadataAttr preserving a host function's logical signature.
+    static StringRef getEntrypointMetadataAttrName() {
+      return "nv_tensor_ir.entrypoint_metadata";
+    }
+
+    /// KernelMetadataAttr attached to a device kernel.
+    static StringRef getKernelMetadataAttrName() {
+      return "nv_tensor_ir.kernel_metadata";
+    }
+
+    /// CudaTileCompilationAttr containing device code, kernels, and remarks.
+    static StringRef getCudaTileCompilationAttrName() {
+      return "nv_tensor_ir.cuda_tile_compilation";
+    }
+
     /// Nonnegative i32 ordinal assigned to each kernel entrypoint.
     /// At runtime, the oridinal is used to select the correct loaded
     /// entrypoint function if the program contains multiple kernels.

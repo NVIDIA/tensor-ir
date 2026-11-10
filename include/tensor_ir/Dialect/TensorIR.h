@@ -77,6 +77,18 @@ SmallVector<int64_t> getFlatTensorShape(const tcutegen::Shape &shape);
 
 /// Converts the dimensions of `tensorType` to a flat tcutegen shape.
 tcutegen::Shape getShapeRef(RankedTensorType tensorType);
+
+/// Access typed module metadata produced during CUDA Tile compilation.
+class ModuleInfo {
+public:
+  explicit ModuleInfo(ModuleOp module) : module(module) {}
+  CudaTileCompilationAttr getCudaTileCompilation() const;
+  StringAttr getNativeTriple() const;
+
+private:
+  ModuleOp module;
+};
+
 } // namespace mlir::nv_tensor_ir
 
 // Disable clang-format to prevent the includes to be rearranged

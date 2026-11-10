@@ -1005,3 +1005,112 @@ nv_tensor_ir.graph @float_neg_rejects_integer(%x: tensor<4xsi32>) -> tensor<4xsi
   %r = neg %x : tensor<4xsi32>
   results %r : tensor<4xsi32>
 }
+
+
+
+
+
+
+// -----
+
+// expected-error @below {{CUDA Tile binary requires a nonempty rank-one i8 resource}}
+module attributes {test.binary = #nv_tensor_ir.cuda_tile_binary<data = dense_resource<device> : tensor<0xi8>, format = tileir, target = "sm_100f">} {}
+
+// -----
+
+// expected-error @below {{CUDA Tile binary target must be nonempty}}
+module attributes {test.binary = #nv_tensor_ir.cuda_tile_binary<data = dense_resource<device> : tensor<1xi8>, format = tileir, target = "">} {}
+
+// -----
+
+// expected-error @below {{TileIR bytecode version requires uint8 major/minor and uint16 tag components}}
+module attributes {test.binary = #nv_tensor_ir.cuda_tile_binary<data = dense_resource<device> : tensor<1xi8>, format = tileir, target = "sm_100f", bytecodeVersion = [13, 4]>} {}
+
+
+
+// -----
+
+// expected-error @below {{TileIR bytecode version requires uint8 major/minor and uint16 tag components}}
+module attributes {test.binary = #nv_tensor_ir.cuda_tile_binary<data = dense_resource<device> : tensor<1xi8>, format = cubin, target = "sm_100f", bytecodeVersion = [13, 4, 0]>} {}
+
+
+// -----
+
+// expected-error @below {{logical memref layout must have static zero offset}}
+module attributes {test.metadata = #nv_tensor_ir.kernel_metadata<kernel_name = "kernel", signature = (memref<8xf32, strided<[1], offset: ?>>) -> (), uses_pdl = false>} {}
+
+// -----
+
+// expected-error @below {{logical memref layout must be identity or strided}}
+module attributes {test.metadata = #nv_tensor_ir.kernel_metadata<kernel_name = "kernel", signature = (memref<8xf32, affine_map<(d0) -> (d0 * 2)>>) -> (), uses_pdl = false>} {}
+
+
+// -----
+
+// expected-error @below {{logical signature requires supported scalar or memref element types}}
+module attributes {test.metadata = #nv_tensor_ir.kernel_metadata<kernel_name = "kernel", signature = (tensor<8xf32>) -> (), uses_pdl = false>} {}
+
+// -----
+
+#metadata = #nv_tensor_ir.kernel_metadata<kernel_name = "kernel", signature = (si32) -> (), uses_pdl = false>
+// expected-error @below {{expects kernel_metadata on a device kernel}}
+module attributes {nv_tensor_ir.kernel_metadata = #metadata} {}
+
+// -----
+
+// expected-error @below {{expects cuda_tile_compilation to be a CUDA Tile compilation attribute on a module}}
+module attributes {nv_tensor_ir.cuda_tile_compilation = "invalid"} {}
+
+// -----
+
+#compiled = #nv_tensor_ir.cuda_tile_compilation<binary = <data = dense_resource<device> : tensor<1xi8>, format = tileir, target = "sm_100f">, kernels = []>
+// expected-error @below {{expects cuda_tile_compilation to be a CUDA Tile compilation attribute on a module}}
+func.func private @misplaced() attributes {nv_tensor_ir.cuda_tile_compilation = #compiled}
+
+// -----
+
+// expected-error @below {{CUDA Tile compilation requires an array of kernel metadata records}}
+module attributes {nv_tensor_ir.cuda_tile_compilation = #nv_tensor_ir.cuda_tile_compilation<binary = <data = dense_resource<device> : tensor<1xi8>, format = tileir, target = "sm_100f">, kernels = ["kernel"]>} {}
+
+// -----
+
+// expected-error @below {{expected '<'}}
+// expected-error @below {{failed to parse CudaTileCompilationAttr parameter 'binary'}}
+module attributes {nv_tensor_ir.cuda_tile_compilation = #nv_tensor_ir.cuda_tile_compilation<binary = 0 : i32, kernels = []>} {}
+
+// -----
+
+// expected-error @below {{invalid kind of attribute specified}}
+// expected-error @below {{failed to parse CudaTileCompilationAttr parameter 'remarks'}}
+module attributes {nv_tensor_ir.cuda_tile_compilation = #nv_tensor_ir.cuda_tile_compilation<binary = <data = dense_resource<device> : tensor<1xi8>, format = tileir, target = "sm_100f">, kernels = [], remarks = 0 : i32>} {}
+
+// -----
+
+#metadata = #nv_tensor_ir.entrypoint_metadata<signature = (memref<8xf32>) -> memref<8xf32>>
+// expected-error @below {{expects entrypoint_metadata on a host function}}
+module attributes {nv_tensor_ir.entrypoint_metadata = #metadata} {}
+
+// -----
+
+// expected-error @below {{expects entrypoint_metadata on a host function}}
+func.func private @wrong_metadata() attributes {nv_tensor_ir.entrypoint_metadata = "invalid"}
+
+// -----
+
+// expected-error @below {{logical signature requires supported scalar or memref element types}}
+func.func private @tensor_signature() attributes {nv_tensor_ir.entrypoint_metadata = #nv_tensor_ir.entrypoint_metadata<signature = () -> tensor<8xf32>>}
+
+// -----
+
+// expected-error @below {{duplicate or unknown struct parameter name: name}}
+func.func private @named_metadata() attributes {nv_tensor_ir.entrypoint_metadata = #nv_tensor_ir.entrypoint_metadata<name = "entry", signature = () -> ()>}
+
+// -----
+
+// expected-error @below {{exported entrypoint name must be nonempty}}
+module attributes {test.entry = #nv_tensor_ir.exported_entrypoint<name = "", signature = () -> ()>} {}
+
+// -----
+
+// expected-error @below {{logical memref layout must have static zero offset}}
+module attributes {test.entry = #nv_tensor_ir.exported_entrypoint<name = "entry", signature = () -> memref<8xf32, strided<[1], offset: ?>>>} {}

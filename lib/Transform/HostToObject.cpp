@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include "tensor_ir/Dialect/TensorIR.h"
-#include "tensor_ir/Options/OptionsEnums.h"
+#include "tensor_ir/Options/Options.h"
 #include "tensor_ir/Transform/Passes.h" // IWYU pragma: keep
 
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -30,28 +30,6 @@ namespace mlir::nv_tensor_ir {
 
 using namespace mlir;
 using namespace mlir::nv_tensor_ir;
-
-/// Returns the LLVM triple for the given host architecture and operating system.
-static llvm::Triple getHostTriple(HostArch hostArch, HostOS hostOS) {
-  llvm::Triple triple;
-  if (hostArch == HostArch::Native) {
-    triple = llvm::Triple(llvm::sys::getProcessTriple());
-  } else {
-    triple.setArch(hostArch == HostArch::X86_64 ? llvm::Triple::x86_64
-                                                : llvm::Triple::aarch64);
-    triple.setVendor(llvm::Triple::UnknownVendor);
-    triple.setOS(hostOS == HostOS::Windows ? llvm::Triple::Win32
-                                           : llvm::Triple::Linux);
-    llvm::Triple process(llvm::sys::getProcessTriple());
-    triple.setEnvironment(
-        triple.getOS() == process.getOS()
-            ? process.getEnvironment()
-            : (triple.isOSWindows() ? llvm::Triple::MSVC : llvm::Triple::GNU));
-  }
-  // Match TileIR host functions: ELF avoids COFF relocation issues on Windows.
-  triple.setObjectFormat(llvm::Triple::ELF);
-  return triple;
-}
 
 /// Creates a native target machine for the given triple.
 static FailureOr<std::unique_ptr<llvm::TargetMachine>>

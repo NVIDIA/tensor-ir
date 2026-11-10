@@ -52,6 +52,28 @@ tcutegen::Shape getShapeRef(RankedTensorType tensorType) {
 LogicalResult TensorIRDialect::verifyOperationAttribute(Operation *op,
                                                         NamedAttribute attr) {
   StringRef name = attr.getName().strref();
+  if (name == getEntrypointMetadataAttrName()) {
+    if (isa<GraphOp>(op) || !isa<FunctionOpInterface>(op) ||
+        !isa<EntrypointMetadataAttr>(attr.getValue())) {
+      return op->emitOpError("expects entrypoint_metadata on a host function");
+    }
+    return success();
+  }
+  if (name == getKernelMetadataAttrName()) {
+    if (isa<GraphOp>(op) || !isa<FunctionOpInterface>(op) ||
+        !isa<KernelMetadataAttr>(attr.getValue())) {
+      return op->emitOpError("expects kernel_metadata on a device kernel");
+    }
+    return success();
+  }
+  if (name == getCudaTileCompilationAttrName()) {
+    if (!isa<ModuleOp>(op) || !isa<CudaTileCompilationAttr>(attr.getValue())) {
+      return op->emitOpError(
+          "expects cuda_tile_compilation to be a CUDA Tile compilation "
+          "attribute on a module");
+    }
+    return success();
+  }
   if (name == getKernelOrdinalAttrName()) {
     bool isDeviceFunction = isa<FunctionOpInterface>(op);
     if (!isa<gpu::LaunchFuncOp>(op) && !isDeviceFunction) {
@@ -271,6 +293,16 @@ LogicalResult TensorIRDialect::verifyRegionResultAttribute(
   return verifyTensorSignatureAttribute(op,
                                         function.getResultTypes()[resultIndex],
                                         resultAttr, /*isInput=*/false);
+}
+
+StringAttr ModuleInfo::getNativeTriple() const {
+  return module->getAttrOfType<StringAttr>(
+      TensorIRDialect::getNativeTripleAttrName());
+}
+
+CudaTileCompilationAttr ModuleInfo::getCudaTileCompilation() const {
+  return module->getAttrOfType<CudaTileCompilationAttr>(
+      TensorIRDialect::getCudaTileCompilationAttrName());
 }
 
 #define GET_ATTRDEF_CLASSES
