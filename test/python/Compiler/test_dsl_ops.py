@@ -17,6 +17,7 @@ from dsl_test_utils import (
     _layout_propagation_options,
     _module_text,
     _run_assert_trace,
+    add_kernel,
 )
 from nv_tensor_ir.dsl.dsl import KernelFunction, _trace
 from nv_tensor_ir.dsl.tracing import NodeKind
@@ -88,11 +89,6 @@ def _convert_chain(value, dtype_chain):
 
 def _tensor_ir_type_pairs(dtype_chain):
     return zip(dtype_chain, dtype_chain[1:])
-
-
-@tir.kernel
-def add_kernel(a, b):
-    return a + b
 
 
 @tir.kernel
@@ -198,16 +194,6 @@ def convert_supported_float_types_kernel(a):
 @tir.kernel
 def convert_int_float_kernel(a):
     return _convert_chain(a, _INT_FLOAT_CONVERT_TYPES)
-
-
-@tir.kernel
-def int8_add_kernel(a, b):
-    return a + b
-
-
-@tir.kernel
-def integer_add_kernel(a, b):
-    return a + b
 
 
 @tir.kernel
@@ -821,29 +807,10 @@ def test_convert_int_float_op(profiling: bool) -> None:
     _run_assert_trace(compiled, a, output=output, rtol=0, atol=0, profile=profiling)
 
 
-def test_int8_input_output_type(profiling: bool) -> None:
-    a = torch.randint(-8, 8, (8, 8), device="cuda", dtype=torch.int8)
-    b = torch.randint(-8, 8, (8, 8), device="cuda", dtype=torch.int8)
-    output = torch.empty_like(a)
-
-    compiled = tir.compile(
-        int8_add_kernel,
-        a,
-        b,
-        output=output,
-        name="int8_input_output",
-        options=_layout_propagation_auto_options(),
-    )
-    mlir = _module_text(compiled)
-    assert "tensor<8x8xsi8>" in mlir
-
-    _run_assert_trace(compiled, a, b, output=output, rtol=0, atol=0, profile=profiling)
-
-
 @pytest.mark.parametrize(
     ("dtype", "tensor_ir_dtype"),
-    _SIGNED_INTEGER_TYPES[1:],
-    ids=[name for _, name in _SIGNED_INTEGER_TYPES[1:]],
+    _SIGNED_INTEGER_TYPES,
+    ids=[name for _, name in _SIGNED_INTEGER_TYPES],
 )
 def test_signed_integer_input_output_types(
     dtype: torch.dtype, tensor_ir_dtype: str, profiling: bool
@@ -853,7 +820,7 @@ def test_signed_integer_input_output_types(
     output = torch.empty_like(a)
 
     compiled = tir.compile(
-        integer_add_kernel,
+        add_kernel,
         a,
         b,
         output=output,
@@ -879,7 +846,7 @@ def test_unsigned_integer_compile_path(
     output = torch.empty_like(a)
 
     compiled = tir.compile(
-        integer_add_kernel,
+        add_kernel,
         a,
         b,
         output=output,
@@ -956,16 +923,12 @@ def test_unsigned_integer_avg_reduce_op(
 def test_unsigned_integer_cmp_op(
     dtype: torch.dtype, tensor_ir_dtype: str, profiling: bool
 ) -> None:
-    @tir.kernel
-    def cmp_kernel(a, b):
-        return tir.cmp(a, b, predicate="ge")
-
     a = torch.randint(0, 8, (8, 4), device="cuda").to(dtype)
     b = torch.randint(0, 8, (8, 4), device="cuda").to(dtype)
     output = torch.empty_like(a, dtype=torch.bool)
 
     _compile_run_assert(
-        cmp_kernel,
+        int_cmp_kernel,
         a,
         b,
         output=output,
@@ -1009,10 +972,6 @@ def test_unsigned_integer_select_op(
 
 
 def test_signed_integer_div_op_rounds_toward_zero(profiling: bool) -> None:
-    @tir.kernel
-    def div_kernel(a, b):
-        return a / b
-
     a = torch.tensor([[-7, -5, 5, 7]], device="cuda", dtype=torch.int32).repeat(8, 1)
     b = torch.tensor([[3, 2, 2, 3]], device="cuda", dtype=torch.int32).repeat(8, 1)
     output = torch.empty_like(a)

@@ -8,7 +8,6 @@ from collections.abc import Callable
 import torch
 
 from nv_tensor_ir import dsl as tir
-from nv_tensor_ir.dsl.dsl import KernelFunction, _trace
 from nv_tensor_ir.dsl.tracing import NodeKind, TraceGraph
 
 UnaryReference = Callable[[torch.Tensor], torch.Tensor]
@@ -97,25 +96,6 @@ def convert_unsupported_torch_dtype(x: torch.Tensor) -> torch.Tensor:
     if x.dtype in (torch.uint16, torch.uint32, torch.uint64):
         return x.to(torch.int64)
     return x
-
-
-def evaluate_kernel_reference(
-    kernel_func: KernelFunction,
-    *inputs: torch.Tensor,
-    output: torch.Tensor | tuple[torch.Tensor, ...],
-) -> torch.Tensor | tuple[torch.Tensor, ...]:
-    """Evaluate a DSL kernel by interpreting its trace with PyTorch.
-
-    The output tensor is used only to trace result shape and dtype, matching the
-    `tir.compile(..., output=...)` contract.
-    """
-    graph = _trace(kernel_func, *inputs, output=output)
-    outputs = output if isinstance(output, tuple) else (output,)
-    return evaluate_trace_reference(
-        graph,
-        *inputs,
-        device=outputs[0].device,
-    )
 
 
 def evaluate_trace_reference(

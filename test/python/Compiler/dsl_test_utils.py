@@ -13,6 +13,11 @@ from dsl_reference import evaluate_trace_reference
 from nv_tensor_ir.dsl.dsl import KernelFunction
 
 
+@tir.kernel
+def add_kernel(a, b):
+    return a + b
+
+
 def _pytest_unique_name() -> str:
     current_test = os.environ.get("PYTEST_CURRENT_TEST")
     if current_test is None:

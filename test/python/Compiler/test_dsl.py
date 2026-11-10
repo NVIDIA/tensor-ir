@@ -19,14 +19,10 @@ from dsl_test_utils import (
     _require_runtime_launch,
     _run_assert_trace,
     _run_kernel,
+    add_kernel,
 )
 from nv_tensor_ir.dsl.dsl import KernelFunction
 from nv_tensor_ir.dsl.tracing import TensorInfo, TraceGraph
-
-
-@tir.kernel
-def add_kernel(a, b):
-    return a + b
 
 
 def _compile_cached_add(
