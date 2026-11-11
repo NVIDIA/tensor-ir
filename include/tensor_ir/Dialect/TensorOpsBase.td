@@ -50,10 +50,11 @@ class TensorIR_PointWiseOpBase<string mnemonic, list<Trait> traits = []>
     : TensorIR_PureTensorOpBase<mnemonic, !listconcat([Elementwise], traits)>;
 
 class TensorIR_PointWiseOpUnary<string mnemonic, list<Trait> traits = [],
-                                  Type inputType = TensorIR_TensorType>
+                                  Type inputType = TensorIR_TensorType,
+                                  list<Trait> typeTraits = [SameOperandsAndResultType]>
     : TensorIR_PointWiseOpBase<
           mnemonic,
-          !listconcat([SameOperandsAndResultType, ElementwiseMappable], traits)> {
+          !listconcat(typeTraits, [ElementwiseMappable], traits)> {
   let summary = "Perform " # mnemonic # " operation pointwise on a tensor";
   let description = [{
     This operation takes one tensor and returns a new tensor of the same

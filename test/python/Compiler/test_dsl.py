@@ -960,6 +960,39 @@ def test_convert_accepts_data_type() -> None:
     assert graph.nodes[result_id].value_info.dtype is tir.DataType.F32
 
 
+@pytest.mark.parametrize(
+    "shape, flags",
+    [
+        ((tir.DYNAMIC, tir.DYNAMIC), (True, True)),
+        ((tir.DYNAMIC, 8), (True, False)),
+        ((8, 8), (False, False)),
+    ],
+)
+def test_shape_cast_target(shape, flags) -> None:
+    @tir.kernel
+    def cast_kernel(a):
+        return tir.shape_cast(a, shape=shape)
+
+    spec = tir.TensorSpec((8, 8), dtype=tir.DataType.F32)
+    graph = tir.trace(cast_kernel, spec, output=spec)
+    node = graph.nodes[graph.result_ids[0]]
+    assert node.kwargs["dynamic_dimensions"] == flags
+    assert node.value_info.shape == (8, 8)
+
+
+@pytest.mark.parametrize(
+    "shape", [(None, 8), (-1, 8), (True, 8), (tir.DYNAMIC,), (7, 8)]
+)
+def test_shape_cast_invalid_target(shape) -> None:
+    @tir.kernel
+    def cast_kernel(a):
+        return tir.shape_cast(a, shape=shape)
+
+    spec = tir.TensorSpec((8, 8), dtype=tir.DataType.F32)
+    with pytest.raises((TypeError, ValueError), match="shape_cast"):
+        tir.trace(cast_kernel, spec, output=spec)
+
+
 def test_public_api_surface() -> None:
     expected_ops = {
         "abs",
@@ -1014,6 +1047,7 @@ def test_public_api_surface() -> None:
         "splat",
         "sqrt",
         "scan_slice",
+        "shape_cast",
         "shift_left",
         "shift_right",
         "sub",
@@ -1032,6 +1066,7 @@ def test_public_api_surface() -> None:
             "CompileOptions",
             "CompiledKernel",
             "DataType",
+            "DYNAMIC",
             "KernelProfile",
             "ProfileResult",
             "TensorSpec",

@@ -95,6 +95,7 @@ class TernaryOp(TraceOpEnum):
 class MovementOp(TraceOpEnum):
     BROADCAST = "broadcast"
     RESHAPE = "reshape"
+    SHAPE_CAST = "shape_cast"
     SLICE = "slice"
     TRANSPOSE = "transpose"
 

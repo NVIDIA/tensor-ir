@@ -629,3 +629,23 @@ nv_tensor_ir.graph @concatenate_expansion_budget(%x: tensor<1xf32>) -> tensor<12
       : (tensor<64xf32>, tensor<64xf32>) -> tensor<128xf32>
   results %c6 : tensor<128xf32>
 }
+
+// -----
+
+// CHECK-LABEL: nv_tensor_ir.graph @shape_cast
+nv_tensor_ir.graph @shape_cast(%input: tensor<2x32xf32>) -> tensor<?x32xf32> {
+  // CHECK: shape_cast {{.*}} : tensor<2x32xf32> -> tensor<?x?xf32>
+  %dynamic = shape_cast %input : tensor<2x32xf32> -> tensor<?x?xf32>
+  // CHECK: shape_cast {{.*}} : tensor<?x?xf32> -> tensor<?x32xf32>
+  %refined = shape_cast %dynamic : tensor<?x?xf32> -> tensor<?x32xf32>
+  results %refined : tensor<?x32xf32>
+}
+
+// -----
+
+// CHECK-LABEL: nv_tensor_ir.graph @shape_cast_identity
+nv_tensor_ir.graph @shape_cast_identity(%input: tensor<?x32xf32>) -> tensor<?x32xf32> {
+  // CHECK-NOT: shape_cast
+  %cast = shape_cast %input : tensor<?x32xf32> -> tensor<?x32xf32>
+  results %cast : tensor<?x32xf32>
+}

@@ -184,7 +184,9 @@ def evaluate_trace_reference(
                 _torch_dtype_from_tensor_ir(node.value_info.dtype)
             )
         elif node.kind == NodeKind.MOVEMENT:
-            if node.op_name == "reshape":
+            if node.op_name == "shape_cast":
+                values[node_id] = args[0]
+            elif node.op_name == "reshape":
                 values[node_id] = torch.reshape(args[0], node.value_info.shape)
             elif node.op_name == "transpose":
                 values[node_id] = torch.permute(

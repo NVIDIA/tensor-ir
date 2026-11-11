@@ -525,6 +525,13 @@ void ConcatenateOp::getCanonicalizationPatterns(RewritePatternSet &results,
 
 OpFoldResult ConstantOp::fold(FoldAdaptor) { return getValueAttr(); }
 
+OpFoldResult ShapeCastOp::fold(FoldAdaptor) {
+  if (getInput().getType() == getOutput().getType()) {
+    return getInput();
+  }
+  return {};
+}
+
 OpFoldResult ConvertOp::fold(FoldAdaptor) {
   // Dialect conversion may replace this op's operand before replacing the op
   // itself. Avoid the typed getter here so folding remains valid during that

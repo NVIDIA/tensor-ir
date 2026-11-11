@@ -232,7 +232,7 @@ nv_tensor_ir.graph @broadcastNoOp(
 nv_tensor_ir.graph @ConvertOp(
   %input: tensor<16x1x64xf32>
 ) -> (tensor<16x2x64xf64>){
-  // expected-error @below {{'nv_tensor_ir.convert' op all non-scalar operands/results must have the same shape and base type}}
+  // expected-error @below {{all of {input, output} have same shape}}
   %1 = convert %input : tensor<16x1x64xf32> -> tensor<16x2x64xf64>
   results %1 : tensor<16x2x64xf64>
 }
@@ -241,7 +241,7 @@ nv_tensor_ir.graph @ConvertOp(
 nv_tensor_ir.graph @ConvertOp(
   %input: tensor<16x1x64xf32>
 ) -> (tensor<16x64xf64>){
-  // expected-error @below {{'nv_tensor_ir.convert' op all non-scalar operands/results must have the same shape and base type}}
+  // expected-error @below {{all of {input, output} have same shape}}
   %1 = convert %input : tensor<16x1x64xf32> -> tensor<16x64xf64>
   results %1 : tensor<16x64xf64>
 }
@@ -250,7 +250,7 @@ nv_tensor_ir.graph @ConvertOp(
 nv_tensor_ir.graph @ConvertOp(
   %input: tensor<?x?x?xf32>
 ) -> (tensor<?x?xf64>){
-  // expected-error @below {{'nv_tensor_ir.convert' op all non-scalar operands/results must have the same shape and base type}}
+  // expected-error @below {{all of {input, output} have same shape}}
   %1 = convert %input : tensor<?x?x?xf32> -> tensor<?x?xf64>
   results %1 : tensor<?x?xf64>
 }
@@ -1114,3 +1114,51 @@ module attributes {test.entry = #nv_tensor_ir.exported_entrypoint<name = "", sig
 
 // expected-error @below {{logical memref layout must have static zero offset}}
 module attributes {test.entry = #nv_tensor_ir.exported_entrypoint<name = "entry", signature = () -> memref<8xf32, strided<[1], offset: ?>>>} {}
+
+// -----
+
+nv_tensor_ir.graph @convert_shape(%arg: tensor<?x8xf32>) -> tensor<8x8xf16> {
+  // expected-error@below {{all of {input, output} have same shape}}
+  %r = convert %arg : tensor<?x8xf32> -> tensor<8x8xf16>
+  results %r : tensor<8x8xf16>
+}
+
+// -----
+
+nv_tensor_ir.graph @convert_shape(%arg: tensor<8x8xf32>) -> tensor<?x8xf16> {
+  // expected-error@below {{all of {input, output} have same shape}}
+  %r = convert %arg : tensor<8x8xf32> -> tensor<?x8xf16>
+  results %r : tensor<?x8xf16>
+}
+
+// -----
+
+nv_tensor_ir.graph @convert_shape(%arg: tensor<4x8xf32>) -> tensor<8x8xf16> {
+  // expected-error@below {{all of {input, output} have same shape}}
+  %r = convert %arg : tensor<4x8xf32> -> tensor<8x8xf16>
+  results %r : tensor<8x8xf16>
+}
+
+// -----
+
+nv_tensor_ir.graph @invalid_cast(%input: tensor<2x32xf32>) -> tensor<3x32xf32> {
+  // expected-error @below {{'nv_tensor_ir.shape_cast' op all non-scalar operands/results must have the same shape and base type}}
+  %cast = shape_cast %input : tensor<2x32xf32> -> tensor<3x32xf32>
+  results %cast : tensor<3x32xf32>
+}
+
+// -----
+
+nv_tensor_ir.graph @invalid_cast(%input: tensor<2x32xf32>) -> tensor<64xf32> {
+  // expected-error @below {{'nv_tensor_ir.shape_cast' op all non-scalar operands/results must have the same shape and base type}}
+  %cast = shape_cast %input : tensor<2x32xf32> -> tensor<64xf32>
+  results %cast : tensor<64xf32>
+}
+
+// -----
+
+nv_tensor_ir.graph @invalid_cast(%input: tensor<2x32xf32>) -> tensor<2x32xf16> {
+  // expected-error @below {{'nv_tensor_ir.shape_cast' op requires the same element type for all operands and results}}
+  %cast = shape_cast %input : tensor<2x32xf32> -> tensor<2x32xf16>
+  results %cast : tensor<2x32xf16>
+}

@@ -272,7 +272,9 @@ def _build_node(
         op = nv_tensor_ir.ConvertOp(result_type, values[operand], loc=loc)
     elif node.kind == NodeKind.MOVEMENT:
         (operand,) = node.args
-        if node.op == MovementOp.RESHAPE:
+        if node.op == MovementOp.SHAPE_CAST:
+            op = nv_tensor_ir.ShapeCastOp(result_type, values[operand], loc=loc)
+        elif node.op == MovementOp.RESHAPE:
             op = nv_tensor_ir.ReshapeOp(result_type, values[operand], [], loc=loc)
         elif node.op == MovementOp.TRANSPOSE:
             op = nv_tensor_ir.TransposeOp(

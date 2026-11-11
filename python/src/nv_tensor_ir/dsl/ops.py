@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import replace
+from enum import Enum
 
 from nv_tensor_ir._mlir.dialects.nv_tensor_ir import IntegerOverflow, RoundingMode
 
@@ -42,7 +43,17 @@ from .tracing import (
 
 from .utils import get_raw_func_locations
 
+
+class _DynamicExtent(Enum):
+    DYNAMIC = "dynamic"
+
+
+DYNAMIC = _DynamicExtent.DYNAMIC
+"""A dynamic extent in an explicit shape_cast target shape."""
+
+
 __all__ = [
+    "DYNAMIC",
     "abs",
     "add",
     "add_square",
@@ -53,6 +64,7 @@ __all__ = [
     "concatenate",
     "constant",
     "convert",
+    "shape_cast",
     "cos",
     "cosh",
     "div",
@@ -452,6 +464,41 @@ def convert(
         (tensor._id,),
         result_info,
         kwargs=_result_shape_kwargs(dynamic_dimensions, len(result_info.shape)),
+    )
+
+
+def shape_cast(
+    value: object,
+    *,
+    shape: tuple[int | _DynamicExtent, ...],
+) -> TracedTensor:
+    """Change static shape information while preserving runtime shape and values.
+
+    Each target dimension is DYNAMIC or a nonnegative integer. The target rank
+    must match the input rank, and static extents must equal the traced extents.
+    Refining a dynamic IR extent asserts that runtime extent without a check.
+    For example, shape=(DYNAMIC, 32) makes only the first dimension dynamic.
+    """
+    tensor = _ensure_traced(value, "shape_cast")
+    if not isinstance(shape, tuple) or any(
+        dim is not DYNAMIC and (type(dim) is not int or dim < 0) for dim in shape
+    ):
+        raise TypeError(
+            "shape_cast shape must be a tuple of DYNAMIC or nonnegative integers"
+        )
+    if len(shape) != len(tensor.tensor_info.shape):
+        raise ValueError("shape_cast must preserve rank")
+    if any(
+        dim is not DYNAMIC and dim != extent
+        for dim, extent in zip(shape, tensor.tensor_info.shape, strict=True)
+    ):
+        raise ValueError("shape_cast static extents must match the traced shape")
+    return tensor._graph.add_node(
+        NodeKind.MOVEMENT,
+        MovementOp.SHAPE_CAST,
+        (tensor._id,),
+        tensor.tensor_info,
+        kwargs={"dynamic_dimensions": tuple(dim is DYNAMIC for dim in shape)},
     )
 
 

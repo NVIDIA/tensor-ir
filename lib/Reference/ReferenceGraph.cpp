@@ -390,7 +390,8 @@ NodeResult makeNode(Operation *op, const NodeFactory &factory) {
   return result
       .Case<MatmulOp>([&](auto) { return factory.make<MatmulNode, 2>(); })
       .Case<SplatOp>([&](auto) { return factory.make<SplatNode, 1>(); })
-      .Case<ReshapeOp>([&](auto) { return factory.make<ReshapeNode, 1>(); })
+      .Case<ReshapeOp, ShapeCastOp>(
+          [&](auto) { return factory.make<ReshapeNode, 1>(); })
       .Case<BroadcastOp>([&](auto) { return factory.make<BroadcastNode, 1>(); })
       .Case<ConvertOp>([&](auto) { return factory.make<ConvertNode, 1>(); })
       .Case<BinarySelectOp>(

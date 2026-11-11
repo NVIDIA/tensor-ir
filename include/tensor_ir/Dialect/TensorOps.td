@@ -627,8 +627,33 @@ def TensorIR_AndOp : TensorIR_PointWiseIntegerOpBinary<"and", [Commutative]>;
 def TensorIR_OrOp : TensorIR_PointWiseIntegerOpBinary<"or", [Commutative]>;
 def TensorIR_LogicalNotOp : TensorIR_PointWiseOpUnary<"not">;
 
-def TensorIR_ConvertOp : TensorIR_PointWiseOpBase<"convert",
-        [SameOperandsAndResultShape]> {
+def TensorIR_ShapeCastOp : TensorIR_PointWiseOpUnary<"shape_cast", [],
+    TensorIR_TensorType,
+    [SameOperandsAndResultShape, SameOperandsAndResultElementType]> {
+  let summary = "Change static shape information without changing a tensor";
+  let description = [{
+    Preserves every element, element type, rank, dimension order, and runtime
+    extent. Only static shape information changes: a static dimension may become
+    dynamic, or a dynamic dimension may become static. Corresponding static
+    dimensions must agree. This operation does not reshape, broadcast, copy,
+    or convert elements.
+
+    Refining a dynamic dimension to a static extent asserts that the runtime
+    extent equals that value. No runtime check is emitted; violating this
+    precondition is undefined behavior. Relaxing static dimensions is always
+    valid. Identical input and output types are allowed.
+
+    ```mlir
+    %dynamic = nv_tensor_ir.shape_cast %input : tensor<2x32xf32> -> tensor<?x?xf32>
+    %refined = nv_tensor_ir.shape_cast %dynamic : tensor<?x?xf32> -> tensor<2x?xf32>
+    ```
+  }];
+  let assemblyFormat = "$input attr-dict `:` type($input) `->` type($output)";
+  let hasFolder = 1;
+}
+
+def TensorIR_ConvertOp : TensorIR_PointWiseOpUnary<"convert", [],
+        TensorIR_TensorType, [AllShapesMatch<["input", "output"]>]> {
   let summary = "Convert operation";
   let description = [{
     Performs an element-wise conversion from one element type to another on
