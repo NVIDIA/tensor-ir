@@ -173,6 +173,27 @@ struct TensorDescriptor {
 FailureOr<SmallVector<TensorDescriptor>>
 getTensorDescriptors(ArrayRef<Type> types, ArrayAttr attributes);
 
+/// Returns true if TMA cannot encode an access of `tile` elements over a view
+/// with the given sizes and strides (in elements) because a global stride that
+/// survives coalescing is statically known and not a multiple of 16 bytes.
+///
+/// TMA requires every global stride to be a multiple of 16 bytes. A dimension
+/// merges into its inner neighbour when `stride == inner stride * inner size`
+/// and the tile covers the whole inner extent, in which case no stride is
+/// encoded for it (e.g. a dense `4x4x4` view loaded as one 64-element tile).
+/// Otherwise its stride is real. `tileiras` can miss the inner stride check
+/// when it splits a tile larger than the TMA box limit (e.g. M = 2048 into
+/// [8, 256]) into a 3D TMA access, and then silently truncates the stride in
+/// the tensor map (e.g. 76 >> 4 = 4), which makes loads read the wrong rows.
+/// Forbidding TMA for such accesses costs nothing, since `tileiras` falls back
+/// to non-TMA accesses when it does not split.
+///
+/// Dynamic sizes and strides are `ShapedType::kDynamic`. They are never proven
+/// misaligned: a dynamic stride is skipped and a dynamic size prevents merging.
+/// Single-element and broadcast (zero-stride) dimensions are ignored.
+bool hasUnalignedTmaStride(ArrayRef<int64_t> sizes, ArrayRef<int64_t> strides,
+                           ArrayRef<int64_t> tile, int64_t elementBytes);
+
 FailureOr<llvm::hash_code> getModuleHash(ModuleOp moduleOp);
 
 //===----------------------------------------------------------------------===//

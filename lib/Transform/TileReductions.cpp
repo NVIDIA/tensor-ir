@@ -26,6 +26,7 @@
 
 #include "tensor_ir/Dialect/TensorIR.h"
 #include "tensor_ir/Transform/Passes.h" // IWYU pragma: keep
+#include "tensor_ir/Utils/Utils.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -726,12 +727,25 @@ private:
         }
         indices[position - dimensions.begin()] = coordinate;
       }
+      auto elementType =
+          cast<RankedTensorType>(load.getType()).getElementType();
+      // Strip-mining the contracting dimension can expose a row stride that
+      // was coalesced into the full-extent tile (e.g. 19 floats per row).
+      bool allowTma = load.getAllowTma();
+      auto viewType = cast<MemRefType>(load.getView().getType());
+      SmallVector<int64_t> viewStrides;
+      int64_t viewOffset;
+      if (allowTma &&
+          succeeded(viewType.getStridesAndOffset(viewStrides, viewOffset))) {
+        int64_t elementBytes =
+            std::max(1u, elementType.getIntOrFloatBitWidth() / 8);
+        allowTma = !hasUnalignedTmaStride(viewType.getShape(), viewStrides,
+                                          shape, elementBytes);
+      }
       Value result = LoadOp::create(
-          builder, load.getLoc(),
-          RankedTensorType::get(
-              shape, cast<RankedTensorType>(load.getType()).getElementType()),
+          builder, load.getLoc(), RankedTensorType::get(shape, elementType),
           load.getView(), indices, load.getAlignmentAttr(), loadPadding,
-          load.getAllowTma());
+          allowTma);
       cache[key] = result;
       return result;
     }

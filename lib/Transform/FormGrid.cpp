@@ -488,6 +488,20 @@ decodeLogicalDescriptor(TensorSourceAttr source, const BoundaryAccess &access,
                            builder.getI64IntegerAttr(alignment)};
 }
 
+/// Returns true if TMA cannot encode the access described by the mixed sizes
+/// and strides (see `hasUnalignedTmaStride`).
+static bool hasUnalignedTmaStride(ArrayRef<OpFoldResult> sizes,
+                                  ArrayRef<OpFoldResult> strides,
+                                  ArrayRef<int64_t> tile,
+                                  int64_t elementBytes) {
+  auto toStatic = [](OpFoldResult value) {
+    return getConstantIntValue(value).value_or(ShapedType::kDynamic);
+  };
+  return nv_tensor_ir::hasUnalignedTmaStride(
+      llvm::map_to_vector(sizes, toStatic),
+      llvm::map_to_vector(strides, toStatic), tile, elementBytes);
+}
+
 /// Load broadcast axes at extent one with non-unit strides, then broadcast
 /// to the requested tile shape.
 static Value createTiledLoad(OpBuilder &builder, Location loc,
@@ -514,9 +528,14 @@ static Value createTiledLoad(OpBuilder &builder, Location loc,
   Value memory =
       createAccessView(builder, loc, access, metadata.offset, sizes, strides);
   auto loadType = RankedTensorType::get(loadShape, access.elementType);
+  int64_t elementBytes =
+      std::max(1u, access.elementType.getIntOrFloatBitWidth() / 8);
+  bool allowTma =
+      access.allowTma &&
+      !hasUnalignedTmaStride(sizes, strides, loadShape, elementBytes);
   Value result =
       LoadOp::create(builder, loc, loadType, memory, indices,
-                     metadata.alignment, TilePaddingAttr{}, access.allowTma);
+                     metadata.alignment, TilePaddingAttr{}, allowTma);
   if (loadShape != tileShape) {
     auto resultType = RankedTensorType::get(tileShape, access.elementType);
     result = BroadcastOp::create(builder, loc, resultType, result);
@@ -558,8 +577,13 @@ static void createTiledStore(OpBuilder &builder, Location loc, Value tile,
   }
   Value memory =
       createAccessView(builder, loc, access, metadata.offset, sizes, strides);
+  int64_t elementBytes =
+      std::max(1u, access.elementType.getIntOrFloatBitWidth() / 8);
+  bool allowTma =
+      access.allowTma &&
+      !hasUnalignedTmaStride(sizes, strides, sliceShape, elementBytes);
   StoreOp::create(builder, loc, tile, memory, indices, metadata.alignment,
-                  access.allowTma);
+                  allowTma);
 }
 
 /// Delinearize a 1D linear block index into multi-dimensional tile coordinates.

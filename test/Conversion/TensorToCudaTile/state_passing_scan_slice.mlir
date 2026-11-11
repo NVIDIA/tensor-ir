@@ -75,7 +75,7 @@
 //         GRID:     %[[C0_2:.+]] = arith.constant 0 : index
 //         GRID:     %[[ADDI:.+]] = arith.addi %[[C0_2]], %[[MULI]] : index
 //         GRID: %[[VIEW0:.*]] = memref.reinterpret_cast %[[VALUES]] to offset: [%[[ADDI]]], sizes: [2, 8], strides: [16, 2]
-//         GRID:     %[[READ_VALUES:.+]] = nv_tensor_ir.load %[[VIEW0]] tile_indices [0, 0], alignment 4 : memref<{{.*}}> to tensor<2x8xf32>
+//         GRID:     %[[READ_VALUES:.+]] = nv_tensor_ir.load %[[VIEW0]] tile_indices [0, 0], alignment 4 allow_tma false : memref<{{.*}}> to tensor<2x8xf32>
 //         GRID:     %[[NEXT:.+]] = nv_tensor_ir.add %[[CARRY]], %[[READ_VALUES]] : tensor<2x8xf32>
 //         GRID:     %[[C16:.+]] = arith.constant 16 : index
 //         GRID:     %[[MULI_2:.+]] = arith.muli %[[IV]], %[[C16]] : index

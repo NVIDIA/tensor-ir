@@ -136,7 +136,7 @@ module {
 // CHECK-NOT: get_tile_block_id
 // CHECK: %[[VIN:.+]] = make_tensor_view %[[ARG0]], shape = [8, 8], strides = [32, 2] : tensor_view<8x8xf32, strides=[32,2]>
 // CHECK: %[[PIN:.+]] = make_partition_view %[[VIN]] : partition_view<tile=(8x8), tensor_view<8x8xf32, strides=[32,2]>>
-// CHECK: %[[TILE:.+]], %{{.*}} = load_view_tko weak %[[PIN]][%[[C0]], %[[C0]]] : partition_view<tile=(8x8), tensor_view<8x8xf32, strides=[32,2]>>, tile<i32> -> tile<8x8xf32>, token
+// CHECK: %[[TILE:.+]], %{{.*}} = load_view_tko weak %[[PIN]][%[[C0]], %[[C0]]] optimization_hints = <default = {allow_tma = false}> : partition_view<tile=(8x8), tensor_view<8x8xf32, strides=[32,2]>>, tile<i32> -> tile<8x8xf32>, token
 // CHECK: %[[ADD:.+]] = addf %[[TILE]], %[[TILE]] : tile<8x8xf32>
 // CHECK: %[[MUL:.+]] = mulf %[[ADD]], %[[ADD]] : tile<8x8xf32>
 // CHECK: %[[ABS:.+]] = absf %[[MUL]] : tile<8x8xf32>

@@ -327,6 +327,40 @@ getTensorDescriptors(ArrayRef<Type> types, ArrayAttr attributes) {
   return result;
 }
 
+bool hasUnalignedTmaStride(ArrayRef<int64_t> sizes, ArrayRef<int64_t> strides,
+                           ArrayRef<int64_t> tile, int64_t elementBytes) {
+  struct Dimension {
+    int64_t stride;
+    int64_t size;
+    int64_t tile;
+  };
+  SmallVector<Dimension> dimensions;
+  for (auto [size, stride, extent] : llvm::zip_equal(sizes, strides, tile)) {
+    if (extent == 1 || stride == ShapedType::kDynamic || stride == 0) {
+      continue; // Single-element, dynamic-stride and broadcast dimensions.
+    }
+    dimensions.push_back({stride, size, extent});
+  }
+  llvm::sort(dimensions, [](const Dimension &a, const Dimension &b) {
+    return a.stride < b.stride;
+  });
+  // Walk dimensions from the innermost out. A dimension merges into the run of
+  // inner dimensions if it is contiguous with that run and the tile covers the
+  // run's whole extent; otherwise its stride is encoded in the tensor map.
+  int64_t expectedStride = 1;
+  bool covered = true;
+  for (const Dimension &dimension : dimensions) {
+    bool merges = covered && dimension.stride == expectedStride;
+    if (!merges && (dimension.stride * elementBytes) % 16 != 0) {
+      return true;
+    }
+    bool isStatic = dimension.size != ShapedType::kDynamic;
+    covered = isStatic && dimension.size == dimension.tile;
+    expectedStride = isStatic ? dimension.stride * dimension.size : -1;
+  }
+  return false;
+}
+
 FailureOr<llvm::hash_code> getModuleHash(ModuleOp moduleOp) {
   OwningOpRef<Operation *> clonedModuleOp(moduleOp->clone());
 

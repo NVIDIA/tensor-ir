@@ -147,14 +147,14 @@ module {
 //       CHECK:   %[[COORD0:.+]] = divi %[[BID_X]], %[[C4]] unsigned : tile<i32>
 //       CHECK:   %[[TV_A:.+]] = make_tensor_view %[[A_PTR]], shape = [30, 50], strides = [50, 1]
 //       CHECK:   %[[PA:.+]] = make_partition_view %[[TV_A]] : partition_view<tile=(16x16), tensor_view<30x50xf32, strides=[50,1]>>
-//       CHECK:   %[[TILE_A:.+]], {{.*}} = load_view_tko weak %[[PA]][%[[COORD0]], %[[COORD1]]] : partition_view<tile=(16x16), tensor_view<30x50xf32, strides=[50,1]>>, tile<i32> -> tile<16x16xf32>, token
+//       CHECK:   %[[TILE_A:.+]], {{.*}} = load_view_tko weak %[[PA]][%[[COORD0]], %[[COORD1]]] optimization_hints = <default = {allow_tma = false}> : partition_view<tile=(16x16), tensor_view<30x50xf32, strides=[50,1]>>, tile<i32> -> tile<16x16xf32>, token
 //       CHECK:   %[[TV_B:.+]] = make_tensor_view %[[B_PTR]], shape = [30, 50], strides = [1, 30]
 //       CHECK:   %[[PB:.+]] = make_partition_view %[[TV_B]] : partition_view<tile=(16x16), tensor_view<30x50xf32, strides=[1,30]>>
-//       CHECK:   %[[TILE_B:.+]], {{.*}} = load_view_tko weak %[[PB]][%[[COORD0]], %[[COORD1]]] : partition_view<tile=(16x16), tensor_view<30x50xf32, strides=[1,30]>>, tile<i32> -> tile<16x16xf32>, token
+//       CHECK:   %[[TILE_B:.+]], {{.*}} = load_view_tko weak %[[PB]][%[[COORD0]], %[[COORD1]]] optimization_hints = <default = {allow_tma = false}> : partition_view<tile=(16x16), tensor_view<30x50xf32, strides=[1,30]>>, tile<i32> -> tile<16x16xf32>, token
 //       CHECK:   %[[ADD:.+]] = addf %[[TILE_A]], %[[TILE_B]] : tile<16x16xf32>
 //       CHECK:   %[[TV_OUT:.+]] = make_tensor_view %[[OUT_PTR]], shape = [30, 50], strides = [50, 1]
 //       CHECK:   %[[POUT:.+]] = make_partition_view %[[TV_OUT]] : partition_view<tile=(16x16), tensor_view<30x50xf32, strides=[50,1]>>
-//       CHECK:   store_view_tko weak %[[ADD]], %[[POUT]][%[[COORD0]], %[[COORD1]]] : tile<16x16xf32>, partition_view<tile=(16x16), tensor_view<30x50xf32, strides=[50,1]>>, tile<i32> -> token
+//       CHECK:   store_view_tko weak %[[ADD]], %[[POUT]][%[[COORD0]], %[[COORD1]]] optimization_hints = <default = {allow_tma = false}> : tile<16x16xf32>, partition_view<tile=(16x16), tensor_view<30x50xf32, strides=[50,1]>>, tile<i32> -> token
 //       CHECK:   return
 module {
   nv_tensor_ir.graph @a_plus_transpose_b_non_pow2(
