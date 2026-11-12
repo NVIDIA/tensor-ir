@@ -17,6 +17,7 @@ from .dsl import (
     ArtifactCache,
     _register_backend_impl,
 )
+from .dtypes import FP8_DTYPES
 from .module_builder import TensorInfoOverrides
 from .tracing import MovementOp, NodeKind, ScalarInfo, TensorInfo, TraceGraph
 
@@ -230,8 +231,7 @@ def _dynamic_tensor_alignment(info: TensorInfo) -> int | None:
         return None
     non_unit_dims = [i for i in leading_dims if info.shape[i] != 1]
     leading_dim = (non_unit_dims or leading_dims)[-1]
-    # DataType values use MLIR scalar spellings (f32, bf16, si8, ui8, i1).
-    width = int(info.dtype.value.lstrip("bfsui"))
+    width = 8 if info.dtype in FP8_DTYPES else int(info.dtype.value.lstrip("bfsui"))
     tma_alignment_bits = 128 if width >= 8 else 256
     return max(1, gcd(info.shape[leading_dim] * width, tma_alignment_bits) // 8)
 

@@ -55,6 +55,7 @@ _TERNARY_OPS: dict[TraceOpEnum, OperationBuilder] = {
     op: _elementwise_op(op) for op in TernaryOp
 }
 _BINARY_WITH_BETA_OPS: dict[TraceOpEnum, OperationBuilder] = {}
+_CUSTOM_OPS: dict[TraceOpEnum, OperationBuilder] = {}
 
 
 def build_mlir_module(
@@ -198,7 +199,9 @@ def _build_node(
     tensor_info_overrides: TensorInfoOverrides | None = None,
 ):
     loc = _build_mlir_loc(node.loc)
-    if node.kind == NodeKind.CONSTANT:
+    if node.kind == NodeKind.CUSTOM:
+        op = _CUSTOM_OPS[node.op](node, result_type, values, loc=loc)
+    elif node.kind == NodeKind.CONSTANT:
         value = _scalar_attr(node.kwargs["value"], result_info.dtype)
         if node.kwargs.get("is_tensor", False):
             value = ir.DenseElementsAttr.get_splat(result_type, value)
@@ -375,6 +378,10 @@ def _tensor_type(info: TensorInfo):
     return ir.RankedTensorType.get(
         shape,
         _scalar_type(info.dtype),
+        **{
+            name: ir.Attribute.parse(value)
+            for name, value in info.extra_attributes.items()
+        },
     )
 
 
@@ -469,6 +476,11 @@ def _stride_string(
 def _register_unary_op(op: TraceOpEnum, builder: OperationBuilder) -> None:
     """Register a unary operation builder."""
     _register_op(_UNARY_OPS, op, builder)
+
+
+def _register_custom_op(op: TraceOpEnum, builder: OperationBuilder) -> None:
+    """Register a backend operation with its own operand/attribute signature."""
+    _register_op(_CUSTOM_OPS, op, builder)
 
 
 def _register_binary_op(op: TraceOpEnum, builder: OperationBuilder) -> None:

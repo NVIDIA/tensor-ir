@@ -14,6 +14,9 @@ class DataType(str, Enum):
     BF16 = "bf16"
     F32 = "f32"
     F64 = "f64"
+    F8E4M3FN = "f8E4M3FN"
+    F8E5M2 = "f8E5M2"
+    F8E8M0FNU = "f8E8M0FNU"
     SI8 = "si8"
     SI16 = "si16"
     SI32 = "si32"
@@ -27,7 +30,10 @@ class DataType(str, Enum):
         return self.value
 
 
-FLOAT_DTYPES = frozenset({DataType.BF16, DataType.F16, DataType.F32, DataType.F64})
+FP8_DTYPES = frozenset({DataType.F8E4M3FN, DataType.F8E5M2, DataType.F8E8M0FNU})
+FLOAT_DTYPES = (
+    frozenset({DataType.BF16, DataType.F16, DataType.F32, DataType.F64}) | FP8_DTYPES
+)
 SIGNED_INTEGER_DTYPES = frozenset(
     {DataType.SI8, DataType.SI16, DataType.SI32, DataType.SI64}
 )

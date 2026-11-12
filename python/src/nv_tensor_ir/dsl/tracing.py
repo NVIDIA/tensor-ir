@@ -32,6 +32,7 @@ class NodeKind(Enum):
     REDUCE = auto()
     SELECT = auto()
     MATMUL = auto()
+    CUSTOM = auto()
 
 
 class TraceOpEnum(Enum):
@@ -123,6 +124,8 @@ class TensorInfo:
     stride: tuple[int | None, ...]
     stride_divisibility: tuple[int | None, ...] | None = None
     alignment: int | None = None
+    # Backend-provided MLIR tensor type attributes in textual form.
+    extra_attributes: dict[str, str] = field(default_factory=dict)
     # Observed DLPack data + byte_offset, for backend alignment inference only.
     # None means metadata-only TensorSpec.
     # This does not retain the tensor and must never be dereferenced.
@@ -560,7 +563,9 @@ def _matmul_result_info(
     _check_same_graph(lhs, rhs, "matmul")
     lhs_info = lhs.tensor_info
     rhs_info = rhs.tensor_info
-    if lhs_info.dtype != rhs_info.dtype:
+    if (
+        lhs_info.dtype != rhs_info.dtype
+    ):
         raise TypeError("matmul operands must have the same dtype")
     if len(lhs_info.shape) < 2 or len(rhs_info.shape) < 2:
         raise TypeError("matmul operands must be at least rank-2 tensors")

@@ -303,6 +303,7 @@ def _tensor_info_from_value(value: object, name: str) -> TensorInfo:
         stride=spec.stride,
         stride_divisibility=spec.stride_divisibility,
         alignment=spec.alignment,
+        extra_attributes=dict(spec.extra_attributes),
         _traced_tensor_ptr=pointer,
     )
 

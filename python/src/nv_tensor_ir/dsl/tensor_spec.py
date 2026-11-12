@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from dataclasses import KW_ONLY, dataclass
+from dataclasses import KW_ONLY, dataclass, field
 
 from .dtypes import DataType, normalize_dtype
 
@@ -29,6 +29,7 @@ class TensorSpec:
     stride: tuple[int, ...] | None = None
     stride_divisibility: tuple[int | None, ...] | None = None
     alignment: int | None = None
+    extra_attributes: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         parsed_shape = _int_tuple(self.shape, "shape")
@@ -63,6 +64,9 @@ def _tensor_spec_and_pointer_from_value(
     """Extract metadata and the observed pointer from a single DLPack export."""
     if isinstance(value, TensorSpec):
         return value, None
+
+    extra_attributes = {}
+
     if not (hasattr(value, "__dlpack__") and hasattr(value, "__dlpack_device__")):
         raise TypeError(
             "TensorIR DSL tensor arguments must be DLPack-compatible tensors "
@@ -72,7 +76,10 @@ def _tensor_spec_and_pointer_from_value(
     from nv_tensor_ir._mlir._mlir_libs import _tensor_ir
 
     shape, stride, dtype, pointer = _tensor_ir._tensor_metadata_from_dlpack(value)
-    return TensorSpec(shape, dtype=DataType(dtype), stride=stride), pointer
+    spec = TensorSpec(
+        shape, dtype=DataType(dtype), stride=stride, extra_attributes=extra_attributes
+    )
+    return spec, pointer
 
 
 def _int_tuple(values: object, field: str) -> tuple[int, ...]:
