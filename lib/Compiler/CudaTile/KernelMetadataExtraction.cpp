@@ -8,6 +8,7 @@
 #include "tensor_ir/Analysis/TileAnalyzer.h"
 #include "tensor_ir/Dialect/TensorIR.h"
 #include "tensor_ir/Options/Options.h"
+#include "tensor_ir/Transform/TranslateToArtifact.h"
 #include "tensor_ir/Utils/Utils.h"
 
 #include <optional>
@@ -21,67 +22,12 @@ using ::tensor_ir::rt::KernelMetadataBuilder;
 using ::tensor_ir::rt::ScalarArgDesc;
 using ::tensor_ir::rt::TensorArgDesc;
 
-/// Maps an MLIR type to the runtime ElementType enum, or nullopt if it
-/// doesn't match one of the recognized dtypes.
-static std::optional<ElementType> toElementType(mlir::Type type) {
-  if (type.isSignlessInteger(1)) {
-    return ElementType::Bool;
-  }
-  if (type.isSignedInteger(8)) {
-    return ElementType::SI8;
-  }
-  if (type.isSignedInteger(16)) {
-    return ElementType::SI16;
-  }
-  if (type.isSignedInteger(32)) {
-    return ElementType::SI32;
-  }
-  if (type.isSignedInteger(64)) {
-    return ElementType::SI64;
-  }
-  if (type.isUnsignedInteger(8)) {
-    return ElementType::UI8;
-  }
-  if (type.isUnsignedInteger(16)) {
-    return ElementType::UI16;
-  }
-  if (type.isUnsignedInteger(32)) {
-    return ElementType::UI32;
-  }
-  if (type.isUnsignedInteger(64)) {
-    return ElementType::UI64;
-  }
-  if (type.isF16()) {
-    return ElementType::F16;
-  }
-  if (type.isBF16()) {
-    return ElementType::BF16;
-  }
-  if (type.isF32()) {
-    return ElementType::F32;
-  }
-  if (type.isF64()) {
-    return ElementType::F64;
-  }
-  if (type.isF8E4M3FN()) {
-    return ElementType::F8E4M3FN;
-  }
-  if (type.isF8E5M2()) {
-    return ElementType::F8E5M2;
-  }
-  // Only add a dtype here once it's been verified to compile and run
-  // through TensorIR's own tests -- an unrecognized dtype failing to
-  // compile is preferable to a dtype mismatch surfacing silently later at
-  // runtime, with no breadcrumb pointing back to this point.
-  return std::nullopt;
-}
-
 /// Resolves an MLIR type to an ElementType, failing with an MLIR
 /// diagnostic (anchored at loc) if the type isn't one of the recognized
 /// runtime dtypes.
 static mlir::FailureOr<ElementType> resolveElementType(mlir::Location loc,
                                                        mlir::Type type) {
-  std::optional<ElementType> elemType = toElementType(type);
+  std::optional<ElementType> elemType = toRuntimeElementType(type);
   if (!elemType) {
     return mlir::emitError(loc)
            << "kernel argument element type " << type

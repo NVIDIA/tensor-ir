@@ -20,9 +20,18 @@ public:
   static StatusOr<std::unique_ptr<NativeHostModule>>
   load(const HostModule &host, llvm::StringRef entrySymbol);
   ~NativeHostModule();
-  int32_t invoke(const TensorIRHostRuntimeV1 &runtime,
-                 llvm::ArrayRef<int64_t> args) const {
-    return entry_(&runtime, args.data(), args.size());
+  int32_t invoke(const TensorIRHostRuntimeV1 &runtime, PackedArgs args) const {
+    return entry_(&runtime,
+                  reinterpret_cast<const TensorIRArgLayoutV1 *>(args.data()),
+                  args.size());
+  }
+
+  bool hasCheckEntry() const { return checkEntry_ != nullptr; }
+
+  /// Only call this where hasCheckEntry(). The entry reads `args` in place.
+  const char *invokeCheck(PackedArgs args) const {
+    return checkEntry_(TENSOR_IR_ARG_LAYOUT_VERSION_1, args.data(),
+                       args.size());
   }
 
 private:
@@ -32,6 +41,7 @@ private:
   llvm::orc::JITDylib &dylib_;
   llvm::orc::ResourceTrackerSP tracker_;
   TensorIRHostEntryV1 entry_ = nullptr;
+  TensorIRCheckEntryV1 checkEntry_ = nullptr;
 };
 
 } // namespace tensor_ir::rt

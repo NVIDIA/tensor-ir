@@ -167,7 +167,7 @@ typedef enum MlirTensorIRArgumentKind {
   MlirTensorIRArgumentKindScalar = 3,
 } MlirTensorIRArgumentKind;
 
-/// Identifies the element type of a `MlirTensorIRScalarView`. Values are
+/// Identifies the element type of a scalar or tensor argument. Values are
 /// append-only to preserve C ABI compatibility.
 typedef enum MlirTensorIRElementType {
   MlirTensorIRElementTypeBool = 0,
@@ -186,6 +186,7 @@ typedef enum MlirTensorIRElementType {
   MlirTensorIRElementTypeF8E4M3FN = 13,
   MlirTensorIRElementTypeF8E5M2 = 14,
   MlirTensorIRElementTypeF8E8M0FNU = 15,
+  MlirTensorIRElementTypeF4E2M1FN = 16,
 } MlirTensorIRElementType;
 
 /// Parses an MLIR assembly element type spelling (e.g. "f32") into a
@@ -222,6 +223,8 @@ typedef struct MlirTensorIRTensorView {
   /// Pointer to an array containing the element stride of each dimension. May
   /// be NULL when the compiled kernel does not require runtime stride metadata.
   int64_t *strides;
+
+  MlirTensorIRElementType elementType;
 } MlirTensorIRTensorView;
 
 /// Stores the value of one runtime argument.
@@ -372,9 +375,12 @@ MLIR_CAPI_EXPORTED MlirLogicalResult mlirTensorIRRuntimeKernelDestroy(
 /// borrow caller-owned storage for the duration of the call. Output pointers
 /// must be non-null. Optional error callbacks borrow their diagnostic strings.
 /// A constraint mismatch succeeds with supported=false; other errors fail.
+/// `reasonCallback` (optional) receives the reason only when supported=false;
+/// its string is valid only during the callback.
 MLIR_CAPI_EXPORTED MlirLogicalResult mlirTensorIRRuntimeKernelCheckSupport(
     MlirTensorIRRuntimeKernel kernel, MlirTensorIRPackedArgs args,
-    bool *supported, MlirStringCallback errorCallback, void *errorUserData);
+    bool *supported, MlirStringCallback reasonCallback, void *reasonUserData,
+    MlirStringCallback errorCallback, void *errorUserData);
 
 MLIR_CAPI_EXPORTED MlirLogicalResult
 mlirTensorIRRuntimeKernelQueryWorkspaceSize(MlirTensorIRRuntimeKernel kernel,

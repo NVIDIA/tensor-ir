@@ -5,6 +5,7 @@
 
 #include "tensor_ir/Reference/TensorMemory.h"
 
+#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/Format.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -65,6 +66,37 @@ size_t getDataTypeSize(DataType dtype) {
     return Status::Ok();
   });
   return size;
+}
+
+::tensor_ir::rt::ElementType toElementType(DataType dtype) {
+  using ::tensor_ir::rt::ElementType;
+  switch (dtype) {
+  case DataType::BOOL:
+    return ElementType::Bool;
+  case DataType::FLOAT32:
+    return ElementType::F32;
+  case DataType::FLOAT16:
+    return ElementType::F16;
+  case DataType::BFLOAT16:
+    return ElementType::BF16;
+  case DataType::F8E4M3FN:
+    return ElementType::F8E4M3FN;
+  case DataType::F8E5M2:
+    return ElementType::F8E5M2;
+  case DataType::F4E2M1FN:
+    return ElementType::F4E2M1FN;
+  case DataType::INT32:
+    return ElementType::SI32;
+  case DataType::UINT32:
+    return ElementType::UI32;
+  case DataType::INT8:
+    return ElementType::SI8;
+  case DataType::UINT8:
+    return ElementType::UI8;
+  case DataType::DOUBLE:
+    return ElementType::F64;
+  }
+  llvm_unreachable("unhandled reference data type");
 }
 
 const char *getEnumName(DataType dtype) {

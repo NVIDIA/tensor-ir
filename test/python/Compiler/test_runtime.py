@@ -45,9 +45,9 @@ class _FakeNativeKernel:
         if self.unload_error is not None:
             raise RuntimeError(self.unload_error)
 
-    def check_support(self, args) -> bool:
+    def check_support(self, args):
         self.check_support_calls.append(args)
-        return True
+        return True, None
 
     def query_workspace_size(self, args) -> int:
         self.query_workspace_calls.append(args)
@@ -113,6 +113,7 @@ def test_runtime_all_exports_only_public_api() -> None:
         "CompileOptions",
         "Artifact",
         "RuntimeKernel",
+        "SupportResult",
         "CudaTileArtifactKind",
         "RemarkCategory",
         "analyze_module",

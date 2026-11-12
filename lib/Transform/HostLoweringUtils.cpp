@@ -3,6 +3,8 @@
 
 #include "tensor_ir/Transform/HostLoweringUtils.h"
 
+#include "tensor_ir/Runtime/HostRuntimeAbi.h"
+
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Ptr/IR/PtrAttrs.h"
@@ -171,4 +173,128 @@ RuntimeV1Builder::RuntimeV1Builder(Value structValue)
     : StructBuilder(structValue) {
   OpBuilder b(structValue.getContext());
   assert(structValue.getType() == getType(b) && "Expected runtime v1 type");
+}
+
+LLVM::LLVMStructType ArgLayoutV1Reader::getTensorViewType(OpBuilder &b) {
+  auto ptr = LLVM::LLVMPointerType::get(b.getContext());
+  return LLVM::LLVMStructType::getLiteral(b.getContext(),
+                                          {
+                                              ptr,            // data
+                                              b.getI32Type(), // ndim
+                                              ptr,            // shape
+                                              ptr,            // stride
+                                              b.getI64Type(), // elementType
+                                          });
+}
+
+LLVM::LLVMStructType ArgLayoutV1Reader::getType(OpBuilder &b,
+                                                const DataLayout &layout) {
+  LLVM::LLVMStructType viewType = getTensorViewType(b);
+  // The union is as wide as its largest member, the tensor view.
+  auto argType = LLVM::LLVMStructType::getLiteral(b.getContext(),
+                                                  {b.getI64Type(), viewType});
+
+  assert(layout.getTypeSize(argType) == sizeof(TensorIRArgLayoutV1) &&
+         "argument layout disagrees with the host ABI header");
+  assert(layout.getTypeSize(viewType) == sizeof(TensorIRTensorViewLayoutV1) &&
+         "tensor view layout disagrees with the host ABI header");
+  auto ptr = LLVM::LLVMPointerType::get(b.getContext());
+  ArrayRef<Type> argFields = argType.getBody();
+  ArrayRef<Type> viewFields = viewType.getBody();
+  assert(argFields[TENSOR_IR_ARG_FIELD_TYPE_INDEX] == b.getI64Type() &&
+         "type index is not at the position the host ABI header names");
+  assert(argFields[TENSOR_IR_ARG_FIELD_VALUE] == viewType &&
+         "argument union is not at the position the host ABI header names");
+  assert(viewFields[TENSOR_IR_VIEW_FIELD_DATA] == ptr &&
+         "data is not at the position the host ABI header names");
+  assert(viewFields[TENSOR_IR_VIEW_FIELD_NDIM] == b.getI32Type() &&
+         "rank is not at the position the host ABI header names");
+  assert(viewFields[TENSOR_IR_VIEW_FIELD_SHAPE] == ptr &&
+         "shape is not at the position the host ABI header names");
+  assert(viewFields[TENSOR_IR_VIEW_FIELD_STRIDE] == ptr &&
+         "stride is not at the position the host ABI header names");
+  assert(viewFields[TENSOR_IR_VIEW_FIELD_ELEMENT_TYPE] == b.getI64Type() &&
+         "element type is not at the position the host ABI header names");
+  (void)layout;
+  return argType;
+}
+
+ArgLayoutV1Reader::ArgLayoutV1Reader(OpBuilder &b, Location loc,
+                                     const DataLayout &layout, Value args,
+                                     int32_t index)
+    : argType(getType(b, layout)), viewType(getTensorViewType(b)) {
+  auto ptr = LLVM::LLVMPointerType::get(b.getContext());
+  argPtr = LLVM::GEPOp::create(b, loc, ptr, argType, args,
+                               ArrayRef<LLVM::GEPArg>{index});
+}
+
+Value ArgLayoutV1Reader::loadTypeIndex(OpBuilder &b, Location loc) const {
+  auto ptr = LLVM::LLVMPointerType::get(b.getContext());
+  Value field = LLVM::GEPOp::create(
+      b, loc, ptr, argType, argPtr,
+      ArrayRef<LLVM::GEPArg>{0, TENSOR_IR_ARG_FIELD_TYPE_INDEX});
+  return LLVM::LoadOp::create(b, loc, b.getI64Type(), field);
+}
+
+Value ArgLayoutV1Reader::loadViewField(OpBuilder &b, Location loc,
+                                       int32_t field, Type fieldType) const {
+  auto ptr = LLVM::LLVMPointerType::get(b.getContext());
+  Value address = LLVM::GEPOp::create(
+      b, loc, ptr, argType, argPtr,
+      ArrayRef<LLVM::GEPArg>{0, TENSOR_IR_ARG_FIELD_VALUE, field});
+  return LLVM::LoadOp::create(b, loc, fieldType, address);
+}
+
+Value ArgLayoutV1Reader::loadDataPointer(OpBuilder &b, Location loc) const {
+  auto ptr = LLVM::LLVMPointerType::get(b.getContext());
+  return loadViewField(b, loc, TENSOR_IR_VIEW_FIELD_DATA, ptr);
+}
+
+Value ArgLayoutV1Reader::loadRank(OpBuilder &b, Location loc) const {
+  return loadViewField(b, loc, TENSOR_IR_VIEW_FIELD_NDIM, b.getI32Type());
+}
+
+Value ArgLayoutV1Reader::loadElementType(OpBuilder &b, Location loc) const {
+  return loadViewField(b, loc, TENSOR_IR_VIEW_FIELD_ELEMENT_TYPE,
+                       b.getI64Type());
+}
+
+Value ArgLayoutV1Reader::loadShapePointer(OpBuilder &b, Location loc) const {
+  auto ptr = LLVM::LLVMPointerType::get(b.getContext());
+  return loadViewField(b, loc, TENSOR_IR_VIEW_FIELD_SHAPE, ptr);
+}
+
+Value ArgLayoutV1Reader::loadStridePointer(OpBuilder &b, Location loc) const {
+  auto ptr = LLVM::LLVMPointerType::get(b.getContext());
+  return loadViewField(b, loc, TENSOR_IR_VIEW_FIELD_STRIDE, ptr);
+}
+
+Value ArgLayoutV1Reader::loadArrayElement(OpBuilder &b, Location loc,
+                                          Value array, int32_t index) {
+  auto ptr = LLVM::LLVMPointerType::get(b.getContext());
+  Value element = LLVM::GEPOp::create(b, loc, ptr, b.getI64Type(), array,
+                                      ArrayRef<LLVM::GEPArg>{index});
+  return LLVM::LoadOp::create(b, loc, b.getI64Type(), element);
+}
+
+Value ArgLayoutV1Reader::loadScalarBits(OpBuilder &b, Location loc) const {
+  auto ptr = LLVM::LLVMPointerType::get(b.getContext());
+  Value scalar =
+      LLVM::GEPOp::create(b, loc, ptr, argType, argPtr,
+                          ArrayRef<LLVM::GEPArg>{0, TENSOR_IR_ARG_FIELD_VALUE});
+  Value bits =
+      LLVM::GEPOp::create(b, loc, ptr, b.getI8Type(), scalar,
+                          ArrayRef<LLVM::GEPArg>{static_cast<int32_t>(
+                              offsetof(TensorIRScalarValueLayoutV1, bits))});
+  return LLVM::LoadOp::create(b, loc, b.getI64Type(), bits);
+}
+
+Value ArgLayoutV1Reader::loadScalarElementType(OpBuilder &b,
+                                               Location loc) const {
+  // The scalar member starts where the union does.
+  auto ptr = LLVM::LLVMPointerType::get(b.getContext());
+  Value address = LLVM::GEPOp::create(
+      b, loc, ptr, argType, argPtr,
+      ArrayRef<LLVM::GEPArg>{0, TENSOR_IR_ARG_FIELD_VALUE, 0});
+  return LLVM::LoadOp::create(b, loc, b.getI64Type(), address);
 }

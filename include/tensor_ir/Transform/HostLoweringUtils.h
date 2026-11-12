@@ -4,10 +4,16 @@
 #ifndef TENSOR_IR_TRANSFORM_HOST_LOWERING_H
 #define TENSOR_IR_TRANSFORM_HOST_LOWERING_H
 
+#include "tensor_ir/Artifact/KernelMetadata.h"
+
 #include "mlir/Conversion/LLVMCommon/StructBuilder.h"
 #include "mlir/Conversion/LLVMCommon/TypeConverter.h"
+#include "mlir/Dialect/LLVMIR/LLVMTypes.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Value.h"
+#include "mlir/Interfaces/DataLayoutInterfaces.h"
+
+#include <optional>
 
 namespace mlir::nv_tensor_ir {
 
@@ -93,6 +99,41 @@ public:
 
   /// Construct a runtime v1 struct wrapper from an existing struct value.
   RuntimeV1Builder(Value structValue);
+};
+
+/// Reads one TensorIRArgLayoutV1 argument of a check entry.
+class ArgLayoutV1Reader {
+public:
+  static LLVM::LLVMStructType getType(OpBuilder &b, const DataLayout &layout);
+  static LLVM::LLVMStructType getTensorViewType(OpBuilder &b);
+
+  ArgLayoutV1Reader(OpBuilder &b, Location loc, const DataLayout &layout,
+                    Value args, int32_t index);
+
+  Value loadTypeIndex(OpBuilder &b, Location loc) const;
+
+  /// The data pointer of a tensor view or a bare pointer argument; both start
+  /// the union.
+  Value loadDataPointer(OpBuilder &b, Location loc) const;
+
+  /// Only defined where the type index says this argument holds a tensor view.
+  Value loadRank(OpBuilder &b, Location loc) const;
+  Value loadElementType(OpBuilder &b, Location loc) const;
+  Value loadShapePointer(OpBuilder &b, Location loc) const;
+  Value loadStridePointer(OpBuilder &b, Location loc) const;
+  static Value loadArrayElement(OpBuilder &b, Location loc, Value array,
+                                int32_t index);
+
+  Value loadScalarElementType(OpBuilder &b, Location loc) const;
+  Value loadScalarBits(OpBuilder &b, Location loc) const;
+
+private:
+  Value loadViewField(OpBuilder &b, Location loc, int32_t field,
+                      Type fieldType) const;
+
+  LLVM::LLVMStructType argType;
+  LLVM::LLVMStructType viewType;
+  Value argPtr;
 };
 
 } // namespace mlir::nv_tensor_ir

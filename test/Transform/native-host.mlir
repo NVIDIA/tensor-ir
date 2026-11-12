@@ -141,19 +141,28 @@ module @dynamic attributes {gpu.container_module} {
       return
     }
   }
-  // Decode host slots into dispatch arguments through the retained ABI bridge.
+  // Decode the argument layouts into dispatch arguments through the retained
+  // ABI bridge.
   // CHECK-LABEL: llvm.func @tensor_ir_host_entry_copy_v1(
-  //  CHECK-SAME: %[[RUNTIME_PTR:.+]]: !llvm.ptr, %[[PACKED:.+]]: !llvm.ptr, %[[COUNT:.+]]: i32) -> i32
+  //  CHECK-SAME: %[[RUNTIME_PTR:.+]]: !llvm.ptr, %[[ARGS:.+]]: !llvm.ptr, %[[COUNT:.+]]: i32) -> i32
   //   CHECK-DAG: %[[OFFSET:.+]] = llvm.mlir.constant(0 : i64) : i64
   //   CHECK-NOT: llvm.alloca
-  //       CHECK: %[[PTR_BITS:.+]] = llvm.load %[[PACKED]] : !llvm.ptr -> i64
-  //       CHECK: %[[DATA:.+]] = llvm.inttoptr %[[PTR_BITS]] : i64 to !llvm.ptr
-  //       CHECK: %[[SIZE_PTR:.+]] = llvm.getelementptr %[[PACKED]][1] : (!llvm.ptr) -> !llvm.ptr, i64
-  //       CHECK: %[[SIZE:.+]] = llvm.load %[[SIZE_PTR]] : !llvm.ptr -> i64
-  //       CHECK: %[[STRIDE_PTR:.+]] = llvm.getelementptr %[[PACKED]][2] : (!llvm.ptr) -> !llvm.ptr, i64
-  //       CHECK: %[[STRIDE:.+]] = llvm.load %[[STRIDE_PTR]] : !llvm.ptr -> i64
-  //       CHECK: %[[SCALE_PTR:.+]] = llvm.getelementptr %[[PACKED]][3] : (!llvm.ptr) -> !llvm.ptr, i64
-  //       CHECK: %[[SCALE_BITS:.+]] = llvm.load %[[SCALE_PTR]] : !llvm.ptr -> i64
+  //       CHECK: %[[DATA_SLOT:.+]] = llvm.getelementptr %[[ARGS]][0, 1, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, struct<(ptr, i32, ptr, ptr, i64)>)>
+  //       CHECK: %[[DATA:.+]] = llvm.load %[[DATA_SLOT]] : !llvm.ptr -> !llvm.ptr
+  //       CHECK: %[[SHAPE_SLOT:.+]] = llvm.getelementptr %[[ARGS]][0, 1, 2] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, struct<(ptr, i32, ptr, ptr, i64)>)>
+  //       CHECK: %[[SHAPES:.+]] = llvm.load %[[SHAPE_SLOT]] : !llvm.ptr -> !llvm.ptr
+  //       CHECK: %[[SIZE:.+]] = llvm.load %[[SHAPES]] : !llvm.ptr -> i64
+  //       CHECK: %[[STRIDE_SLOT:.+]] = llvm.getelementptr %[[ARGS]][0, 1, 3] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, struct<(ptr, i32, ptr, ptr, i64)>)>
+  //       CHECK: %[[GIVEN:.+]] = llvm.load %[[STRIDE_SLOT]] : !llvm.ptr -> !llvm.ptr
+  //       CHECK: llvm.cond_br %{{.+}}, ^[[SUPPLIED:bb[0-9]+]], ^[[JOIN:bb[0-9]+]](%{{.+}} : i64)
+  //       CHECK: ^[[SUPPLIED]]:
+  //       CHECK: %[[GIVEN_STRIDE:.+]] = llvm.load %[[GIVEN]] : !llvm.ptr -> i64
+  //       CHECK: llvm.br ^[[JOIN]](%[[GIVEN_STRIDE]] : i64)
+  //       CHECK: ^[[JOIN]](%[[STRIDE:.+]]: i64):
+  //       CHECK: %[[SCALE_ARG:.+]] = llvm.getelementptr %[[ARGS]][1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, struct<(ptr, i32, ptr, ptr, i64)>)>
+  //       CHECK: %[[SCALE_VALUE:.+]] = llvm.getelementptr %[[SCALE_ARG]][0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, struct<(ptr, i32, ptr, ptr, i64)>)>
+  //       CHECK: %[[SCALE_SLOT:.+]] = llvm.getelementptr %[[SCALE_VALUE]][8] : (!llvm.ptr) -> !llvm.ptr, i8
+  //       CHECK: %[[SCALE_BITS:.+]] = llvm.load %[[SCALE_SLOT]] : !llvm.ptr -> i64
   //       CHECK: %[[SCALE_I32:.+]] = llvm.trunc %[[SCALE_BITS]] : i64 to i32
   //       CHECK: %[[SCALE:.+]] = llvm.bitcast %[[SCALE_I32]] : i32 to f32
   //       CHECK: %[[STATUS:.+]] = llvm.call @copy(%[[RUNTIME_PTR]], %[[DATA]], %[[DATA]], %[[OFFSET]], %[[SIZE]], %[[STRIDE]], %[[SCALE]]) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i64, i64, f32) -> i32
@@ -197,8 +206,10 @@ module @conditional attributes {gpu.container_module} {
     func.func @empty(%count: index) attributes {gpu.kernel} { return }
   }
   // CHECK-LABEL: llvm.func @tensor_ir_host_entry_conditional_v1(
-  //  CHECK-SAME: %[[RUNTIME_PTR:.+]]: !llvm.ptr, %[[PACKED:.+]]: !llvm.ptr, %[[COUNT:.+]]: i32) -> i32
-  //       CHECK: %[[BITS:.+]] = llvm.load %[[PACKED]] : !llvm.ptr -> i64
+  //  CHECK-SAME: %[[RUNTIME_PTR:.+]]: !llvm.ptr, %[[ARGS:.+]]: !llvm.ptr, %[[COUNT:.+]]: i32) -> i32
+  //       CHECK: %[[VALUE:.+]] = llvm.getelementptr %[[ARGS]][0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, struct<(ptr, i32, ptr, ptr, i64)>)>
+  //       CHECK: %[[BITS_SLOT:.+]] = llvm.getelementptr %[[VALUE]][8] : (!llvm.ptr) -> !llvm.ptr, i8
+  //       CHECK: %[[BITS:.+]] = llvm.load %[[BITS_SLOT]] : !llvm.ptr -> i64
   //       CHECK: %[[STATUS:.+]] = llvm.call @conditional(%[[RUNTIME_PTR]], %[[BITS]]) : (!llvm.ptr, i64) -> i32
   //       CHECK: llvm.return %[[STATUS]] : i32
 }
@@ -228,14 +239,18 @@ module attributes {gpu.container_module} {
   gpu.module @kernels {
     func.func @reordered(%a: f32, %b: f32) attributes {gpu.kernel} { return }
   }
-  // Decode both host slots in host argument order.
+  // Decode both arguments in host argument order.
   // CHECK-LABEL: llvm.func @tensor_ir_host_entry_reordered_v1(
-  //  CHECK-SAME: %[[RUNTIME_PTR:.+]]: !llvm.ptr, %[[PACKED:.+]]: !llvm.ptr, %[[COUNT:.+]]: i32) -> i32
-  //       CHECK: %[[A_BITS:.+]] = llvm.load %[[PACKED]] : !llvm.ptr -> i64
+  //  CHECK-SAME: %[[RUNTIME_PTR:.+]]: !llvm.ptr, %[[ARGS:.+]]: !llvm.ptr, %[[COUNT:.+]]: i32) -> i32
+  //       CHECK: %[[A_VALUE:.+]] = llvm.getelementptr %[[ARGS]][0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, struct<(ptr, i32, ptr, ptr, i64)>)>
+  //       CHECK: %[[A_SLOT:.+]] = llvm.getelementptr %[[A_VALUE]][8] : (!llvm.ptr) -> !llvm.ptr, i8
+  //       CHECK: %[[A_BITS:.+]] = llvm.load %[[A_SLOT]] : !llvm.ptr -> i64
   //       CHECK: %[[A_I32:.+]] = llvm.trunc %[[A_BITS]] : i64 to i32
   //       CHECK: %[[A:.+]] = llvm.bitcast %[[A_I32]] : i32 to f32
-  //       CHECK: %[[B_PTR:.+]] = llvm.getelementptr %[[PACKED]][1] : (!llvm.ptr) -> !llvm.ptr, i64
-  //       CHECK: %[[B_BITS:.+]] = llvm.load %[[B_PTR]] : !llvm.ptr -> i64
+  //       CHECK: %[[B_ARG:.+]] = llvm.getelementptr %[[ARGS]][1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, struct<(ptr, i32, ptr, ptr, i64)>)>
+  //       CHECK: %[[B_VALUE:.+]] = llvm.getelementptr %[[B_ARG]][0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, struct<(ptr, i32, ptr, ptr, i64)>)>
+  //       CHECK: %[[B_SLOT:.+]] = llvm.getelementptr %[[B_VALUE]][8] : (!llvm.ptr) -> !llvm.ptr, i8
+  //       CHECK: %[[B_BITS:.+]] = llvm.load %[[B_SLOT]] : !llvm.ptr -> i64
   //       CHECK: %[[B_I32:.+]] = llvm.trunc %[[B_BITS]] : i64 to i32
   //       CHECK: %[[B:.+]] = llvm.bitcast %[[B_I32]] : i32 to f32
   //       CHECK: %[[STATUS:.+]] = llvm.call @reordered(%[[RUNTIME_PTR]], %[[A]], %[[B]]) : (!llvm.ptr, f32, f32) -> i32
@@ -377,21 +392,16 @@ module @uniform attributes {gpu.container_module} {
         attributes {gpu.kernel} { return }
   }
   // CHECK-LABEL: llvm.func @tensor_ir_host_entry_copy_v1(
-  //  CHECK-SAME: %[[RUNTIME_PTR:.+]]: !llvm.ptr, %[[PACKED:.+]]: !llvm.ptr, %[[COUNT:.+]]: i32) -> i32
+  //  CHECK-SAME: %[[RUNTIME_PTR:.+]]: !llvm.ptr, %[[ARGS:.+]]: !llvm.ptr, %[[COUNT:.+]]: i32) -> i32
   //   CHECK-DAG: %[[OFFSET:.+]] = llvm.mlir.constant(0 : i64) : i64
+  //   CHECK-DAG: %[[SIZE0:.+]] = llvm.mlir.constant(32 : i64) : i64
+  //   CHECK-DAG: %[[SIZE1:.+]] = llvm.mlir.constant(16 : i64) : i64
+  //   CHECK-DAG: %[[STRIDE1:.+]] = llvm.mlir.constant(1 : i64) : i64
   //   CHECK-NOT: llvm.alloca
-  //       CHECK: %[[PTR_BITS:.+]] = llvm.load %[[PACKED]] : !llvm.ptr -> i64
-  //       CHECK: %[[DATA:.+]] = llvm.inttoptr %[[PTR_BITS]] : i64 to !llvm.ptr
-  //       CHECK: %[[SIZE0_PTR:.+]] = llvm.getelementptr %[[PACKED]][1] : (!llvm.ptr) -> !llvm.ptr, i64
-  //       CHECK: %[[SIZE0:.+]] = llvm.load %[[SIZE0_PTR]] : !llvm.ptr -> i64
-  //       CHECK: %[[SIZE1_PTR:.+]] = llvm.getelementptr %[[PACKED]][2] : (!llvm.ptr) -> !llvm.ptr, i64
-  //       CHECK: %[[SIZE1:.+]] = llvm.load %[[SIZE1_PTR]] : !llvm.ptr -> i64
-  //       CHECK: %[[STRIDE0_PTR:.+]] = llvm.getelementptr %[[PACKED]][3] : (!llvm.ptr) -> !llvm.ptr, i64
-  //       CHECK: %[[STRIDE0:.+]] = llvm.load %[[STRIDE0_PTR]] : !llvm.ptr -> i64
-  //       CHECK: %[[STRIDE1_PTR:.+]] = llvm.getelementptr %[[PACKED]][4] : (!llvm.ptr) -> !llvm.ptr, i64
-  //       CHECK: %[[STRIDE1:.+]] = llvm.load %[[STRIDE1_PTR]] : !llvm.ptr -> i64
+  //       CHECK: %[[DATA_SLOT:.+]] = llvm.getelementptr %[[ARGS]][0, 1, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, struct<(ptr, i32, ptr, ptr, i64)>)>
+  //       CHECK: %[[DATA:.+]] = llvm.load %[[DATA_SLOT]] : !llvm.ptr -> !llvm.ptr
   //       CHECK: %[[STATUS:.+]] = llvm.call @copy(%[[RUNTIME_PTR]], %[[DATA]], %[[DATA]],
-  //  CHECK-SAME:    %[[OFFSET]], %[[SIZE0]], %[[SIZE1]], %[[STRIDE0]], %[[STRIDE1]]) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i64, i64, i64, i64) -> i32
+  //  CHECK-SAME:    %[[OFFSET]], %[[SIZE0]], %[[SIZE1]], %[[SIZE1]], %[[STRIDE1]]) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i64, i64, i64, i64) -> i32
   //       CHECK: llvm.return %[[STATUS]] : i32
 }
 
@@ -444,31 +454,36 @@ module @mixed attributes {gpu.container_module} {
         attributes {gpu.kernel} { return }
   }
   // CHECK-LABEL: llvm.func @tensor_ir_host_entry_mixed_v1(
-  //  CHECK-SAME: %[[RUNTIME_PTR:.+]]: !llvm.ptr, %[[PACKED:.+]]: !llvm.ptr, %[[COUNT:.+]]: i32) -> i32
+  //  CHECK-SAME: %[[RUNTIME_PTR:.+]]: !llvm.ptr, %[[ARGS:.+]]: !llvm.ptr, %[[COUNT:.+]]: i32) -> i32
   //   CHECK-DAG: %[[OFFSET:.+]] = llvm.mlir.constant(0 : i64) : i64
+  //   CHECK-DAG: %[[SIZE0:.+]] = llvm.mlir.constant(4 : i64) : i64
+  //   CHECK-DAG: %[[B_SIZE:.+]] = llvm.mlir.constant(8 : i64) : i64
+  //   CHECK-DAG: %[[ONE:.+]] = llvm.mlir.constant(1 : i64) : i64
   //   CHECK-NOT: llvm.alloca
-  //       CHECK: %[[A_BITS:.+]] = llvm.load %[[PACKED]] : !llvm.ptr -> i64
-  //       CHECK: %[[A:.+]] = llvm.inttoptr %[[A_BITS]] : i64 to !llvm.ptr
-  //       CHECK: %[[SIZE0_PTR:.+]] = llvm.getelementptr %[[PACKED]][1] : (!llvm.ptr) -> !llvm.ptr, i64
-  //       CHECK: %[[SIZE0:.+]] = llvm.load %[[SIZE0_PTR]] : !llvm.ptr -> i64
-  //       CHECK: %[[SIZE1_PTR:.+]] = llvm.getelementptr %[[PACKED]][2] : (!llvm.ptr) -> !llvm.ptr, i64
-  //       CHECK: %[[SIZE1:.+]] = llvm.load %[[SIZE1_PTR]] : !llvm.ptr -> i64
-  //       CHECK: %[[STRIDE0_PTR:.+]] = llvm.getelementptr %[[PACKED]][3] : (!llvm.ptr) -> !llvm.ptr, i64
-  //       CHECK: %[[STRIDE0:.+]] = llvm.load %[[STRIDE0_PTR]] : !llvm.ptr -> i64
-  //       CHECK: %[[STRIDE1_PTR:.+]] = llvm.getelementptr %[[PACKED]][4] : (!llvm.ptr) -> !llvm.ptr, i64
-  //       CHECK: %[[STRIDE1:.+]] = llvm.load %[[STRIDE1_PTR]] : !llvm.ptr -> i64
-  //       CHECK: %[[B_PTR:.+]] = llvm.getelementptr %[[PACKED]][5] : (!llvm.ptr) -> !llvm.ptr, i64
-  //       CHECK: %[[B_BITS:.+]] = llvm.load %[[B_PTR]] : !llvm.ptr -> i64
-  //       CHECK: %[[B:.+]] = llvm.inttoptr %[[B_BITS]] : i64 to !llvm.ptr
-  //       CHECK: %[[B_SIZE_PTR:.+]] = llvm.getelementptr %[[PACKED]][6] : (!llvm.ptr) -> !llvm.ptr, i64
-  //       CHECK: %[[B_SIZE:.+]] = llvm.load %[[B_SIZE_PTR]] : !llvm.ptr -> i64
-  //       CHECK: %[[B_STRIDE_PTR:.+]] = llvm.getelementptr %[[PACKED]][7] : (!llvm.ptr) -> !llvm.ptr, i64
-  //       CHECK: %[[B_STRIDE:.+]] = llvm.load %[[B_STRIDE_PTR]] : !llvm.ptr -> i64
-  //       CHECK: %[[SCALE_PTR:.+]] = llvm.getelementptr %[[PACKED]][8] : (!llvm.ptr) -> !llvm.ptr, i64
-  //       CHECK: %[[SCALE_BITS:.+]] = llvm.load %[[SCALE_PTR]] : !llvm.ptr -> i64
+  //       CHECK: %[[A_SLOT:.+]] = llvm.getelementptr %[[ARGS]][0, 1, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, struct<(ptr, i32, ptr, ptr, i64)>)>
+  //       CHECK: %[[A:.+]] = llvm.load %[[A_SLOT]] : !llvm.ptr -> !llvm.ptr
+  //       CHECK: %[[SHAPE_SLOT:.+]] = llvm.getelementptr %[[ARGS]][0, 1, 2] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, struct<(ptr, i32, ptr, ptr, i64)>)>
+  //       CHECK: %[[SHAPES:.+]] = llvm.load %[[SHAPE_SLOT]] : !llvm.ptr -> !llvm.ptr
+  //       CHECK: %[[SIZE1_SLOT:.+]] = llvm.getelementptr %[[SHAPES]][1] : (!llvm.ptr) -> !llvm.ptr, i64
+  //       CHECK: %[[SIZE1:.+]] = llvm.load %[[SIZE1_SLOT]] : !llvm.ptr -> i64
+  //       CHECK: %[[CONTIGUOUS0:.+]] = llvm.mul %[[SIZE1]], %[[ONE]] : i64
+  //       CHECK: %[[STRIDE_SLOT:.+]] = llvm.getelementptr %[[ARGS]][0, 1, 3] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, struct<(ptr, i32, ptr, ptr, i64)>)>
+  //       CHECK: %[[GIVEN:.+]] = llvm.load %[[STRIDE_SLOT]] : !llvm.ptr -> !llvm.ptr
+  //       CHECK: llvm.cond_br %{{.+}}, ^[[SUPPLIED:bb[0-9]+]], ^[[JOIN:bb[0-9]+]](%[[CONTIGUOUS0]] : i64)
+  //       CHECK: ^[[SUPPLIED]]:
+  //       CHECK: %[[GIVEN_STRIDE0:.+]] = llvm.load %[[GIVEN]] : !llvm.ptr -> i64
+  //       CHECK: llvm.br ^[[JOIN]](%[[GIVEN_STRIDE0]] : i64)
+  //       CHECK: ^[[JOIN]](%[[STRIDE0:.+]]: i64):
+  //       CHECK: %[[B_ARG:.+]] = llvm.getelementptr %[[ARGS]][1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, struct<(ptr, i32, ptr, ptr, i64)>)>
+  //       CHECK: %[[B_SLOT:.+]] = llvm.getelementptr %[[B_ARG]][0, 1, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, struct<(ptr, i32, ptr, ptr, i64)>)>
+  //       CHECK: %[[B:.+]] = llvm.load %[[B_SLOT]] : !llvm.ptr -> !llvm.ptr
+  //       CHECK: %[[SCALE_ARG:.+]] = llvm.getelementptr %[[ARGS]][2] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, struct<(ptr, i32, ptr, ptr, i64)>)>
+  //       CHECK: %[[SCALE_VALUE:.+]] = llvm.getelementptr %[[SCALE_ARG]][0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, struct<(ptr, i32, ptr, ptr, i64)>)>
+  //       CHECK: %[[SCALE_SLOT:.+]] = llvm.getelementptr %[[SCALE_VALUE]][8] : (!llvm.ptr) -> !llvm.ptr, i8
+  //       CHECK: %[[SCALE_BITS:.+]] = llvm.load %[[SCALE_SLOT]] : !llvm.ptr -> i64
   //       CHECK: %[[SCALE:.+]] = llvm.trunc %[[SCALE_BITS]] : i64 to i32
   //       CHECK: %[[STATUS:.+]] = llvm.call @mixed(%[[RUNTIME_PTR]], %[[A]], %[[A]], %[[OFFSET]], %[[SIZE0]],
-  //  CHECK-SAME:    %[[SIZE1]], %[[STRIDE0]], %[[STRIDE1]], %[[B]], %[[B]], %[[OFFSET]], %[[B_SIZE]], %[[B_STRIDE]], %[[SCALE]])
+  //  CHECK-SAME:    %[[SIZE1]], %[[STRIDE0]], %[[ONE]], %[[B]], %[[B]], %[[OFFSET]], %[[B_SIZE]], %[[ONE]], %[[SCALE]])
   //       CHECK: llvm.return %[[STATUS]] : i32
 }
 

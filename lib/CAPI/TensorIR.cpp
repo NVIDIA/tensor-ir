@@ -62,6 +62,7 @@ static_assert(MlirTensorIRElementTypeUI64 == 12);
 static_assert(MlirTensorIRElementTypeF8E4M3FN == 13);
 static_assert(MlirTensorIRElementTypeF8E5M2 == 14);
 static_assert(MlirTensorIRElementTypeF8E8M0FNU == 15);
+static_assert(MlirTensorIRElementTypeF4E2M1FN == 16);
 
 MlirTensorIRBytecodeVersion
 wrapBytecodeVersion(const BytecodeVersion &version) {
@@ -116,6 +117,8 @@ StatusOr<ElementType> unwrapElementType(MlirTensorIRElementType type) {
     return ElementType::F8E5M2;
   case MlirTensorIRElementTypeF8E8M0FNU:
     return ElementType::F8E8M0FNU;
+  case MlirTensorIRElementTypeF4E2M1FN:
+    return ElementType::F4E2M1FN;
   }
   return Status::InvalidArgument("unsupported TensorIR element type");
 }
@@ -133,16 +136,27 @@ unwrapPackedArgs(MlirTensorIRPackedArgs args) {
     case MlirTensorIRArgumentKindPointer:
       unpacked.emplace_back(argument.value.pointerValue);
       break;
-    case MlirTensorIRArgumentKindTensor:
+    case MlirTensorIRArgumentKindTensor: {
+      StatusOr<ElementType> type =
+          unwrapElementType(argument.value.tensor.elementType);
+      if (!type.ok()) {
+        return type.status();
+      }
       unpacked.emplace_back(TensorView{
           argument.value.tensor.data, argument.value.tensor.rank,
-          argument.value.tensor.shape, argument.value.tensor.strides});
+          argument.value.tensor.shape, argument.value.tensor.strides, *type});
       break;
+    }
     case MlirTensorIRArgumentKindScalar: {
       StatusOr<ElementType> type =
           unwrapElementType(argument.value.scalar.type);
       if (!type.ok()) {
         return type.status();
+      }
+      if (!isByteAddressable(*type)) {
+        return Status::InvalidArgument(
+            "sub-byte scalar arguments are not representable; use a packed "
+            "tensor");
       }
       unpacked.push_back(
           Any::makeScalarAny(*type, &argument.value.scalar.bits));
@@ -260,6 +274,7 @@ MlirLogicalResult mlirTensorIRElementTypeFromSpelling(
                    .Case("f8E4M3FN", MlirTensorIRElementTypeF8E4M3FN)
                    .Case("f8E5M2", MlirTensorIRElementTypeF8E5M2)
                    .Case("f8E8M0FNU", MlirTensorIRElementTypeF8E8M0FNU)
+                   .Case("f4E2M1FN", MlirTensorIRElementTypeF4E2M1FN)
                    .Default(std::nullopt);
   if (!match) {
     return reportStatus(
@@ -525,7 +540,8 @@ mlirTensorIRRuntimeKernelDestroy(MlirTensorIRRuntimeKernel kernel,
 
 MlirLogicalResult mlirTensorIRRuntimeKernelCheckSupport(
     MlirTensorIRRuntimeKernel kernel, MlirTensorIRPackedArgs args,
-    bool *supported, MlirStringCallback errorCallback, void *errorUserData) {
+    bool *supported, MlirStringCallback reasonCallback, void *reasonUserData,
+    MlirStringCallback errorCallback, void *errorUserData) {
   if (!kernel.ptr) {
     return reportStatus(
         Status::InvalidArgument("TensorIR runtime kernel is null"),
@@ -539,6 +555,11 @@ MlirLogicalResult mlirTensorIRRuntimeKernelCheckSupport(
       unwrapRuntimeKernel(kernel)->checkSupport(makePackedArgs(*unpacked));
   *supported = status.ok();
   if (status.code() == StatusCode::kConstraintNotSatisfied) {
+    if (reasonCallback) {
+      llvm::StringRef reason = status.message();
+      reasonCallback(mlirStringRefCreate(reason.data(), reason.size()),
+                     reasonUserData);
+    }
     return mlirLogicalResultSuccess();
   }
   return reportStatus(status, errorCallback, errorUserData);

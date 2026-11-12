@@ -152,12 +152,20 @@ CudaTileCompiler::compile(mlir::ModuleOp module,
                       ->getAttrOfType<StringAttr>(
                           TensorIRDialect::getNativeTripleAttrName());
     auto bytes = object ? object.tryGetAsArrayRef() : std::nullopt;
-    if (!triple || !bytes || bytes->empty() || !entries ||
-        entries.size() != 1 || !isa<StringAttr>(entries[0])) {
+    llvm::SmallVector<std::string> launchEntries;
+    if (entries) {
+      for (Attribute entry : entries) {
+        auto name = dyn_cast<StringAttr>(entry);
+        if (name && name.getValue().starts_with(TENSOR_IR_HOST_ENTRY_PREFIX)) {
+          launchEntries.push_back(name.str());
+        }
+      }
+    }
+    if (!triple || !bytes || bytes->empty() || launchEntries.size() != 1) {
       return Status::CompilationError(
           "Native host object or entry symbol is missing");
     }
-    entrypointName = cast<StringAttr>(entries[0]).str();
+    entrypointName = launchEntries.front();
     hostModule = ::tensor_ir::rt::HostModule{
         llvm::SmallVector<char, 0>(bytes->begin(), bytes->end()),
         TENSOR_IR_HOST_ABI_VERSION_1, triple.str()};

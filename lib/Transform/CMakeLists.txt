@@ -11,6 +11,7 @@ endforeach()
 add_tensor_ir_library(NVTensorIRTransform
   HostAbiBridge.cpp
   HostLoweringUtils.cpp
+  TranslateToArtifact.cpp
   HostToObject.cpp
   HostToLLVM.cpp
   Bufferize.cpp

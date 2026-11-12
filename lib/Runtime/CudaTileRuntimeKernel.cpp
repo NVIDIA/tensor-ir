@@ -12,92 +12,26 @@
 
 #include "NativeHostModule.h"
 #include <array>
-#include <limits>
 #include <string>
 #include <utility>
 
 using namespace tensor_ir::rt;
 
-StatusOr<llvm::SmallVector<int64_t>>
-tensor_ir::rt::packNativeHostArgs(const KernelMetadata &metadata,
+/// Answers whether the loaded host object accepts `args`. An object without a
+/// check entry was built before the entries took TensorIRArgLayoutV1 arguments.
+static Status checkNativeHostArgs(const NativeHostModule &host,
                                   PackedArgs args) {
-  if (args.size() < 0 ||
-      static_cast<size_t>(args.size()) != metadata.args.size()) {
-    return Status::InvalidArgument("Native host argument count mismatch");
+  if (!host.hasCheckEntry()) {
+    return Status::NotSupported(
+        "Native host object predates the argument layout; recompile the "
+        "artifact");
   }
-  llvm::SmallVector<int64_t> packed;
-  for (auto [i, argument] : llvm::enumerate(metadata.args)) {
-    const Any *value = args[i];
-    if (!value) {
-      return Status::InvalidArgument(
-          "Native host argument index out of bounds");
-    }
-    if (const auto *scalarDesc = std::get_if<ScalarArgDesc>(&argument)) {
-      if (value->typeIndex != TypeIndex::kScalar ||
-          value->scalar.type != scalarDesc->elementType) {
-        return Status::InvalidArgument("Native host scalar type mismatch");
-      }
-      packed.push_back(value->scalar.bits);
-      continue;
-    }
-    const auto *desc = std::get_if<TensorArgDesc>(&argument);
-    if (!desc) {
-      return Status::InvalidArgument("Unsupported native host argument kind");
-    }
-    const TensorView *view =
-        value->typeIndex == TypeIndex::kTensor ? &value->tensorView : nullptr;
-    if ((!view && value->typeIndex != TypeIndex::kPointer) ||
-        (view &&
-         (view->ndim != desc->rank() || (view->ndim && !view->shape)))) {
-      return Status::InvalidArgument(
-          "Native host tensor rank or type mismatch");
-    }
-    packed.push_back(
-        reinterpret_cast<intptr_t>(view ? view->data : value->ptr));
-    llvm::SmallVector<int64_t> shape, strides(desc->rank());
-    for (int d = 0; d < desc->rank(); ++d) {
-      int64_t size = view ? view->shape[d] : desc->shape()[d];
-      if (size < 0 || (desc->shape()[d] != TensorArgDesc::kDynamic &&
-                       size != desc->shape()[d])) {
-        return Status::InvalidArgument("Native host tensor shape mismatch");
-      }
-      shape.push_back(size);
-    }
-    int64_t contiguousStride = 1;
-    for (int d = desc->rank() - 1; d >= 0; --d) {
-      int64_t stride =
-          view && view->stride
-              ? view->stride[d]
-              : (!view && desc->hasExplicitStrides() ? desc->strides()[d]
-                                                     : contiguousStride);
-      // Singleton dimensions never advance the address, so their strides may
-      // differ from the compiled layout (for example after a reshape).
-      if (stride < 0 ||
-          (shape[d] != 1 &&
-           ((desc->hasExplicitStrides() &&
-             desc->strides()[d] != TensorArgDesc::kDynamic &&
-             stride != desc->strides()[d]) ||
-            (!desc->hasExplicitStrides() && stride != contiguousStride)))) {
-        return Status::InvalidArgument("Native host tensor stride mismatch");
-      }
-      strides[d] = stride;
-      if (d > 0) {
-        if (shape[d] &&
-            contiguousStride > std::numeric_limits<int64_t>::max() / shape[d]) {
-          return Status::InvalidArgument("Native host tensor stride overflow");
-        }
-        contiguousStride *= shape[d];
-      }
-    }
-    packed.append(shape);
-    packed.append(strides);
+  if (const char *reason = host.invokeCheck(args)) {
+    return Status::ConstraintNotSatisfied(reason);
   }
-  if (packed.size() > std::numeric_limits<uint32_t>::max()) {
-    return Status::InvalidArgument(
-        "Native host packed argument count overflow");
-  }
-  return packed;
+  return Status::Ok();
 }
+
 namespace tensor_ir::rt {
 namespace cuda = ::mlir::nv_tensor_ir::cuda;
 using mlir::nv_tensor_ir::SmTarget;
@@ -233,7 +167,7 @@ Status CudaTileRuntimeKernel::loadDeviceCode(int deviceComputeCapability) {
 
 Status CudaTileRuntimeKernel::checkSupport(PackedArgs args) const {
   if (artifact_->getHostModule()) {
-    return packNativeHostArgs(artifact_->getLaunchMetadata(), args).status();
+    return checkNativeHostArgs(*hostModule_, args);
   }
   // TODO: Validate interpreter arguments match kernel signature
   return Status::Ok();
@@ -332,14 +266,18 @@ Status CudaTileRuntimeKernel::launch(PackedArgs args, Workspace workspace,
                                      Stream stream) const {
   (void)workspace;
   if (hostModule_) {
-    TIR_ASSIGN_OR_RETURN(
-        auto packed, packNativeHostArgs(artifact_->getLaunchMetadata(), args));
+    Status checked = checkNativeHostArgs(*hostModule_, args);
+    if (checked.code() ==
+        ::mlir::nv_tensor_ir::StatusCode::kConstraintNotSatisfied) {
+      return Status::InvalidArgument(checked.message());
+    }
+    TIR_RETURN_IF_ERROR(checked);
     NativeLaunchContext context{kernel_, stream, artifact_->usesPDL(),
                                 Status::Ok()};
     TensorIRHostRuntimeV1 runtime{sizeof(TensorIRHostRuntimeV1),
                                   TENSOR_IR_HOST_ABI_VERSION_1, &context,
                                   launchNative};
-    int32_t result = hostModule_->invoke(runtime, packed);
+    int32_t result = hostModule_->invoke(runtime, args);
     TIR_RETURN_IF_ERROR(context.status);
     if (result != 0) {
       return Status::InvalidArgument("Native host entry failed with status " +

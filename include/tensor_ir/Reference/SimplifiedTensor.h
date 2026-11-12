@@ -4,6 +4,7 @@
 #ifndef TENSOR_IR_REFERENCE_SIMPLIFIEDTENSOR_H
 #define TENSOR_IR_REFERENCE_SIMPLIFIEDTENSOR_H
 
+#include "tensor_ir/Artifact/KernelMetadata.h"
 #include "tensor_ir/Support/Status.h"
 
 #include "llvm/ADT/ArrayRef.h"
@@ -46,6 +47,9 @@ bool isUnsignedIntegerDataType(DataType dtype);
 bool isFloatDataType(DataType dtype);
 
 const char *getEnumName(DataType dtype);
+
+/// Returns the runtime element type of \p dtype.
+::tensor_ir::rt::ElementType toElementType(DataType dtype);
 
 /// Tensor descriptor
 struct TensorDesc {

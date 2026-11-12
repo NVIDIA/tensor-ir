@@ -403,46 +403,124 @@ size_t checkedByteSize(const DLTensor &tensor, llvm::ArrayRef<int64_t> shape) {
   return elementCount * elementBytes;
 }
 
-std::string tensorIRTypeFromDLPack(DLDataType dtype) {
+MlirTensorIRElementType elementTypeFromDLPack(DLDataType dtype) {
   if (dtype.lanes != 1) {
     throw nb::type_error(
         ("TensorIR DSL does not support DLPack vector dtypes (" +
          dlpackDTypeDescription(dtype) + ")")
             .c_str());
   }
-  if (dtype.code == kDLBool) {
-    return "i1";
-  }
-  if (dtype.code == kDLFloat) {
+  switch (dtype.code) {
+  case kDLBool:
+    return MlirTensorIRElementTypeBool;
+  case kDLFloat:
     if (dtype.bits == 16) {
-      return "f16";
+      return MlirTensorIRElementTypeF16;
     }
     if (dtype.bits == 32) {
-      return "f32";
+      return MlirTensorIRElementTypeF32;
     }
     if (dtype.bits == 64) {
-      return "f64";
+      return MlirTensorIRElementTypeF64;
     }
-  }
-  if (dtype.code == kDLBfloat && dtype.bits == 16) {
-    return "bf16";
-  }
-  if (dtype.code == kDLFloat8_e4m3fn && dtype.bits == 8) {
-    return "f8E4M3FN";
-  }
-  if (dtype.code == kDLFloat8_e5m2 && dtype.bits == 8) {
-    return "f8E5M2";
-  }
-  if (dtype.code == kDLInt || dtype.code == kDLUInt) {
-    if (dtype.bits == 8 || dtype.bits == 16 || dtype.bits == 32 ||
-        dtype.bits == 64) {
-      return std::string(dtype.code == kDLInt ? "si" : "ui") +
-             std::to_string(dtype.bits);
+    break;
+  case kDLBfloat:
+    if (dtype.bits == 16) {
+      return MlirTensorIRElementTypeBF16;
     }
+    break;
+  case kDLFloat8_e4m3fn:
+    if (dtype.bits == 8) {
+      return MlirTensorIRElementTypeF8E4M3FN;
+    }
+    break;
+  case kDLFloat8_e5m2:
+    if (dtype.bits == 8) {
+      return MlirTensorIRElementTypeF8E5M2;
+    }
+    break;
+  case kDLFloat8_e8m0fnu:
+    if (dtype.bits == 8) {
+      return MlirTensorIRElementTypeF8E8M0FNU;
+    }
+    break;
+  case kDLFloat4_e2m1fn:
+    if (dtype.bits == 4) {
+      return MlirTensorIRElementTypeF4E2M1FN;
+    }
+    break;
+  case kDLInt:
+    switch (dtype.bits) {
+    case 8:
+      return MlirTensorIRElementTypeSI8;
+    case 16:
+      return MlirTensorIRElementTypeSI16;
+    case 32:
+      return MlirTensorIRElementTypeSI32;
+    case 64:
+      return MlirTensorIRElementTypeSI64;
+    }
+    break;
+  case kDLUInt:
+    switch (dtype.bits) {
+    case 8:
+      return MlirTensorIRElementTypeUI8;
+    case 16:
+      return MlirTensorIRElementTypeUI16;
+    case 32:
+      return MlirTensorIRElementTypeUI32;
+    case 64:
+      return MlirTensorIRElementTypeUI64;
+    }
+    break;
   }
   throw nb::type_error(("Unsupported TensorIR tensor dtype (" +
                         dlpackDTypeDescription(dtype) + ")")
                            .c_str());
+}
+
+const char *tensorIRSpelling(MlirTensorIRElementType type) {
+  switch (type) {
+  case MlirTensorIRElementTypeBool:
+    return "i1";
+  case MlirTensorIRElementTypeF16:
+    return "f16";
+  case MlirTensorIRElementTypeBF16:
+    return "bf16";
+  case MlirTensorIRElementTypeF32:
+    return "f32";
+  case MlirTensorIRElementTypeF64:
+    return "f64";
+  case MlirTensorIRElementTypeSI8:
+    return "si8";
+  case MlirTensorIRElementTypeSI16:
+    return "si16";
+  case MlirTensorIRElementTypeSI32:
+    return "si32";
+  case MlirTensorIRElementTypeSI64:
+    return "si64";
+  case MlirTensorIRElementTypeUI8:
+    return "ui8";
+  case MlirTensorIRElementTypeUI16:
+    return "ui16";
+  case MlirTensorIRElementTypeUI32:
+    return "ui32";
+  case MlirTensorIRElementTypeUI64:
+    return "ui64";
+  case MlirTensorIRElementTypeF8E4M3FN:
+    return "f8E4M3FN";
+  case MlirTensorIRElementTypeF8E5M2:
+    return "f8E5M2";
+  case MlirTensorIRElementTypeF8E8M0FNU:
+    return "f8E8M0FNU";
+  case MlirTensorIRElementTypeF4E2M1FN:
+    return "f4E2M1FN";
+  }
+  throw nb::type_error("Unknown TensorIR element type");
+}
+
+std::string tensorIRTypeFromDLPack(DLDataType dtype) {
+  return tensorIRSpelling(elementTypeFromDLPack(dtype));
 }
 
 DLTensor *keepDLPackTensorAlive(nb::handle value, PackedPythonArgs &packed) {
@@ -475,17 +553,15 @@ MlirTensorIRArgument packDLPackScalarArg(const DLTensor &tensor) {
         "TensorIR 0-d DLPack scalar arguments must be host-resident (RTK's "
         "by-value scalar ABI only supports the host argument mode)");
   }
-  std::string spelling = tensorIRTypeFromDLPack(tensor.dtype);
-  MlirTensorIRElementType type;
-  std::string error;
-  if (mlirLogicalResultIsFailure(mlirTensorIRElementTypeFromSpelling(
-          mlirStringRefCreate(spelling.data(), spelling.size()), &type,
-          appendStringRef, &error))) {
-    throw nb::type_error(error.c_str());
+  MlirTensorIRElementType type = elementTypeFromDLPack(tensor.dtype);
+  if (!isByteAddressableDLPackDType(tensor.dtype)) {
+    throw nb::type_error(
+        "TensorIR 0-d DLPack scalar dtype must be byte-addressable; "
+        "sub-byte types such as f4 are tensor elements, not scalars");
   }
   size_t width =
       static_cast<size_t>((tensor.dtype.bits * tensor.dtype.lanes + 7) / 8);
-  // tensorIRTypeFromDLPack validates dtype.bits for every code except
+  // elementTypeFromDLPack validates dtype.bits for every code except
   // kDLBool (which it accepts unconditionally), so an untrusted DLPack
   // producer reporting an oversized bool width could otherwise make the
   // memcpy below overrun `bits`.
@@ -520,7 +596,8 @@ MlirTensorIRArgument packDLPackTensorArg(nb::object capsule,
   MlirTensorIRArgument argument{};
   argument.kind = MlirTensorIRArgumentKindTensor;
   argument.value.tensor = {data, static_cast<int32_t>(shape.size()),
-                           shape.data(), stride.data()};
+                           shape.data(), stride.data(),
+                           elementTypeFromDLPack(tensor.dtype)};
   return argument;
 }
 
@@ -630,16 +707,21 @@ public:
         "mlirTensorIRRuntimeKernelDestroy", error);
   }
 
-  bool checkSupport(nb::tuple pyArgs) {
+  /// (supported, reason); the reason is None when supported.
+  nb::tuple checkSupport(nb::tuple pyArgs) {
     PackedPythonArgs args = packArgs(pyArgs);
     MlirTensorIRPackedArgs packedArgs = args.packed();
     bool supported = false;
+    std::string reason;
     std::string error;
-    checkCAPIResult(
-        mlirTensorIRRuntimeKernelCheckSupport(kernel_, packedArgs, &supported,
-                                              appendStringRef, &error),
-        "mlirTensorIRRuntimeKernelCheckSupport", error);
-    return supported;
+    checkCAPIResult(mlirTensorIRRuntimeKernelCheckSupport(
+                        kernel_, packedArgs, &supported, appendStringRef,
+                        &reason, appendStringRef, &error),
+                    "mlirTensorIRRuntimeKernelCheckSupport", error);
+    if (supported) {
+      return nb::make_tuple(true, nb::none());
+    }
+    return nb::make_tuple(false, reason);
   }
 
   size_t queryWorkspaceSize(nb::tuple pyArgs) {

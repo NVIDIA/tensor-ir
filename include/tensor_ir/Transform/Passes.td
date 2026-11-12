@@ -252,11 +252,13 @@ def HostAbiBridgePass : Pass<"tir-host-abi-bridge", "ModuleOp"> {
     The pass then exports a C entry point,
     `func.func @tensor_ir_host_entry_<name>_v1`, for each public function. It
     has the `TensorIRHostEntryV1` signature
-    `(runtime, packedArgs, packedArgCount) -> i32`, passes `runtime` as the
-    context, and decodes the remaining arguments in order from the `int64_t`
-    slots of `packedArgs`: a memref takes its base pointer, sizes, and strides
-    and gets a zero offset; a scalar takes one slot holding its value bits in
-    the low bytes. The entry point returns the function's status.
+    `(runtime, args, argCount) -> i32`, passes `runtime` as the context, and
+    decodes the remaining arguments in order from the `TensorIRArgLayoutV1`
+    array `args`: a memref takes its data pointer, its extents and strides
+    (static ones come from the type; a NULL stride array stands for contiguous
+    strides) and gets a zero offset; a scalar takes its value bits. The entry
+    point returns -2 when `argCount` differs from the number of arguments and
+    otherwise the function's status.
   }];
   let dependentDialects = [
     "::mlir::nv_tensor_ir::TensorIRDialect",

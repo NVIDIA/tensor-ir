@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include "tensor_ir/Dialect/TensorIR.h"
+#include "tensor_ir/Runtime/HostRuntimeAbi.h"
 #include "tensor_ir/Transform/HostLoweringUtils.h"
 #include "tensor_ir/Transform/Passes.h" // IWYU pragma: keep
+#include "tensor_ir/Transform/TranslateToArtifact.h"
 
 #include "mlir/Analysis/DataLayoutAnalysis.h"
 #include "mlir/Conversion/LLVMCommon/MemRefBuilder.h"
@@ -20,6 +22,9 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringMap.h"
+
+#include <limits>
 
 namespace mlir::nv_tensor_ir {
 #define GEN_PASS_DEF_HOSTABIBRIDGEPASS
@@ -50,62 +55,47 @@ static Successor getParentSuccessor(Operation *parent) {
 }
 
 namespace {
-/// Decodes the host packedArgs buffer into the SSA arguments of the host
-/// dispatch function. Device kernel parameters are built per launch by
-/// `HostToLLVM` from each launch's own operands.
+constexpr int64_t kStatusArgumentMismatch = -2;
+
+/// Decodes the TensorIRArgLayoutV1 array a host entry receives into the SSA
+/// arguments of the host dispatch function. Device kernel parameters are built
+/// per launch by `HostToLLVM` from each launch's own operands.
 ///
-/// Memory layout of caller-provided packedArgs (contiguous int64_t slots):
-/// +------------------------------------------------------------------------+
-/// | Tensor Argument (1 + 2 * rank slots):                                  |
-/// |   slot 0:        Base data pointer bits (int64_t)                      |
-/// |   slot 1..R:     Sizes for dim 0 .. dim R-1 (int64_t each)             |
-/// |   slot R+1..2R:  Strides for dim 0 .. dim R-1 (int64_t each)           |
-/// +------------------------------------------------------------------------+
-/// | Scalar Argument (1 slot):                                              |
-/// |   slot 0:        Scalar value bits right-justified in low bytes        |
-/// +------------------------------------------------------------------------+
+/// The arguments satisfy the compiled signature, so a static extent or stride
+/// is a constant of the type and only the dynamic ones are read. A NULL stride
+/// array stands for contiguous strides.
 class ArgumentUnpacker {
 public:
-  ArgumentUnpacker(const HostLLVMTypeConverter &converter, OpBuilder &b,
-                   Location loc, Value packed)
-      : b(b), loc(loc), packed(packed), converter(converter) {}
+  ArgumentUnpacker(const HostLLVMTypeConverter &converter, RewriterBase &b,
+                   Location loc, const DataLayout &layout, Value args)
+      : b(b), loc(loc), layout(layout), args(args), converter(converter) {}
 
-  /// Unpack the next argument of `type` from packedArgs into an SSA value for
-  /// the host dispatch function.
+  /// Unpack the next argument of `type` into an SSA value for the host
+  /// dispatch function.
   Value unpack(Type type) {
+    ArgLayoutV1Reader arg(b, loc, layout, args, nextArgument++);
     if (auto memref = dyn_cast<MemRefType>(type)) {
-      return unpackMemRef(memref);
+      return unpackMemRef(memref, arg);
     }
-    return unpackScalar(type);
+    return unpackScalar(type, arg);
   }
 
 private:
-  /// Load the int64_t value from the next packedArgs slot and advance.
-  Value readHostValue() {
-    Value slot = LLVM::GEPOp::create(
-        b, loc, packed.getType(), b.getI64Type(), packed,
-        ArrayRef<LLVM::GEPArg>{static_cast<int32_t>(nextHostSlot++)});
-    return LLVM::LoadOp::create(b, loc, b.getI64Type(), slot);
+  Value constantI64(int64_t value) {
+    return LLVM::ConstantOp::create(b, loc, b.getI64Type(), value);
   }
 
-  /// Unpack a MemRefDescriptor with a zero offset from packedArgs.
-  Value unpackMemRef(MemRefType type) {
+  /// Unpack a MemRefDescriptor with a zero offset.
+  Value unpackMemRef(MemRefType type, const ArgLayoutV1Reader &arg) {
     auto descriptor =
         MemRefDescriptor::poison(b, loc, converter.convertType(type));
-    Value raw = readHostValue();
-    auto ptr = LLVM::LLVMPointerType::get(b.getContext());
-    Value base = LLVM::IntToPtrOp::create(b, loc, ptr, raw);
+    Value base = arg.loadDataPointer(b, loc);
     descriptor.setAllocatedPtr(b, loc, base);
     descriptor.setAlignedPtr(b, loc, base);
     descriptor.setConstantOffset(b, loc, 0);
 
-    SmallVector<Value> sizes(type.getRank()), strides(type.getRank());
-    for (Value &size : sizes) {
-      size = readHostValue();
-    }
-    for (Value &stride : strides) {
-      stride = readHostValue();
-    }
+    SmallVector<Value> sizes = unpackSizes(type, arg);
+    SmallVector<Value> strides = unpackStrides(type, arg, sizes);
     for (int dim = 0; dim < type.getRank(); ++dim) {
       descriptor.setSize(b, loc, dim, sizes[dim]);
       descriptor.setStride(b, loc, dim, strides[dim]);
@@ -113,9 +103,86 @@ private:
     return createUnrealizedCast(b, loc, type, descriptor);
   }
 
-  /// Unpack a scalar value from the low bits of the next packedArgs slot.
-  Value unpackScalar(Type type) {
-    Value raw = readHostValue();
+  SmallVector<Value> unpackSizes(MemRefType type,
+                                 const ArgLayoutV1Reader &arg) {
+    Value shapes;
+    SmallVector<Value> sizes;
+    for (int dim = 0; dim < type.getRank(); ++dim) {
+      if (!type.isDynamicDim(dim)) {
+        sizes.push_back(constantI64(type.getDimSize(dim)));
+        continue;
+      }
+      if (!shapes) {
+        shapes = arg.loadShapePointer(b, loc);
+      }
+      sizes.push_back(ArgLayoutV1Reader::loadArrayElement(b, loc, shapes, dim));
+    }
+    return sizes;
+  }
+
+  SmallVector<Value> unpackStrides(MemRefType type,
+                                   const ArgLayoutV1Reader &arg,
+                                   ArrayRef<Value> sizes) {
+    SmallVector<int64_t> compiled;
+    int64_t offset = 0;
+    if (failed(type.getStridesAndOffset(compiled, offset))) {
+      compiled.assign(type.getRank(), ShapedType::kDynamic);
+    }
+    SmallVector<int> dynamicDims;
+    for (int dim = 0; dim < type.getRank(); ++dim) {
+      if (ShapedType::isDynamic(compiled[dim])) {
+        dynamicDims.push_back(dim);
+      }
+    }
+    SmallVector<Value> strides(type.getRank());
+    for (int dim = 0; dim < type.getRank(); ++dim) {
+      if (!ShapedType::isDynamic(compiled[dim])) {
+        strides[dim] = constantI64(compiled[dim]);
+      }
+    }
+    if (dynamicDims.empty()) {
+      return strides;
+    }
+
+    SmallVector<Value> contiguous(type.getRank());
+    Value running = constantI64(1);
+    for (int dim = type.getRank() - 1; dim >= 0; --dim) {
+      contiguous[dim] = running;
+      running = LLVM::MulOp::create(b, loc, running, sizes[dim]);
+    }
+
+    // The caller's stride array, when it supplies one, else contiguous strides.
+    Value given = arg.loadStridePointer(b, loc);
+    Value none = LLVM::ZeroOp::create(b, loc, given.getType());
+    Value supplied =
+        LLVM::ICmpOp::create(b, loc, LLVM::ICmpPredicate::ne, given, none);
+    Block *current = b.getInsertionBlock();
+    Block *rest = b.splitBlock(current, b.getInsertionPoint());
+    SmallVector<Value> joined, fallback;
+    for (int dim : dynamicDims) {
+      joined.push_back(rest->addArgument(b.getI64Type(), loc));
+      fallback.push_back(contiguous[dim]);
+    }
+    Block *loading = b.createBlock(rest);
+    b.setInsertionPointToEnd(current);
+    LLVM::CondBrOp::create(b, loc, supplied, loading, ValueRange{}, rest,
+                           fallback);
+    b.setInsertionPointToStart(loading);
+    SmallVector<Value> loaded;
+    for (int dim : dynamicDims) {
+      loaded.push_back(ArgLayoutV1Reader::loadArrayElement(b, loc, given, dim));
+    }
+    LLVM::BrOp::create(b, loc, loaded, rest);
+    b.setInsertionPointToStart(rest);
+    for (auto [dim, value] : llvm::zip(dynamicDims, joined)) {
+      strides[dim] = value;
+    }
+    return strides;
+  }
+
+  /// Unpack a scalar value from its value bits.
+  Value unpackScalar(Type type, const ArgLayoutV1Reader &arg) {
+    Value raw = arg.loadScalarBits(b, loc);
     Type loweredType = converter.convertType(type);
     unsigned width = loweredType.getIntOrFloatBitWidth();
     if (width < 64) {
@@ -127,28 +194,30 @@ private:
     return createUnrealizedCast(b, loc, type, raw);
   }
 
-  OpBuilder &b;
+  RewriterBase &b;
   Location loc;
-  Value packed;
+  const DataLayout &layout;
+  Value args;
   const HostLLVMTypeConverter &converter;
-  unsigned nextHostSlot = 0;
+  int32_t nextArgument = 0;
 };
 } // namespace
 
-/// Build the public C entry wrapper `tensor_ir_host_entry_<func>_v1` for each
-/// public host entrypoint in the module.
-static LogicalResult
-emitTensorIRDispatchCIfaceWrappers(RewriterBase &b, ModuleOp module,
-                                   const HostLLVMTypeConverter &converter) {
-
-  // Collect entry points first: the wrappers are public functions too.
+static SmallVector<func::FuncOp> collectHostEntrypoints(ModuleOp module) {
   SmallVector<func::FuncOp> entrypoints;
   for (func::FuncOp function : module.getOps<func::FuncOp>()) {
     if (function.isPublic() && !function.isDeclaration()) {
       entrypoints.push_back(function);
     }
   }
+  return entrypoints;
+}
 
+/// Build `tensor_ir_host_entry_<func>_v1` for each public host entrypoint.
+static LogicalResult emitTensorIRDispatchCIfaceWrappers(
+    RewriterBase &b, ModuleOp module, ArrayRef<func::FuncOp> entrypoints,
+    const HostLLVMTypeConverter &converter, const DataLayout &layout,
+    ArrayRef<Attribute> checkSymbols) {
   SmallVector<Attribute> entrySymbols;
   for (func::FuncOp entrypoint : entrypoints) {
     assert(entrypoint.getNumArguments() > 0 &&
@@ -163,15 +232,33 @@ emitTensorIRDispatchCIfaceWrappers(RewriterBase &b, ModuleOp module,
     Location loc = entrypoint->getLoc();
     auto ptr = LLVM::LLVMPointerType::get(b.getContext());
     auto i32 = b.getI32Type();
-    std::string name =
-        "tensor_ir_host_entry_" + entrypoint.getName().str() + "_v1";
+    std::string name = TENSOR_IR_HOST_ENTRY_PREFIX +
+                       entrypoint.getName().str() + TENSOR_IR_ENTRY_SUFFIX;
     entrySymbols.push_back(b.getStringAttr(name));
     auto entry = func::FuncOp::create(
         b, loc, name, b.getFunctionType({ptr, ptr, i32}, {i32}));
     Block *start = entry.addEntryBlock();
-    b.setInsertionPointToStart(start);
 
-    ArgumentUnpacker unpacker(converter, b, loc, start->getArgument(1));
+    Block *mismatch = entry.addBlock();
+    b.setInsertionPointToStart(mismatch);
+    func::ReturnOp::create(
+        b, loc,
+        LLVM::ConstantOp::create(b, loc, i32, kStatusArgumentMismatch)
+            .getResult());
+
+    b.setInsertionPointToStart(start);
+    Value matches = LLVM::ICmpOp::create(
+        b, loc, LLVM::ICmpPredicate::eq, start->getArgument(2),
+        LLVM::ConstantOp::create(
+            b, loc, i32,
+            static_cast<int64_t>(entrypoint.getNumArguments() - 1)));
+    Block *body = b.splitBlock(start, b.getInsertionPoint());
+    b.setInsertionPointToEnd(start);
+    LLVM::CondBrOp::create(b, loc, matches, body, ValueRange{}, mismatch,
+                           ValueRange{});
+    b.setInsertionPointToStart(body);
+
+    ArgumentUnpacker unpacker(converter, b, loc, layout, start->getArgument(1));
 
     SmallVector<Value> arguments{start->getArgument(0)};
     for (Type type : entrypoint.getArgumentTypes().drop_front()) {
@@ -183,10 +270,413 @@ emitTensorIRDispatchCIfaceWrappers(RewriterBase &b, ModuleOp module,
 
     entrypoint.setPrivate();
   }
+  entrySymbols.append(checkSymbols.begin(), checkSymbols.end());
   module->setAttr(TensorIRDialect::getNativeEntrypointsAttrName(),
                   b.getArrayAttr(entrySymbols));
 
   return success();
+}
+
+namespace {
+
+/// The element type of an operand that `canStateCriteria` accepted.
+::tensor_ir::rt::ElementType runtimeElementType(Type type) {
+  std::optional<::tensor_ir::rt::ElementType> element =
+      toRuntimeElementType(type);
+  assert(element && "canStateCriteria screens unmapped element types");
+  return *element;
+}
+
+class CheckEntryEmitter {
+public:
+  CheckEntryEmitter(RewriterBase &b, Location loc, const DataLayout &layout,
+                    Value args, Value count, Block *unsupported,
+                    StringRef entryName)
+      : b(b), loc(loc), layout(layout), args(args), count(count),
+        unsupported(unsupported), entryName(entryName) {}
+
+  void beginOperand(int64_t index) { operand = index; }
+
+  void emitLayoutVersion(Value version) {
+    Value want = constantI32(TENSOR_IR_ARG_LAYOUT_VERSION_1);
+    rejectUnless(compare(LLVM::ICmpPredicate::eq, version, want),
+                 "kernel was compiled for a different runtime argument layout");
+  }
+
+  void emitArgumentCount(int64_t expected) {
+    Value want = constantI32(expected);
+    rejectUnless(compare(LLVM::ICmpPredicate::eq, count, want),
+                 "expected " + Twine(expected) + " arguments");
+  }
+
+  void emitScalarArg(const ArgLayoutV1Reader &arg, Type operand) {
+    Value want = constantI64(TENSOR_IR_ARG_KIND_SCALAR);
+    Value actual = arg.loadTypeIndex(b, loc);
+    rejectUnless(compare(LLVM::ICmpPredicate::eq, actual, want),
+                 at("expected a scalar"));
+    emitElementType(arg.loadScalarElementType(b, loc),
+                    runtimeElementType(operand), operand);
+  }
+
+  /// Returns where a pointer argument rejoins, or null where the signature
+  /// admits no pointer.
+  Block *emitOperandForm(const ArgLayoutV1Reader &arg, bool pointerAccepted) {
+    Value kind = arg.loadTypeIndex(b, loc);
+    Value wantTensor = constantI64(TENSOR_IR_ARG_KIND_TENSOR);
+    if (!pointerAccepted) {
+      rejectUnless(compare(LLVM::ICmpPredicate::eq, kind, wantTensor),
+                   at("expected a tensor"));
+      return nullptr;
+    }
+    Value wantPointer = constantI64(TENSOR_IR_ARG_KIND_POINTER);
+    Value isPointer = compare(LLVM::ICmpPredicate::eq, kind, wantPointer);
+    Block *current = b.getInsertionBlock();
+    Block *asTensor = b.splitBlock(current, b.getInsertionPoint());
+    Region *region = current->getParent();
+    Block *rejoin = b.createBlock(region, region->end());
+    b.setInsertionPointToEnd(current);
+    LLVM::CondBrOp::create(b, loc, isPointer, rejoin, ValueRange{}, asTensor,
+                           ValueRange{});
+    b.setInsertionPointToStart(asTensor);
+    rejectUnless(compare(LLVM::ICmpPredicate::eq, kind, wantTensor),
+                 at("expected a tensor or a pointer"));
+    return rejoin;
+  }
+
+  void joinPointerBranch(Block *rejoin) {
+    if (!rejoin) {
+      return;
+    }
+    LLVM::BrOp::create(b, loc, rejoin);
+    b.setInsertionPointToStart(rejoin);
+  }
+
+  /// A null data pointer passes: it carries no address to misalign.
+  void emitAlignment(const ArgLayoutV1Reader &arg, int64_t alignment) {
+    Value data = arg.loadDataPointer(b, loc);
+    Value address = LLVM::PtrToIntOp::create(b, loc, b.getI64Type(), data);
+    Value remainder =
+        LLVM::URemOp::create(b, loc, address, constantI64(alignment));
+    Value aligned = compare(LLVM::ICmpPredicate::eq, remainder, constantI64(0));
+    Value isNull =
+        LLVM::ICmpOp::create(b, loc, LLVM::ICmpPredicate::eq, data,
+                             LLVM::ZeroOp::create(b, loc, data.getType()));
+    Value holds = LLVM::OrOp::create(b, loc, isNull, aligned);
+    rejectUnless(holds, at("data pointer must be aligned to " +
+                           Twine(alignment) + " bytes"));
+  }
+
+  void emitTensorArg(const ArgLayoutV1Reader &arg, MemRefType memref) {
+    if (Value shapes = emitRank(arg, memref)) {
+      SmallVector<Value> extents = emitExtents(arg, memref, shapes);
+      emitStrides(arg, memref, extents);
+    }
+    emitElementType(arg.loadElementType(b, loc),
+                    runtimeElementType(memref.getElementType()),
+                    memref.getElementType());
+  }
+
+private:
+  void emitElementType(Value actual, ::tensor_ir::rt::ElementType expected,
+                       Type spelled) {
+    Value want = constantI64(static_cast<int64_t>(expected));
+    std::string type;
+    llvm::raw_string_ostream(type) << spelled;
+    rejectUnless(compare(LLVM::ICmpPredicate::eq, actual, want),
+                 at("element type must be " + Twine(type)));
+  }
+
+  /// Returns the shape array the extent criteria read, null at rank zero.
+  Value emitRank(const ArgLayoutV1Reader &arg, MemRefType memref) {
+    Value want = constantI32(memref.getRank());
+    Value actual = arg.loadRank(b, loc);
+    rejectUnless(compare(LLVM::ICmpPredicate::eq, actual, want),
+                 at("rank must be " + Twine(memref.getRank())));
+    if (memref.getRank() == 0) {
+      return {};
+    }
+    Value shapes = arg.loadShapePointer(b, loc);
+    rejectUnless(isNotNull(shapes), at("shape is missing"));
+    return shapes;
+  }
+
+  SmallVector<Value> emitExtents(const ArgLayoutV1Reader &arg,
+                                 MemRefType memref, Value shapes) {
+    SmallVector<Value> extents;
+    for (int32_t dim = 0; dim < memref.getRank(); ++dim) {
+      Value extent = ArgLayoutV1Reader::loadArrayElement(b, loc, shapes, dim);
+      extents.push_back(extent);
+      rejectUnless(compare(LLVM::ICmpPredicate::sge, extent, constantI64(0)),
+                   at("dimension " + Twine(dim) + " has a negative extent"));
+      int64_t expected = memref.getDimSize(dim);
+      if (!ShapedType::isDynamic(expected)) {
+        rejectUnless(
+            compare(LLVM::ICmpPredicate::eq, extent, constantI64(expected)),
+            at("dimension " + Twine(dim) + " must have extent " +
+               Twine(expected)));
+      }
+    }
+    return extents;
+  }
+
+  /// A caller that supplies no stride array is read as contiguous.
+  void emitStrides(const ArgLayoutV1Reader &arg, MemRefType memref,
+                   ArrayRef<Value> extents) {
+    SmallVector<int64_t> compiled;
+    int64_t offset = 0;
+    bool stated = succeeded(memref.getStridesAndOffset(compiled, offset));
+    assert(stated && "layout must be strided; canStateCriteria screens it");
+    (void)stated;
+    bool fixed = isa<StridedLayoutAttr>(memref.getLayout());
+
+    SmallVector<Value> contiguous = emitContiguousStrides(extents);
+    Value strides = arg.loadStridePointer(b, loc);
+
+    Block *entry = b.getInsertionBlock();
+    Block *rest = b.splitBlock(entry, b.getInsertionPoint());
+    Region *region = entry->getParent();
+    Block *supplied = b.createBlock(region, region->end());
+    Block *implied = b.createBlock(region, region->end());
+
+    b.setInsertionPointToEnd(entry);
+    LLVM::CondBrOp::create(b, loc, isNotNull(strides), supplied, ValueRange{},
+                           implied, ValueRange{});
+
+    b.setInsertionPointToStart(supplied);
+    for (int32_t dim = 0; dim < memref.getRank(); ++dim) {
+      Value given = ArgLayoutV1Reader::loadArrayElement(b, loc, strides, dim);
+      rejectUnless(compare(LLVM::ICmpPredicate::sge, given, constantI64(0)),
+                   at("dimension " + Twine(dim) + " has a negative stride"));
+      emitStrideMatches(given, extents[dim], contiguous[dim], fixed,
+                        compiled[dim], dim);
+    }
+    LLVM::BrOp::create(b, loc, rest);
+
+    b.setInsertionPointToStart(implied);
+    for (int64_t dim = 0; dim < memref.getRank(); ++dim) {
+      emitStrideMatches(contiguous[dim], extents[dim], contiguous[dim], fixed,
+                        compiled[dim], dim);
+    }
+    LLVM::BrOp::create(b, loc, rest);
+
+    b.setInsertionPointToStart(rest);
+  }
+
+  /// `given` must equal what the signature fixes, unless this dimension's
+  /// extent is one, which leaves the stride unobservable.
+  void emitStrideMatches(Value given, Value extent, Value contiguous,
+                         bool fixed, int64_t compiled, int64_t dim) {
+    Value want;
+    if (!fixed) {
+      want = contiguous;
+    } else if (!ShapedType::isDynamic(compiled)) {
+      want = constantI64(compiled);
+    } else {
+      return;
+    }
+    if (given == want) {
+      return;
+    }
+    Value matches = compare(LLVM::ICmpPredicate::eq, given, want);
+    Value singleton = compare(LLVM::ICmpPredicate::eq, extent, constantI64(1));
+    Value holds = LLVM::OrOp::create(b, loc, matches, singleton);
+    rejectUnless(holds,
+                 fixed ? at("dimension " + Twine(dim) + " must have stride " +
+                            Twine(compiled))
+                       : at("dimension " + Twine(dim) + " must be contiguous"));
+  }
+
+  /// Row-major strides from the run-time extents. An overflowing product
+  /// is answered unsupported.
+  SmallVector<Value> emitContiguousStrides(ArrayRef<Value> extents) {
+    int64_t rank = static_cast<int64_t>(extents.size());
+    SmallVector<Value> strides(rank);
+    Value running = constantI64(1);
+    for (int64_t dim = rank - 1; dim >= 0; --dim) {
+      strides[dim] = running;
+      if (dim == 0) {
+        break;
+      }
+      Value extent = extents[dim];
+      Value empty = compare(LLVM::ICmpPredicate::eq, extent, constantI64(0));
+      Value divisor =
+          LLVM::SelectOp::create(b, loc, empty, constantI64(1), extent);
+      Value headroom = LLVM::SDivOp::create(
+          b, loc, constantI64(std::numeric_limits<int64_t>::max()), divisor);
+      Value fits = compare(LLVM::ICmpPredicate::sle, running, headroom);
+      Value noOverflow = LLVM::OrOp::create(b, loc, empty, fits);
+      rejectUnless(noOverflow, at("shape is too large to compute strides"));
+      running = LLVM::MulOp::create(b, loc, running, extent);
+    }
+    return strides;
+  }
+
+  Value compare(LLVM::ICmpPredicate predicate, Value lhs, Value rhs) {
+    return LLVM::ICmpOp::create(b, loc, predicate, lhs, rhs);
+  }
+
+  Value isNotNull(Value pointer) {
+    Value null = LLVM::ZeroOp::create(b, loc, pointer.getType());
+    return compare(LLVM::ICmpPredicate::ne, pointer, null);
+  }
+
+  /// Continue in a fresh block when `holds`, otherwise answer with `message`.
+  void rejectUnless(Value holds, const Twine &message) {
+    Value text = emitMessage(message.str());
+    Block *current = b.getInsertionBlock();
+    Block *next = b.splitBlock(current, b.getInsertionPoint());
+    b.setInsertionPointToEnd(current);
+    LLVM::CondBrOp::create(b, loc, holds, next, ValueRange{}, unsupported,
+                           ValueRange{text});
+    b.setInsertionPointToStart(next);
+  }
+
+  std::string at(const Twine &what) const {
+    return ("operand " + Twine(operand) + ": " + what).str();
+  }
+
+  Value emitMessage(StringRef text) {
+    auto [slot, isNew] = messageSymbols.try_emplace(text);
+    if (isNew) {
+      slot->second = ("tensor_ir_check_message_" + entryName + "_" +
+                      Twine(messageSymbols.size() - 1))
+                         .str();
+      std::string bytes = text.str();
+      bytes.push_back('\0');
+      auto module =
+          b.getInsertionBlock()->getParentOp()->getParentOfType<ModuleOp>();
+      OpBuilder::InsertionGuard guard(b);
+      b.setInsertionPointToStart(module.getBody());
+      auto type = LLVM::LLVMArrayType::get(b.getI8Type(), bytes.size());
+      LLVM::GlobalOp::create(b, loc, type, /*isConstant=*/true,
+                             LLVM::Linkage::Internal, slot->second,
+                             b.getStringAttr(bytes));
+    }
+    return LLVM::AddressOfOp::create(
+        b, loc, LLVM::LLVMPointerType::get(b.getContext()), slot->second);
+  }
+
+  Value constantI32(int64_t value) {
+    return LLVM::ConstantOp::create(b, loc, b.getI32Type(),
+                                    b.getI32IntegerAttr(value));
+  }
+  Value constantI64(int64_t value) {
+    return LLVM::ConstantOp::create(b, loc, b.getI64Type(),
+                                    b.getI64IntegerAttr(value));
+  }
+
+  RewriterBase &b;
+  Location loc;
+  const DataLayout &layout;
+  Value args;
+  Value count;
+  Block *unsupported;
+  std::string entryName;
+  int64_t operand = 0;
+  llvm::StringMap<std::string> messageSymbols;
+};
+
+} // namespace
+
+/// A bare pointer supplies nothing, so the signature must leave nothing to
+/// supply.
+static bool pointerCanSupply(MemRefType memref) {
+  if (!memref.hasStaticShape()) {
+    return false;
+  }
+  if (!isa<StridedLayoutAttr>(memref.getLayout())) {
+    return true;
+  }
+  SmallVector<int64_t> strides;
+  int64_t offset = 0;
+  if (failed(memref.getStridesAndOffset(strides, offset))) {
+    return false;
+  }
+  return llvm::none_of(strides, ShapedType::isDynamic);
+}
+
+static bool canStateCriteria(func::FuncOp entrypoint) {
+  ArrayRef<Type> operands = entrypoint.getArgumentTypes().drop_front();
+  return llvm::all_of(operands, [](Type operand) {
+    auto memref = dyn_cast<MemRefType>(operand);
+    if (!memref) {
+      return toRuntimeElementType(operand).has_value();
+    }
+    SmallVector<int64_t> strides;
+    int64_t offset = 0;
+    return toRuntimeElementType(memref.getElementType()).has_value() &&
+           succeeded(memref.getStridesAndOffset(strides, offset));
+  });
+}
+
+static void emitOperandCriteria(CheckEntryEmitter &emitter,
+                                const ArgLayoutV1Reader &arg, Type operand,
+                                int64_t alignment) {
+  auto memref = dyn_cast<MemRefType>(operand);
+  if (!memref) {
+    emitter.emitScalarArg(arg, operand);
+    return;
+  }
+  Block *pointerRejoin = emitter.emitOperandForm(arg, pointerCanSupply(memref));
+  emitter.emitTensorArg(arg, memref);
+  emitter.joinPointerBranch(pointerRejoin);
+  if (alignment > 1) {
+    emitter.emitAlignment(arg, alignment);
+  }
+}
+
+/// Build `tensor_ir_check_support_<func>_v1` beside each launch entry.
+static SmallVector<Attribute>
+emitTensorIRCheckSupportEntries(RewriterBase &b, ModuleOp module,
+                                ArrayRef<func::FuncOp> entrypoints,
+                                const DataLayout &layout) {
+  SmallVector<Attribute> checkSymbols;
+  for (func::FuncOp entrypoint : entrypoints) {
+    if (!canStateCriteria(entrypoint)) {
+      continue;
+    }
+    b.setInsertionPointToEnd(module.getBody());
+    Location loc = entrypoint->getLoc();
+    auto ptr = LLVM::LLVMPointerType::get(b.getContext());
+    auto i32 = b.getI32Type();
+
+    std::string name = TENSOR_IR_CHECK_ENTRY_PREFIX +
+                       entrypoint.getName().str() + TENSOR_IR_ENTRY_SUFFIX;
+    auto entry = func::FuncOp::create(
+        b, loc, name, b.getFunctionType({i32, ptr, i32}, {ptr}));
+    Block *start = entry.addEntryBlock();
+
+    Block *supported = entry.addBlock();
+    b.setInsertionPointToStart(supported);
+    func::ReturnOp::create(b, loc,
+                           LLVM::ZeroOp::create(b, loc, ptr).getResult());
+    Block *unsupported = entry.addBlock();
+    Value reason = unsupported->addArgument(ptr, loc);
+    b.setInsertionPointToStart(unsupported);
+    func::ReturnOp::create(b, loc, reason);
+
+    b.setInsertionPointToStart(start);
+    Value version = start->getArgument(0);
+    Value args = start->getArgument(1);
+    Value count = start->getArgument(2);
+
+    CheckEntryEmitter emitter(b, loc, layout, args, count, unsupported, name);
+    emitter.emitLayoutVersion(version);
+
+    ArrayRef<Type> operands = entrypoint.getArgumentTypes().drop_front();
+    emitter.emitArgumentCount(operands.size());
+    for (auto [index, operand] : llvm::enumerate(operands)) {
+      emitter.beginOperand(index);
+      ArgLayoutV1Reader arg(b, loc, layout, args, static_cast<int32_t>(index));
+      IntegerAttr alignment = entrypoint.getArgAttrOfType<IntegerAttr>(
+          index + 1, TensorIRDialect::getAlignmentAttrName());
+      emitOperandCriteria(emitter, arg, operand,
+                          alignment ? alignment.getInt() : 1);
+    }
+    cf::BranchOp::create(b, loc, supported);
+    checkSymbols.push_back(b.getStringAttr(name));
+  }
+  return checkSymbols;
 }
 
 /// Every defined host function takes the runtime context and returns a status.
@@ -482,7 +972,13 @@ struct HostAbiBridgePass
 
     HostLLVMTypeConverter converter(b.getContext(), dataLayoutAnalysis);
 
-    if (failed(emitTensorIRDispatchCIfaceWrappers(b, module, converter))) {
+    SmallVector<func::FuncOp> entrypoints = collectHostEntrypoints(module);
+    SmallVector<Attribute> checkSymbols = emitTensorIRCheckSupportEntries(
+        b, module, entrypoints, dataLayoutAnalysis.getAtOrAbove(module));
+
+    if (failed(emitTensorIRDispatchCIfaceWrappers(
+            b, module, entrypoints, converter,
+            dataLayoutAnalysis.getAtOrAbove(module), checkSymbols))) {
       return signalPassFailure();
     }
   }

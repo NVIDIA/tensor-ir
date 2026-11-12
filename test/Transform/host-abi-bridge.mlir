@@ -118,6 +118,13 @@ module attributes {gpu.container_module} {
     return
   }
 
+  func.func @dynamic(%a: memref<?x?xf32>) {
+    %one = arith.constant 1 : index
+    gpu.launch_func @kernels::@second blocks in (%one, %one, %one)
+        threads in (%one, %one, %one)
+    return
+  }
+
   // Device kernels keep their signatures.
   // CHECK-LABEL: gpu.module @kernels
   // CHECK: func.func @first(%{{[^:]+}}: memref<4xf32>, %{{[^:]+}}: f32) attributes {gpu.kernel}
@@ -129,33 +136,41 @@ module attributes {gpu.container_module} {
 
 }
 
-// Each public function gets a C entry wrapper. The wrapper passes its runtime
-// argument as the context, decodes packedArgs in argument order, and returns
-// the function's status. A rank-1 memref takes base pointer, size, and stride
-// slots; a scalar takes one slot.
+// Each public function gets a C entry wrapper. The wrapper returns -2 unless
+// the argument count matches, passes its runtime argument as the context, and
+// decodes the TensorIRArgLayoutV1 array in argument order. A memref takes its
+// data pointer, and its extents and strides where the type fixes them as
+// constants; a scalar takes its value bits.
 
 // CHECK-LABEL: func.func @tensor_ir_host_entry_dispatch_v1(
-// CHECK-SAME: %[[RUNTIME:[^:]+]]: !llvm.ptr, %[[PACKED:[^:]+]]: !llvm.ptr, %{{[^:]+}}: i32) -> i32
-// CHECK: %[[BASE_SLOT:.*]] = llvm.getelementptr %[[PACKED]][0] : (!llvm.ptr) -> !llvm.ptr, i64
-// CHECK: %[[BASE_BITS:.*]] = llvm.load %[[BASE_SLOT]] : !llvm.ptr -> i64
-// CHECK: %[[BASE:.*]] = llvm.inttoptr %[[BASE_BITS]] : i64 to !llvm.ptr
+// CHECK-SAME: %[[RUNTIME:[^:]+]]: !llvm.ptr, %[[ARGS:[^:]+]]: !llvm.ptr, %[[COUNT:[^:]+]]: i32) -> i32
+// CHECK: %[[WANT:.*]] = llvm.mlir.constant(2 : i32) : i32
+// CHECK: %[[MATCHES:.*]] = llvm.icmp "eq" %[[COUNT]], %[[WANT]]
+// CHECK: llvm.cond_br %[[MATCHES]], ^[[BODY:bb[0-9]+]], ^[[MISMATCH:bb[0-9]+]]
+// CHECK: ^[[BODY]]:
+// CHECK: %[[ARG0:.*]] = llvm.getelementptr %[[ARGS]][0]
+// CHECK: %[[DATA_SLOT:.*]] = llvm.getelementptr %[[ARG0]][0, 1, 0]
+// CHECK: %[[BASE:.*]] = llvm.load %[[DATA_SLOT]] : !llvm.ptr -> !llvm.ptr
 // CHECK: llvm.insertvalue %[[BASE]], %{{.*}}[0]
 // CHECK: llvm.insertvalue %[[BASE]], %{{.*}}[1]
 // CHECK: %[[OFFSET:.*]] = llvm.mlir.constant(0 : {{index|i64}}) : i64
 // CHECK: llvm.insertvalue %[[OFFSET]], %{{.*}}[2]
-// CHECK: %[[SIZE_SLOT:.*]] = llvm.getelementptr %[[PACKED]][1]
-// CHECK: %[[SIZE:.*]] = llvm.load %[[SIZE_SLOT]] : !llvm.ptr -> i64
-// CHECK: %[[STRIDE_SLOT:.*]] = llvm.getelementptr %[[PACKED]][2]
-// CHECK: %[[STRIDE:.*]] = llvm.load %[[STRIDE_SLOT]] : !llvm.ptr -> i64
+// CHECK: %[[SIZE:.*]] = llvm.mlir.constant(4 : i64) : i64
+// CHECK: %[[STRIDE:.*]] = llvm.mlir.constant(1 : i64) : i64
 // CHECK: %[[WITH_SIZE:.*]] = llvm.insertvalue %[[SIZE]], %{{.*}}[3, 0]
 // CHECK: %[[DESC:.*]] = llvm.insertvalue %[[STRIDE]], %[[WITH_SIZE]][4, 0]
 // CHECK: %[[MEMREF:.*]] = builtin.unrealized_conversion_cast %[[DESC]] : {{.*}} to memref<4xf32>
-// CHECK: %[[SCALE_SLOT:.*]] = llvm.getelementptr %[[PACKED]][3]
+// CHECK: %[[ARG1:.*]] = llvm.getelementptr %[[ARGS]][1]
+// CHECK: %[[SCALE_VALUE:.*]] = llvm.getelementptr %[[ARG1]][0, 1]
+// CHECK: %[[SCALE_SLOT:.*]] = llvm.getelementptr %[[SCALE_VALUE]][8]
 // CHECK: %[[SCALE_BITS:.*]] = llvm.load %[[SCALE_SLOT]] : !llvm.ptr -> i64
 // CHECK: %[[SCALE_I32:.*]] = llvm.trunc %[[SCALE_BITS]] : i64 to i32
 // CHECK: %[[SCALE:.*]] = llvm.bitcast %[[SCALE_I32]] : i32 to f32
 // CHECK: %[[STATUS:.*]] = call @dispatch(%[[RUNTIME]], %[[MEMREF]], %[[SCALE]]) : (!llvm.ptr, memref<4xf32>, f32) -> i32
 // CHECK: return %[[STATUS]] : i32
+// CHECK: ^[[MISMATCH]]:
+// CHECK-NEXT: %[[BAD_COUNT:.*]] = llvm.mlir.constant(-2 : i32) : i32
+// CHECK-NEXT: return %[[BAD_COUNT]] : i32
 
 // CHECK-LABEL: func.func @tensor_ir_host_entry_cycle1_v1(
 // CHECK-SAME: %[[RUNTIME:[^:]+]]: !llvm.ptr
@@ -169,12 +184,39 @@ module attributes {gpu.container_module} {
 // CHECK-NOT: func.func
 
 // CHECK-LABEL: func.func @tensor_ir_host_entry_no_launch_v1(
-// CHECK-SAME: %[[RUNTIME:[^:]+]]: !llvm.ptr, %[[PACKED:[^:]+]]: !llvm.ptr
-// CHECK: %[[X_SLOT:.*]] = llvm.getelementptr %[[PACKED]][0]
+// CHECK-SAME: %[[RUNTIME:[^:]+]]: !llvm.ptr, %[[ARGS:[^:]+]]: !llvm.ptr, %[[COUNT:[^:]+]]: i32
+// CHECK: %[[X_ARG:.*]] = llvm.getelementptr %[[ARGS]][0]
+// CHECK: %[[X_VALUE:.*]] = llvm.getelementptr %[[X_ARG]][0, 1]
+// CHECK: %[[X_SLOT:.*]] = llvm.getelementptr %[[X_VALUE]][8]
 // CHECK: %[[X_BITS:.*]] = llvm.load %[[X_SLOT]] : !llvm.ptr -> i64
 // CHECK: %[[X:.*]] = llvm.trunc %[[X_BITS]] : i64 to i32
 // CHECK: %[[STATUS:.*]] = call @no_launch(%[[RUNTIME]], %[[X]]) : (!llvm.ptr, i32) -> i32
 // CHECK: return %[[STATUS]] : i32
+
+// A dynamic extent is read from the shape array. A dynamic stride is read from
+// the stride array when the caller supplies one, and is contiguous otherwise.
+
+// CHECK-LABEL: func.func @tensor_ir_host_entry_dynamic_v1(
+// CHECK-SAME: %{{[^:]+}}: !llvm.ptr, %[[ARGS:[^:]+]]: !llvm.ptr
+// CHECK: %[[ARG:.*]] = llvm.getelementptr %[[ARGS]][0]
+// CHECK: %[[SHAPE_SLOT:.*]] = llvm.getelementptr %[[ARG]][0, 1, 2]
+// CHECK: %[[SHAPES:.*]] = llvm.load %[[SHAPE_SLOT]] : !llvm.ptr -> !llvm.ptr
+// CHECK: %[[EXTENT0_SLOT:.*]] = llvm.getelementptr %[[SHAPES]][0]
+// CHECK: %[[EXTENT0:.*]] = llvm.load %[[EXTENT0_SLOT]] : !llvm.ptr -> i64
+// CHECK: %[[EXTENT1_SLOT:.*]] = llvm.getelementptr %[[SHAPES]][1]
+// CHECK: %[[EXTENT1:.*]] = llvm.load %[[EXTENT1_SLOT]] : !llvm.ptr -> i64
+// CHECK: %[[CONTIGUOUS0:.*]] = llvm.mul %{{.*}}, %[[EXTENT1]] : i64
+// CHECK: %[[STRIDE_SLOT:.*]] = llvm.getelementptr %[[ARG]][0, 1, 3]
+// CHECK: %[[GIVEN:.*]] = llvm.load %[[STRIDE_SLOT]] : !llvm.ptr -> !llvm.ptr
+// CHECK: %[[HAVE:.*]] = llvm.icmp "ne" %[[GIVEN]], %{{.*}} : !llvm.ptr
+// CHECK: llvm.cond_br %[[HAVE]], ^[[SUPPLIED:bb[0-9]+]], ^[[JOIN:bb[0-9]+]](%[[CONTIGUOUS0]] : i64)
+// CHECK: ^[[SUPPLIED]]:
+// CHECK: %[[STRIDE0_SLOT:.*]] = llvm.getelementptr %[[GIVEN]][0]
+// CHECK: %[[STRIDE0:.*]] = llvm.load %[[STRIDE0_SLOT]] : !llvm.ptr -> i64
+// CHECK: llvm.br ^[[JOIN]](%[[STRIDE0]] : i64)
+// CHECK: ^[[JOIN]](%[[STRIDE:[^:]+]]: i64):
+// CHECK: llvm.insertvalue %[[EXTENT0]], %{{.*}}[3, 0]
+// CHECK: llvm.insertvalue %[[STRIDE]], %{{.*}}[4, 0]
 // CHECK-NOT: func.func
 
 // -----

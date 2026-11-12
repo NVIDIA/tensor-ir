@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from nv_tensor_ir._mlir._mlir_libs import _tensor_ir as _tensor_ir_module
 
 CompileOptions = _tensor_ir_module.CompileOptions
@@ -26,6 +28,7 @@ __all__ = [
     "CompileOptions",
     "Artifact",
     "RuntimeKernel",
+    "SupportResult",
     "CudaTileArtifactKind",
     "RemarkCategory",
     "analyze_module",
@@ -136,6 +139,20 @@ class Artifact(_OwnedObject):
         return RuntimeKernel(self._require_native().load())
 
 
+@dataclass(frozen=True)
+class SupportResult:
+    """Whether a kernel supports some arguments, and if not, why.
+
+    Truthy when supported; `reason` is None then.
+    """
+
+    supported: bool
+    reason: str | None = None
+
+    def __bool__(self) -> bool:
+        return self.supported
+
+
 class RuntimeKernel(_OwnedObject):
     """Loaded executable state created by :meth:`Artifact.load`.
 
@@ -163,9 +180,10 @@ class RuntimeKernel(_OwnedObject):
         if native is not None:
             native.unload()
 
-    def check_support(self, *args) -> bool:
+    def check_support(self, *args) -> SupportResult:
         """Check runtime arguments; tensors must support DLPack."""
-        return self._require_native().check_support(args)
+        supported, reason = self._require_native().check_support(args)
+        return SupportResult(supported, reason)
 
     def query_workspace_size(self, *args) -> int:
         """Return required workspace bytes for these runtime arguments."""

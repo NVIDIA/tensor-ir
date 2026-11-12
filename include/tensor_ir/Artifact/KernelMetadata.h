@@ -26,7 +26,7 @@ namespace tensor_ir::rt {
 /// Element type of a tensor or scalar kernel argument.
 ///
 /// Append-only: ordinals are serialized in TensorIR artifacts.
-enum class ElementType : uint8_t {
+enum class ElementType : int64_t {
   Bool = 0,
   F16,
   BF16,
@@ -51,6 +51,9 @@ enum class ElementType : uint8_t {
 
 /// Logical width of one element.
 int32_t getElementBitWidth(ElementType type);
+
+/// Whether one element occupies whole bytes.
+bool isByteAddressable(ElementType type);
 
 /// Storage occupied by one byte-addressable, by-value scalar. The element's
 /// logical width must be a multiple of eight.

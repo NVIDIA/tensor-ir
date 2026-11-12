@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 
 // Forward declare CUDA types to avoid header dependency
 using cudaStream_t = struct CUstream_st *;
@@ -30,7 +31,7 @@ struct Workspace {
   size_t size = 0;
 };
 
-enum class TypeIndex : int32_t {
+enum class TypeIndex : int64_t {
   kNone = 0,
   kPointer = 1,
   kTensor = 2,
@@ -44,6 +45,12 @@ struct TensorView {
   /// Array of `ndim` extents. May be null only when `ndim` is zero.
   int64_t *shape;
   int64_t *stride;
+  ElementType elementType;
+
+  TensorView(void *data, int32_t ndim, int64_t *shape, int64_t *stride,
+             ElementType elementType)
+      : data(data), ndim(ndim), shape(shape), stride(stride),
+        elementType(elementType) {}
 };
 
 /// A by-value scalar kernel argument: element type plus the raw bit pattern,
@@ -122,6 +129,8 @@ public:
 
   /// Returns the number of arguments
   int32_t size() const { return num_args_; }
+
+  const Any *data() const { return args_; }
 
   /// Type-safe access
   template <typename T>

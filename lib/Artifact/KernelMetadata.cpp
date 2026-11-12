@@ -58,15 +58,19 @@ int32_t getElementBitWidth(ElementType type) {
   llvm_unreachable("unhandled ElementType");
 }
 
+bool isByteAddressable(ElementType type) {
+  return getElementBitWidth(type) % 8 == 0;
+}
+
 int32_t getScalarByteWidth(ElementType type) {
-  int32_t bitWidth = getElementBitWidth(type);
-  assert(bitWidth % 8 == 0 && "sub-byte type has no scalar byte width");
-  return bitWidth / 8;
+  assert(isByteAddressable(type) && "sub-byte type has no scalar byte width");
+  return getElementBitWidth(type) / 8;
 }
 
 bool isValidElementType(ElementType type) {
-  return static_cast<uint8_t>(type) <=
-         static_cast<uint8_t>(ElementType::kMaxElementType);
+  return static_cast<int64_t>(type) >= 0 &&
+         static_cast<int64_t>(type) <=
+             static_cast<int64_t>(ElementType::kMaxElementType);
 }
 
 ::mlir::nv_tensor_ir::StatusOr<ScalarArgDesc>
@@ -75,7 +79,7 @@ ScalarArgDesc::create(ElementType elementType) {
     return ::mlir::nv_tensor_ir::Status::InvalidArgument(
         "scalar argument has an invalid element type");
   }
-  if (getElementBitWidth(elementType) % 8 != 0) {
+  if (!isByteAddressable(elementType)) {
     return ::mlir::nv_tensor_ir::Status::InvalidArgument(
         "sub-byte scalar arguments are not representable; use a packed tensor");
   }

@@ -10,9 +10,51 @@
 #include "llvm/TargetParser/Host.h"
 
 #include <atomic>
+#include <cstddef>
 #include <limits>
+#include <type_traits>
 
 namespace tensor_ir::rt {
+
+// A mismatch is an ABI break: bump TENSOR_IR_ARG_LAYOUT_VERSION_1 with it.
+static_assert(std::is_standard_layout_v<Any>);
+static_assert(std::is_standard_layout_v<TensorView>);
+static_assert(sizeof(Any) == sizeof(TensorIRArgLayoutV1));
+static_assert(alignof(Any) == alignof(TensorIRArgLayoutV1));
+static_assert(offsetof(Any, typeIndex) ==
+              offsetof(TensorIRArgLayoutV1, typeIndex));
+static_assert(offsetof(Any, ptr) == offsetof(TensorIRArgLayoutV1, value));
+static_assert(offsetof(Any, tensorView) ==
+              offsetof(TensorIRArgLayoutV1, value));
+static_assert(offsetof(Any, scalar) == offsetof(TensorIRArgLayoutV1, value));
+static_assert(sizeof(TypeIndex) == sizeof(TensorIRArgLayoutV1::typeIndex));
+static_assert(sizeof(ElementType) ==
+              sizeof(TensorIRTensorViewLayoutV1::elementType));
+static_assert(sizeof(ElementType) == sizeof(TensorIRScalarValueLayoutV1::type));
+static_assert(sizeof(TensorView) == sizeof(TensorIRTensorViewLayoutV1));
+static_assert(offsetof(TensorView, data) ==
+              offsetof(TensorIRTensorViewLayoutV1, data));
+static_assert(offsetof(TensorView, ndim) ==
+              offsetof(TensorIRTensorViewLayoutV1, ndim));
+static_assert(offsetof(TensorView, shape) ==
+              offsetof(TensorIRTensorViewLayoutV1, shape));
+static_assert(offsetof(TensorView, stride) ==
+              offsetof(TensorIRTensorViewLayoutV1, stride));
+static_assert(offsetof(TensorView, elementType) ==
+              offsetof(TensorIRTensorViewLayoutV1, elementType));
+static_assert(static_cast<int32_t>(TypeIndex::kNone) ==
+              TENSOR_IR_ARG_KIND_NONE);
+static_assert(static_cast<int32_t>(TypeIndex::kPointer) ==
+              TENSOR_IR_ARG_KIND_POINTER);
+static_assert(static_cast<int32_t>(TypeIndex::kTensor) ==
+              TENSOR_IR_ARG_KIND_TENSOR);
+static_assert(static_cast<int32_t>(TypeIndex::kScalar) ==
+              TENSOR_IR_ARG_KIND_SCALAR);
+static_assert(sizeof(ScalarValue) == sizeof(TensorIRScalarValueLayoutV1));
+static_assert(offsetof(ScalarValue, type) ==
+              offsetof(TensorIRScalarValueLayoutV1, type));
+static_assert(offsetof(ScalarValue, bits) ==
+              offsetof(TensorIRScalarValueLayoutV1, bits));
 
 /// Shared by all modules, with no platform plugins or process-symbol search.
 /// Our objects have no imports and never unwind across the host ABI.
@@ -121,6 +163,19 @@ NativeHostModule::load(const HostModule &host, llvm::StringRef entrySymbol) {
                             llvm::toString(entry.takeError()));
   }
   result->entry_ = entry->getAddress().toPtr<TensorIRHostEntryV1>();
+
+  llvm::StringRef graphName = entrySymbol;
+  if (graphName.consume_front(TENSOR_IR_HOST_ENTRY_PREFIX) &&
+      graphName.consume_back(TENSOR_IR_ENTRY_SUFFIX)) {
+    std::string checkSymbol = (llvm::Twine(TENSOR_IR_CHECK_ENTRY_PREFIX) +
+                               graphName + TENSOR_IR_ENTRY_SUFFIX)
+                                  .str();
+    if (auto check = loader->session->lookup({&dylib}, checkSymbol)) {
+      result->checkEntry_ = check->getAddress().toPtr<TensorIRCheckEntryV1>();
+    } else {
+      llvm::consumeError(check.takeError());
+    }
+  }
   return result;
 }
 

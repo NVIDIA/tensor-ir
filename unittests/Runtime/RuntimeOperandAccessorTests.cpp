@@ -23,7 +23,8 @@ namespace {
 TEST(RuntimeOperandAccessor, RecognizesScalarTagAndNotOthers) {
   float f32Value = 1.5f;
   Any scalarArg = Any::makeScalarAny(ElementType::F32, &f32Value);
-  Any tensorArg = Any(TensorView{nullptr, 0, nullptr, nullptr});
+  Any tensorArg =
+      Any(TensorView{nullptr, 0, nullptr, nullptr, ElementType::F32});
   Any ptrArg = Any(static_cast<void *>(&scalarArg));
   Any args[] = {scalarArg, tensorArg, ptrArg};
   PackedArgs packed(args, 3);
@@ -55,7 +56,8 @@ TEST(RuntimeOperandAccessor, ScalarSizeInBytesMatchesElementType) {
 }
 
 TEST(RuntimeOperandAccessor, NonScalarScalarSizeInBytesIsZero) {
-  Any args[] = {Any(TensorView{nullptr, 0, nullptr, nullptr})};
+  Any args[] = {
+      Any(TensorView{nullptr, 0, nullptr, nullptr, ElementType::F32})};
   PackedArgs packed(args, 1);
   RuntimeOperandAccessor acc{packed};
 
@@ -102,7 +104,7 @@ TEST(RuntimeOperandAccessor, PacksDynamicTensorSizesAndStrides) {
   ArgumentPacker<RuntimeOperandAccessor> packer(std::move(*metadata));
   float storage[10] = {};
   int64_t shape[] = {2, 3}, strides[] = {7, 1};
-  Any value(TensorView{storage, 2, shape, strides});
+  Any value(TensorView{storage, 2, shape, strides, ElementType::F32});
   PackedArgs args(&value, 1);
   int64_t slots[3] = {};
   ASSERT_EQ(packer.packArgs(RuntimeOperandAccessor{args}, slots), 3);
@@ -121,7 +123,7 @@ TEST(RuntimeOperandAccessor, PacksEmptyDynamicTensorWithoutData) {
   ASSERT_TRUE(metadata.ok());
   ArgumentPacker<RuntimeOperandAccessor> packer(std::move(*metadata));
   int64_t extent = 0;
-  Any value(TensorView{nullptr, 1, &extent, nullptr});
+  Any value(TensorView{nullptr, 1, &extent, nullptr, ElementType::F32});
   PackedArgs args(&value, 1);
   int64_t slots[] = {-1, -1};
   ASSERT_EQ(packer.packArgs(RuntimeOperandAccessor{args}, slots), 2);
