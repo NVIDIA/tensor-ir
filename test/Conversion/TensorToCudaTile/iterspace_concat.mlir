@@ -272,7 +272,7 @@ nv_tensor_ir.graph @test_concat_transpose_col_major(
 // CHECK:         }
 // CHECK:         yield %[[INNER]]
 // CHECK:       }
-// CHECK:       store_view_tko weak %[[RESULT]], %{{.*}}[%[[BLOCK]]]
+// CHECK:       store_view_tko weak %[[RESULT]], %{{.*}}[%[[BLOCK]]] optimization_hints = <default = {allow_tma = false}>
 nv_tensor_ir.graph @fused_concatenate(
     %arg0: tensor<20xf32> {nv_tensor_ir.stride = "(1)"}
     ) -> (tensor<22xf32> {nv_tensor_ir.stride = "(1)"})
@@ -323,7 +323,7 @@ nv_tensor_ir.graph @fused_concatenate(
 // CHECK:       }
 // CHECK:       %[[OUT_VIEW:.*]] = make_tensor_view %[[OUT]], shape = [8, 5, 2], strides = [10, 2, 1]
 // CHECK:       %[[OUT_PVIEW:.*]] = make_partition_view %[[OUT_VIEW]]
-// CHECK:       store_view_tko weak %[[RESULT]], %[[OUT_PVIEW]][%[[ZERO]], %[[SEL]], %[[COL]]]
+// CHECK:       store_view_tko weak %[[RESULT]], %[[OUT_PVIEW]][%[[ZERO]], %[[SEL]], %[[COL]]] optimization_hints = <default = {allow_tma = false}>
 nv_tensor_ir.graph @pruned_concatenate(
     %in0: tensor<8x2xf32> {nv_tensor_ir.stride = "(2,1)"},
     %in1: tensor<8x4xf32> {nv_tensor_ir.stride = "(4,1)"},
@@ -373,7 +373,7 @@ nv_tensor_ir.graph @pruned_concatenate(
 // CHECK:       }
 // CHECK:       %[[OUT_VIEW:.*]] = make_tensor_view %[[OUT]], shape = [8, 5, 2], strides = [10, 2, 1]
 // CHECK:       %[[OUT_PVIEW:.*]] = make_partition_view %[[OUT_VIEW]]
-// CHECK:       store_view_tko weak %[[RESULT]], %[[OUT_PVIEW]][%[[ZERO]], %[[SEL]], %[[COL]]]
+// CHECK:       store_view_tko weak %[[RESULT]], %[[OUT_PVIEW]][%[[ZERO]], %[[SEL]], %[[COL]]] optimization_hints = <default = {allow_tma = false}>
 nv_tensor_ir.graph @self_ref_pruned_concatenate(
     %arg0: tensor<8x2xf32> {nv_tensor_ir.stride = "(2,1)"},
     %arg1: tensor<8x8xf32> {nv_tensor_ir.stride = "(8,1)"}

@@ -16,6 +16,7 @@ add_tensor_ir_library(NVTensorIRTransform
   HostToLLVM.cpp
   Bufferize.cpp
   CudaTileInsertGdcWait.cpp
+  DisableUnalignedTmaStores.cpp
   DiscoverIterationSpaceInfo.cpp
   EraseShapeAssumptions.cpp
   FormGrid.cpp

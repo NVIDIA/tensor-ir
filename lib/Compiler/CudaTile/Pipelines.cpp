@@ -29,6 +29,9 @@ Status buildGraphAnalysisPipeline(mlir::OpPassManager &pm,
 
   pm.addNestedPass<nv_tensor_ir::GraphOp>(
       nv_tensor_ir::createMaterializeDefaultStridesPass());
+  // Must follow MaterializeDefaultStrides: reads the explicit result strides.
+  pm.addNestedPass<nv_tensor_ir::GraphOp>(
+      nv_tensor_ir::createDisableUnalignedTmaStoresPass());
 
   pm.addPass(nv_tensor_ir::createExpandOpsPass());
   if (opts.cudaTile.codegenStrategy ==

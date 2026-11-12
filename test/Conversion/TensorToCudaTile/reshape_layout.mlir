@@ -222,7 +222,7 @@ module {
 //   CHECK-DAG:   %[[CST:.+]] = constant <f32: 1.000000e+00> : tile<1xf32>
 //       CHECK:   %[[VOUT:.+]] = make_tensor_view %[[OUT_PTR]], shape = [1], strides = [2] : tensor_view<1xf32, strides=[2]>
 //       CHECK:   %[[POUT:.+]] = make_partition_view %[[VOUT]] : partition_view<tile=(1), tensor_view<1xf32, strides=[2]>>
-//       CHECK:   store_view_tko weak %[[CST]], %[[POUT]][%[[C0]]] : tile<1xf32>, partition_view<tile=(1), tensor_view<1xf32, strides=[2]>>, tile<i32> -> token
+//       CHECK:   store_view_tko weak %[[CST]], %[[POUT]][%[[C0]]] optimization_hints = <default = {allow_tma = false}> : tile<1xf32>, partition_view<tile=(1), tensor_view<1xf32, strides=[2]>>, tile<i32> -> token
 //       CHECK:   return
 module {
   nv_tensor_ir.graph @constant_feeding_reshape()

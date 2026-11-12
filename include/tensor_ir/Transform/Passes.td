@@ -34,6 +34,24 @@ def MaterializeDefaultStridesPass : Pass<"materialize-default-strides", "nv_tens
   }];
 }
 
+def DisableUnalignedTmaStoresPass : Pass<"tir-disable-unaligned-tma-stores", "nv_tensor_ir::GraphOp"> {
+  let summary = "Forbid TMA for graph results whose contiguous run is not 16-byte aligned";
+  let description = [{
+    Sets `nv_tensor_ir.allow_tma = false` on every tensor result whose longest
+    contiguous memory run is not provably a multiple of 16 bytes (dynamic
+    shapes or strides are treated as not provable).
+
+    Older `tileiras` versions (up to 13.5.24) lower a store of such a
+    result to a 1D TMA store, which writes in 16-byte granules and clobbers the
+    bytes between the end of the output and the next 16-byte boundary. Newer
+    versions refuse the TMA store themselves. Forbidding TMA here makes the
+    generated code independent of the `tileiras` version.
+
+    Run after `materialize-default-strides` so that explicit strides are
+    available. Results that already have `allow_tma = false` are unchanged.
+  }];
+}
+
 def ExpandOpsPass : Pass<"tir-expand-ops"> {
   let summary = "Expand ops that CudaTile does not support into supported forms";
   let description = [{

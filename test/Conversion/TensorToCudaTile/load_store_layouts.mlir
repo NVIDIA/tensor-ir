@@ -362,3 +362,29 @@ module {
     results %trans : tensor<32x32xf32>
   }
 }
+
+// -----
+
+// A 1D TMA store writes whole 16-byte granules, so a result whose contiguous
+// run is not a multiple of 16 bytes (65 x f32 = 260 bytes) would have the bytes
+// past the end of the output overwritten. Such a store must not use TMA.
+
+// CHECK-LABEL: entry @unaligned_reduction_output
+// CHECK-SAME: (%[[IN_PTR:.+]]: tile<ptr<f32>>, %[[OUT_PTR:.+]]: tile<ptr<f32>>)
+// CHECK: %[[BID_X:.+]], %{{.*}}, %{{.*}} = get_tile_block_id : tile<i32>
+// CHECK: %[[REDUCE:.+]] = reduce
+// CHECK: %[[OUT_ASSUME:.+]] = assume div_by<16>, %[[OUT_PTR]]
+// CHECK: %[[TVIEW_OUT:.+]] = make_tensor_view %[[OUT_ASSUME]], shape = [65], strides = [1]
+// CHECK: %[[PVIEW_OUT:.+]] = make_partition_view %[[TVIEW_OUT]]
+// CHECK: store_view_tko weak %[[REDUCE]], %[[PVIEW_OUT]][%[[BID_X]]] optimization_hints = <default = {allow_tma = false}>
+// CHECK-SAME: tensor_view<65xf32, strides=[1]>
+module {
+  nv_tensor_ir.graph @unaligned_reduction_output(
+      %arg0: tensor<65x128xf32> {nv_tensor_ir.alignment = 16 : i64})
+      -> (tensor<65x1xf32> {nv_tensor_ir.alignment = 16 : i64})
+      attributes {tile_size = array<i32: 32>} {
+    %0 = reduce(%arg0) <dimensions = [1], reduction_mode = <add>>
+        : tensor<65x128xf32> -> tensor<65x1xf32>
+    results %0 : tensor<65x1xf32>
+  }
+}

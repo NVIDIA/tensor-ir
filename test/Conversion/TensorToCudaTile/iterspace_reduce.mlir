@@ -239,7 +239,7 @@ nv_tensor_ir.graph @test_reduce_softmax(
 // CHECK-LABEL: entry @test_reduce_full(
 // CHECK: %[[INPUT:.*]], %{{.*}} = load_view_tko {{.*}} -> tile<1x128xf32>
 // CHECK: %[[RESULT:.*]] = reduce %[[INPUT]] dim=1 identities=[0.000000e+00 : f32] : tile<1x128xf32> -> tile<1xf32>
-// CHECK: store_view_tko weak %[[RESULT]]
+// CHECK: store_view_tko weak %[[RESULT]], %{{.+}}[%{{.+}}] optimization_hints = <default = {allow_tma = false}>
 
 nv_tensor_ir.graph @test_reduce_full(
     %arg0: tensor<128xf32>

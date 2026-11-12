@@ -13,7 +13,7 @@
 // CHECK: %[[COS:.*]] = cos %[[IN_TILE]]
 // CHECK: %[[TVIEW_OUT:.*]] = make_tensor_view %[[OUT]], shape = [%[[MR]]], strides = [1]
 // CHECK: %[[PVIEW_OUT:.*]] = make_partition_view %[[TVIEW_OUT]]
-// CHECK: store_view_tko weak %[[COS]], %[[PVIEW_OUT]][%[[BLOCK]]]
+// CHECK: store_view_tko weak %[[COS]], %[[PVIEW_OUT]][%[[BLOCK]]] optimization_hints = <default = {allow_tma = false}>
 module {
   nv_tensor_ir.graph @dynamic_shape_static_stride_rank_1(
       %arg0: tensor<?xf32> {nv_tensor_ir.stride = "(1)"}) ->
@@ -46,7 +46,7 @@ module {
 // CHECK: %[[COS:.*]] = cos %[[IN_TILE]]
 // CHECK: %[[TVIEW_OUT:.*]] = make_tensor_view %[[OUT]], shape = [%[[MR]], %[[NR]], %[[KR]]], strides = [16384, 128, 1]
 // CHECK: %[[PVIEW_OUT:.*]] = make_partition_view %[[TVIEW_OUT]]
-// CHECK: store_view_tko weak %[[COS]], %[[PVIEW_OUT]][%[[IDX0]], %[[IDX1]], %[[IDX2]]]
+// CHECK: store_view_tko weak %[[COS]], %[[PVIEW_OUT]][%[[IDX0]], %[[IDX1]], %[[IDX2]]] optimization_hints = <default = {allow_tma = false}>
 module {
   nv_tensor_ir.graph @dynamic_shape_static_stride_rank_3(
       %arg0: tensor<?x?x?xf32> {nv_tensor_ir.stride = "(16384,128,1)"}) ->
@@ -72,7 +72,7 @@ module {
 // CHECK: %[[COS:.*]] = cos %[[IN_TILE]]
 // CHECK: %[[TVIEW_OUT:.*]] = make_tensor_view %[[OUT]], shape = [1024], strides = [%[[SR]]]
 // CHECK: %[[PVIEW_OUT:.*]] = make_partition_view %[[TVIEW_OUT]]
-// CHECK: store_view_tko weak %[[COS]], %[[PVIEW_OUT]][%[[BLOCK]]]
+// CHECK: store_view_tko weak %[[COS]], %[[PVIEW_OUT]][%[[BLOCK]]] optimization_hints = <default = {allow_tma = false}>
 module {
   nv_tensor_ir.graph @static_shape_dynamic_stride_rank_1(
       %arg0: tensor<1024xf32> {nv_tensor_ir.stride = "(?)"}) ->
@@ -104,7 +104,7 @@ module {
 // CHECK: %[[COS:.*]] = cos %[[IN_TILE]]
 // CHECK: %[[TVIEW_OUT:.*]] = make_tensor_view %[[OUT]], shape = [32, 64, 128], strides = [%[[SR]], %[[TR]], %[[UR]]]
 // CHECK: %[[PVIEW_OUT:.*]] = make_partition_view %[[TVIEW_OUT]]
-// CHECK: store_view_tko weak %[[COS]], %[[PVIEW_OUT]][%[[IDX0]], %[[IDX1]], %[[IDX2]]]
+// CHECK: store_view_tko weak %[[COS]], %[[PVIEW_OUT]][%[[IDX0]], %[[IDX1]], %[[IDX2]]] optimization_hints = <default = {allow_tma = false}>
 module {
   nv_tensor_ir.graph @static_shape_dynamic_stride_rank_3(
       %arg0: tensor<32x64x128xf32> {nv_tensor_ir.stride = "(?,?,?)"}) ->
@@ -130,7 +130,7 @@ module {
 // CHECK: %[[COS:.*]] = cos %[[IN_TILE]]
 // CHECK: %[[TVIEW_OUT:.*]] = make_tensor_view %[[OUT]], shape = [%[[MR]]], strides = [1]
 // CHECK: %[[PVIEW_OUT:.*]] = make_partition_view %[[TVIEW_OUT]]
-// CHECK: store_view_tko weak %[[COS]], %[[PVIEW_OUT]][%[[BLOCK]]]
+// CHECK: store_view_tko weak %[[COS]], %[[PVIEW_OUT]][%[[BLOCK]]] optimization_hints = <default = {allow_tma = false}>
 module {
   nv_tensor_ir.graph @dynamic_shape_implicit_stride_rank_1(
       %arg0: tensor<?xf32>) ->
@@ -167,7 +167,7 @@ module {
 // CHECK: %[[SR:.*]] = muli %{{.*}}, %[[NR]]
 // CHECK: %[[TVIEW_OUT:.*]] = make_tensor_view %[[OUT]], shape = [%[[MR]], %[[NR]], %[[KR]]], strides = [%[[SR]], %[[INNERR:.*]], 1]
 // CHECK: %[[PVIEW_OUT:.*]] = make_partition_view %[[TVIEW_OUT]]
-// CHECK: store_view_tko weak %[[COS]], %[[PVIEW_OUT]][%[[IDX0]], %[[IDX1]], %[[IDX2]]]
+// CHECK: store_view_tko weak %[[COS]], %[[PVIEW_OUT]][%[[IDX0]], %[[IDX1]], %[[IDX2]]] optimization_hints = <default = {allow_tma = false}>
 module {
   nv_tensor_ir.graph @dynamic_shape_implicit_stride_rank_3(
       %arg0: tensor<?x?x?xf32>) ->
@@ -193,7 +193,7 @@ module {
 // CHECK: %[[COS:.*]] = cos %[[IN_TILE]]
 // CHECK: %[[TVIEW_OUT:.*]] = make_tensor_view %[[OUT]], shape = [%[[MR]]], strides = [%[[SR]]]
 // CHECK: %[[PVIEW_OUT:.*]] = make_partition_view %[[TVIEW_OUT]]
-// CHECK: store_view_tko weak %[[COS]], %[[PVIEW_OUT]][%[[BLOCK]]]
+// CHECK: store_view_tko weak %[[COS]], %[[PVIEW_OUT]][%[[BLOCK]]] optimization_hints = <default = {allow_tma = false}>
 module {
   nv_tensor_ir.graph @dynamic_shape_and_stride_rank_1(
       %arg0: tensor<?xf32> {nv_tensor_ir.stride = "(?)"}) ->
@@ -226,7 +226,7 @@ module {
 // CHECK: %[[COS:.*]] = cos %[[IN_TILE]]
 // CHECK: %[[TVIEW_OUT:.*]] = make_tensor_view %[[OUT]], shape = [%[[MR]], %[[NR]], %[[KR]]], strides = [%[[SR]], %[[TR]], %[[UR]]]
 // CHECK: %[[PVIEW_OUT:.*]] = make_partition_view %[[TVIEW_OUT]]
-// CHECK: store_view_tko weak %[[COS]], %[[PVIEW_OUT]][%[[IDX0]], %[[IDX1]], %[[IDX2]]]
+// CHECK: store_view_tko weak %[[COS]], %[[PVIEW_OUT]][%[[IDX0]], %[[IDX1]], %[[IDX2]]] optimization_hints = <default = {allow_tma = false}>
 module {
   nv_tensor_ir.graph @dynamic_shape_and_stride_rank_3(
       %arg0: tensor<?x?x?xf32> {nv_tensor_ir.stride = "(?,?,?)"}) ->
@@ -293,7 +293,7 @@ module {
 // CHECK: %[[SUM:.*]] = addf %[[TILE0]], %[[TILE1]]
 // CHECK: %[[TVIEW_OUT:.*]] = make_tensor_view %[[OUT]], shape = [%[[MR]], %[[NR]]], strides = [%[[SR:.*]], 1]
 // CHECK: %[[PVIEW_OUT:.*]] = make_partition_view %[[TVIEW_OUT]]
-// CHECK: store_view_tko weak %[[SUM]], %[[PVIEW_OUT]][%[[IDX0]], %[[IDX1]]]
+// CHECK: store_view_tko weak %[[SUM]], %[[PVIEW_OUT]][%[[IDX0]], %[[IDX1]]] optimization_hints = <default = {allow_tma = false}>
 module {
   nv_tensor_ir.graph @dynamic_binary_pointwise_simple(
       %arg0: tensor<?x?xf32>,
@@ -363,7 +363,7 @@ module {
 // CHECK: %[[SUM:.*]] = addf %[[TILE0]], %[[TILE1]]
 // CHECK: %[[TVIEW_OUT:.*]] = make_tensor_view %[[OUT]], shape = [%[[MR]], %[[NR]]], strides = [%[[SR:.*]], 1]
 // CHECK: %[[PVIEW_OUT:.*]] = make_partition_view %[[TVIEW_OUT]]
-// CHECK: store_view_tko weak %[[SUM]], %[[PVIEW_OUT]][%[[IDX0]], %[[IDX1]]]
+// CHECK: store_view_tko weak %[[SUM]], %[[PVIEW_OUT]][%[[IDX0]], %[[IDX1]]] optimization_hints = <default = {allow_tma = false}>
 module {
   nv_tensor_ir.graph @dynamic_binary_pointwise_reshape(
       %arg0: tensor<?x?xf32>,
