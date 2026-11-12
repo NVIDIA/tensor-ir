@@ -265,6 +265,52 @@ def test_compile_options_enum_properties() -> None:
     assert current_bytecode_version == tensor_ir_runtime.BytecodeVersion.current()
 
 
+def test_parse_compile_options_rejects_unknown_option() -> None:
+    """Unknown option names produce a Python validation error."""
+    with pytest.raises(ValueError, match="Failed to parse TensorIR compile options"):
+        tensor_ir_runtime.parse_compile_options("unknown-option=1")
+
+
+def test_compile_options_preserve_target_on_invalid_compute_capability() -> None:
+    """Rejecting an unsupported chip preserves the configured public target."""
+    options = tensor_ir_runtime.CompileOptions()
+    options.arch_portability = tensor_ir_runtime.ArchPortability.arch_conditional
+    options.compute_capability = 90
+    with pytest.raises(
+        ValueError, match="Unsupported TensorIR compute capability: 999"
+    ):
+        options.compute_capability = 999
+    assert options.compute_capability == 90
+    assert (
+        options.arch_portability == tensor_ir_runtime.ArchPortability.arch_conditional
+    )
+
+
+def test_compile_options_tile_sizes_own_storage() -> None:
+    """Tile-size inputs and returned snapshots own independent storage."""
+    options = tensor_ir_runtime.CompileOptions()
+    sizes = [8, 16]
+    options.tile_sizes = sizes
+    sizes[0] = 64
+    snapshot = options.tile_sizes
+    options.tile_sizes = [32]
+    del options
+    assert snapshot == [8, 16]
+
+
+@pytest.mark.parametrize(
+    "api", [tensor_ir_runtime.can_compile, tensor_ir_runtime.compile]
+)
+def test_compile_apis_diagnose_invalid_cta_count(api) -> None:
+    """Both compilation entry points diagnose invalid options before lowering."""
+    options = tensor_ir_runtime.CompileOptions()
+    options.cta_count = 0
+    with ir.Context(), ir.Location.unknown():
+        module = ir.Module.parse("module {}")
+        with pytest.raises(RuntimeError, match="cta-count"):
+            api(module, options=options)
+
+
 def test_make_compile_options_rejects_mixed_options_and_kwargs() -> None:
     options = tensor_ir_runtime.CompileOptions()
 
