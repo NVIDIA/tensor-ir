@@ -1,9 +1,10 @@
 add_tensor_ir_conversion_library(NVTensorIRToCudaTileConversion
-  AffineMapImpl.cpp
+  ComputeOps.cpp
   EmitHelpers.cpp
+  KernelConversion.cpp
+  LegacyAffineMap.cpp
+  LegacyAffineMapPointwiseOps.cpp
   MinVersionInfo.cpp
-  OutlinedComputeOps.cpp
-  OutlinedKernelImpl.cpp
   PointwiseOps.cpp
   TensorToCudaTile.cpp
 

@@ -1,8 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+/// Legacy `affine_map` codegen strategy: converts each `nv_tensor_ir.graph`
+/// into a CUDA Tile entry whose tiles and loop skeleton are derived from
+/// iteration-space affine maps.
+
+#include "LegacyAffineMap.h"
+
 #include "tensor_ir/Analysis/TileAnalyzer.h"
-#include "tensor_ir/Conversion/TensorToCudaTile/TensorToCudaTile.h"
 #include "tensor_ir/Conversion/TensorToCudaTile/TensorToCudaTileInternal.h"
 #include "tensor_ir/Dialect/TensorIR.h"
 #include "tensor_ir/Dialect/TensorIRAttrs.h"
@@ -1815,7 +1820,7 @@ generateTensorViews(ConversionPatternRewriter &rewriter,
     // Use per-tensor alignment if explicitly set, otherwise use the default.
     int64_t alignment = descriptor.getAlignment();
     if (alignment <= 0) {
-      alignment = tensor_to_cuda_tile::kDefaultPointerAlignment;
+      alignment = kDefaultPointerAlignment;
     }
     Value alignedPtr =
         applyAlignmentIfNeeded(rewriter, loc, tensorPtr, elemType, alignment);
@@ -3570,7 +3575,7 @@ validateAffineTileShapes(GraphOp graphOp,
   return success();
 }
 
-class ConversionStateImpl : public tensor_to_cuda_tile::ConversionState {
+class ConversionStateImpl : public AffineMapConversionState {
 public:
   ConversionStateImpl(MLIRContext *context,
                       TensorToCudaTileConversionState conversionState,
@@ -3653,8 +3658,8 @@ private:
     RewritePatternSet patterns(context);
 
     // Pointwise operations.
-    registerPointwisePatterns(patterns, *this, enableExperimentalCudaTileOps,
-                              targetBytecodeVersion);
+    registerAffineMapPointwisePatterns(
+        patterns, *this, enableExperimentalCudaTileOps, targetBytecodeVersion);
 
     // Function/kernel-level operations.
     patterns.add<GraphOpConversion>(conversionState, context);
@@ -3678,7 +3683,7 @@ private:
 namespace mlir::nv_tensor_ir {
 namespace tensor_to_cuda_tile {
 
-std::unique_ptr<ConversionState>
+std::unique_ptr<AffineMapConversionState>
 createAffineMapConversionState(MLIRContext *context,
                                const CodegenOptions &codegenOptions,
                                const CudaTileOptions &cudaTileOptions) {

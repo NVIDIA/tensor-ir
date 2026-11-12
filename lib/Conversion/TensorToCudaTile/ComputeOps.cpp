@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-/// Stateless conversions for compute in an outlined tiled program. The tile
+/// Stateless conversions for compute in a tiled kernel. The tile
 /// shape is part of each ranked-tensor result type and every input tile arrives
 /// through the conversion adaptor. No layout-propagation attribute or mutable
 /// conversion state is consulted here.
@@ -1170,7 +1170,7 @@ public:
   LogicalResult
   matchAndRewrite(MatmulOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (failed(validateOutlinedMatmulLowerable(op))) {
+    if (failed(validateMatmulLowerable(op))) {
       return failure();
     }
     SmallVector<Value> operands(adaptor.getOperands());
@@ -1645,7 +1645,7 @@ LogicalResult lowerPointwiseOp(
                                  targetBytecodeVersion);
 }
 
-LogicalResult validateOutlinedMatmulLowerable(MatmulOp op) {
+LogicalResult validateMatmulLowerable(MatmulOp op) {
   Type lhsElementType = op.getA().getType().getElementType();
   Type rhsElementType = op.getB().getType().getElementType();
   Type resultElementType = op.getType().getElementType();
@@ -1688,10 +1688,10 @@ LogicalResult validateOutlinedMatmulLowerable(MatmulOp op) {
   return success();
 }
 
-void registerOutlinedComputePatterns(
-    RewritePatternSet &patterns, const TypeConverter &typeConverter,
-    bool enableExperimentalCudaTileOps,
-    cuda_tile::BytecodeVersion targetBytecodeVersion) {
+void registerComputePatterns(RewritePatternSet &patterns,
+                             const TypeConverter &typeConverter,
+                             bool enableExperimentalCudaTileOps,
+                             cuda_tile::BytecodeVersion targetBytecodeVersion) {
   MLIRContext *context = patterns.getContext();
   patterns.add<TensorIRConstantConversion, SplatConversion, IotaConversion,
                BroadcastConversion, ReshapeConversion, TransposeConversion,

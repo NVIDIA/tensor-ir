@@ -122,9 +122,9 @@ static SmallVector<Value> convertIndices(ConversionPatternRewriter &rewriter,
 /// leaving that pointer unchanged.
 /// The kernel preflight verifies all source element and tile types before
 /// conversion callbacks construct their target representations.
-class OutlinedKernelTypeConverter : public TypeConverter {
+class KernelTypeConverter : public TypeConverter {
 public:
-  explicit OutlinedKernelTypeConverter(MLIRContext *context) {
+  explicit KernelTypeConverter(MLIRContext *context) {
     addConversion([](cuda_tile::TileType type) -> Type { return type; });
     addConversion([](cuda_tile::TensorViewType type) -> Type { return type; });
     addConversion(
@@ -295,8 +295,8 @@ decodeMemRef(ConversionPatternRewriter &rewriter, Location loc, MemRefType type,
   auto [strides, offset] = type.getStridesAndOffset();
   auto constant = [&](int64_t value) {
     return createConstant(
-        rewriter, loc,
-        OutlinedKernelTypeConverter::scalarIndex(rewriter.getContext()), value);
+        rewriter, loc, KernelTypeConverter::scalarIndex(rewriter.getContext()),
+        value);
   };
   unsigned field = 1;
   auto read = [&](int64_t value) -> Value {
@@ -661,8 +661,7 @@ public:
     if (!ShapedType::isDynamic(size)) {
       Value result = createConstant(
           rewriter, op.getLoc(),
-          OutlinedKernelTypeConverter::scalarIndex(rewriter.getContext()),
-          size);
+          KernelTypeConverter::scalarIndex(rewriter.getContext()), size);
       rewriter.replaceOp(op, result);
       return success();
     }
@@ -728,7 +727,7 @@ public:
         if (!lowered) {
           lowered = createConstant(
               rewriter, op.getLoc(),
-              OutlinedKernelTypeConverter::scalarIndex(rewriter.getContext()),
+              KernelTypeConverter::scalarIndex(rewriter.getContext()),
               *getConstantIntValue(value));
         }
         descriptor.push_back(lowered);
@@ -767,7 +766,7 @@ public:
 };
 } // namespace
 
-static LogicalResult verifyOutlinedKernel(func::FuncOp kernel) {
+static LogicalResult verifyKernel(func::FuncOp kernel) {
   if (kernel.isExternal() || !kernel.getBody().hasOneBlock()) {
     return kernel.emitError(
         "outlined TensorIR kernels must define a single-block body");
@@ -835,11 +834,10 @@ static LogicalResult verifyOutlinedKernel(func::FuncOp kernel) {
   return success(!result.wasInterrupted());
 }
 
-LogicalResult
-convertOutlinedKernels(ModuleOp module,
-                       cuda_tile::OptimizationHintsAttr optimizationHints,
-                       bool enableExperimentalCudaTileOps,
-                       cuda_tile::BytecodeVersion targetBytecodeVersion) {
+LogicalResult convertKernels(ModuleOp module,
+                             cuda_tile::OptimizationHintsAttr optimizationHints,
+                             bool enableExperimentalCudaTileOps,
+                             cuda_tile::BytecodeVersion targetBytecodeVersion) {
   llvm::SmallDenseSet<StringRef> kernelNames;
   for (gpu::GPUModuleOp gpuModule : module.getOps<gpu::GPUModuleOp>()) {
     for (Operation &op : gpuModule.getBody()->without_terminator()) {
@@ -850,14 +848,14 @@ convertOutlinedKernels(ModuleOp module,
             "outlined TensorIR gpu.module may contain only gpu.kernel "
             "func.func entry points");
       }
-      if (failed(verifyOutlinedKernel(kernel))) {
+      if (failed(verifyKernel(kernel))) {
         return failure();
       }
     }
   }
 
   MLIRContext *context = module.getContext();
-  OutlinedKernelTypeConverter typeConverter(context);
+  KernelTypeConverter typeConverter(context);
   ConversionTarget target(*context);
   target.addLegalDialect<cuda_tile::CudaTileDialect, LLVM::LLVMDialect>();
   target.addIllegalDialect<TensorIRDialect, arith::ArithDialect,
@@ -882,9 +880,8 @@ convertOutlinedKernels(ModuleOp module,
                ReinterpretCastConversion, ModuleConversion>(typeConverter,
                                                             context);
 
-  registerOutlinedComputePatterns(patterns, typeConverter,
-                                  enableExperimentalCudaTileOps,
-                                  targetBytecodeVersion);
+  registerComputePatterns(patterns, typeConverter,
+                          enableExperimentalCudaTileOps, targetBytecodeVersion);
   if (failed(applyFullConversion(module, target, std::move(patterns)))) {
     return failure();
   }

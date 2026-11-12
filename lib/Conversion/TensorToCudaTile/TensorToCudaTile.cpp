@@ -13,6 +13,7 @@
 
 #include "llvm/Support/Debug.h"
 
+#include "LegacyAffineMap.h"
 #include "MinVersionInfo.h"
 #include "cuda_tile/Dialect/CudaTile/IR/Ops.h"
 
@@ -104,7 +105,7 @@ public:
       auto optimizationHints =
           tensor_to_cuda_tile::createEntryOptimizationHints(
               ctx, num_ctas, occupancy, num_warps, minCTAsPerSM);
-      if (failed(tensor_to_cuda_tile::convertOutlinedKernels(
+      if (failed(tensor_to_cuda_tile::convertKernels(
               getOperation(), optimizationHints, enableExperimentalCudaTileOps,
               *resolvedBytecodeVersion))) {
         return signalPassFailure();
@@ -117,7 +118,7 @@ public:
       return;
     }
 
-    bool hasOutlinedKernels =
+    bool hasGpuKernels =
         getOperation()
             .walk([&](func::FuncOp func) {
               return func->hasAttr(gpu::GPUDialect::getKernelFuncAttrName())
@@ -125,7 +126,7 @@ public:
                          : WalkResult::advance();
             })
             .wasInterrupted();
-    if (hasOutlinedKernels) {
+    if (hasGpuKernels) {
       getOperation()->emitError(
           "affine-map conversion does not accept outlined gpu.kernel input");
       return signalPassFailure();
@@ -141,7 +142,7 @@ public:
     cudaTileOptions.smCount = sm_count;
     cudaTileOptions.persistenceMode = persistence;
     cudaTileOptions.codegenStrategy = codegen_strategy;
-    std::unique_ptr<tensor_to_cuda_tile::ConversionState> state =
+    std::unique_ptr<tensor_to_cuda_tile::AffineMapConversionState> state =
         tensor_to_cuda_tile::createAffineMapConversionState(ctx, codegenOptions,
                                                             cudaTileOptions);
 

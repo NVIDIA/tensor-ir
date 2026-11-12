@@ -5,8 +5,10 @@
 #define TENSOR_IR_CONVERSION_TENSORTOCUDATILE_TENSORTOCUDATILEINTERNAL_H_
 
 /// Library-internal plumbing for the TensorIR-to-CudaTile conversion. These
-/// declarations are shared across the conversion library's translation units
-/// but are not part of the public interface consumed by backend code.
+/// declarations implement the default `layout_propagation` codegen strategy
+/// and the helpers it shares with the legacy `affine_map` strategy declared in
+/// `lib/Conversion/TensorToCudaTile/LegacyAffineMap.h`. They are not part of
+/// the public interface consumed by backend code.
 
 #include "tensor_ir/Conversion/TensorToCudaTile/TensorToCudaTile.h"
 #include "tensor_ir/Dialect/TensorIR.h"
@@ -22,6 +24,8 @@
 namespace mlir::nv_tensor_ir {
 namespace tensor_to_cuda_tile {
 
+/// ----- Implemented in `KernelConversion.cpp` --------------------------------
+
 /// Convert destination-passing functions marked `gpu.kernel` and nested in
 /// `gpu.module` operations from the staged tiled-program contract to CUDA Tile
 /// entries. Memref arguments are expanded to pointer/size/stride ABI arguments;
@@ -29,36 +33,46 @@ namespace tensor_to_cuda_tile {
 /// through `gpu.launch_func` and consumed before kernel conversion. After the
 /// GPU modules are consumed, the enclosing module's `gpu.container_module`
 /// staging attribute is removed.
-LogicalResult
-convertOutlinedKernels(ModuleOp module,
-                       cuda_tile::OptimizationHintsAttr optimizationHints,
-                       bool enableExperimentalCudaTileOps,
-                       cuda_tile::BytecodeVersion targetBytecodeVersion);
+LogicalResult convertKernels(ModuleOp module,
+                             cuda_tile::OptimizationHintsAttr optimizationHints,
+                             bool enableExperimentalCudaTileOps,
+                             cuda_tile::BytecodeVersion targetBytecodeVersion);
+
+/// ----- Implemented in `ComputeOps.cpp` --------------------------------------
 
 /// Populate conversions for tile-shaped TensorIR compute. These patterns use
 /// only converted SSA operands and result types; they do not consult layout
 /// analysis.
-void registerOutlinedComputePatterns(
-    RewritePatternSet &patterns, const TypeConverter &typeConverter,
-    bool enableExperimentalCudaTileOps,
-    cuda_tile::BytecodeVersion targetBytecodeVersion);
+void registerComputePatterns(RewritePatternSet &patterns,
+                             const TypeConverter &typeConverter,
+                             bool enableExperimentalCudaTileOps,
+                             cuda_tile::BytecodeVersion targetBytecodeVersion);
 
-/// Verify the state-free type and shape contract of a matmul in an outlined
-/// tiled kernel. Emits a diagnostic on `op` when the contract is invalid.
-LogicalResult validateOutlinedMatmulLowerable(MatmulOp op);
+/// Verify the state-free type and shape contract of a matmul in a tiled
+/// kernel. Emits a diagnostic on `op` when the contract is invalid.
+LogicalResult validateMatmulLowerable(MatmulOp op);
+
+/// Emit the CUDA Tile implementation of a validated pointwise operation.
+/// `operands` must contain the strategy-adapted values in source operand order.
+/// Shared by both codegen strategies.
+LogicalResult lowerPointwiseOp(
+    Operation *op, ArrayRef<Value> operands, cuda_tile::TileType resultType,
+    ConversionPatternRewriter &rewriter, bool enableExperimentalCudaTileOps,
+    cuda_tile::BytecodeVersion targetBytecodeVersion);
 
 /// ----- Implemented in `PointwiseOps.cpp` ------------------------------------
 
 /// Shared per-op legality check for pointwise operations. This is a pure
 /// predicate over the op's element types / attributes: it does not consult the
-/// rewriter or any conversion-driver state. It is invoked both by the pointwise
-/// affine-map conversion patterns and the staged outlined-kernel patterns.
+/// rewriter or any conversion-driver state. It is invoked by the pointwise
+/// conversion patterns of both codegen strategies.
 ///
 /// On failure the diagnostic is emitted on `op`, matching the error that the
 /// conversion pattern would have produced.
 LogicalResult validatePointwiseOpLowerable(Operation *op);
 
-/// Verify that a splat input is scalar before either conversion path lowers it.
+/// Verify that a splat input is scalar before either codegen strategy lowers
+/// it.
 LogicalResult validateSplatOpLowerable(SplatOp op);
 
 /// Shared pre-rewrite legality check for `ConstantOp`. Constants do not have
@@ -66,28 +80,15 @@ LogicalResult validateSplatOpLowerable(SplatOp op);
 /// the constant's result type and value attribute (a tensor-typed constant
 /// must be a splat literal);
 /// it does not consult the rewriter or the type converter. Shared by both
-/// conversion paths and emits the diagnostic on `op`.
+/// codegen strategies and emits the diagnostic on `op`.
 LogicalResult validateConstantOpLowerable(ConstantOp op);
 
-/// Emit the CUDA Tile implementation of a validated pointwise operation.
-/// `operands` must contain the strategy-adapted values in source operand order.
-LogicalResult lowerPointwiseOp(
-    Operation *op, ArrayRef<Value> operands, cuda_tile::TileType resultType,
-    ConversionPatternRewriter &rewriter, bool enableExperimentalCudaTileOps,
-    cuda_tile::BytecodeVersion targetBytecodeVersion);
-
-/// Shared state-free builders used by both conversion paths.
+/// Shared state-free builders used by both codegen strategies.
 Value buildExp(OpBuilder &rewriter, Location loc, Value tile,
                Type resultElementType,
                std::optional<ExpRoundingMode> roundingMode = std::nullopt);
 Value buildSigmoid(OpBuilder &rewriter, Value tile);
 Value buildErfApprox(OpBuilder &rewriter, Location loc, Value tile);
-
-/// Conversion pattern registration.
-void registerPointwisePatterns(
-    RewritePatternSet &patterns, ConversionState &state,
-    bool enableExperimentalCudaTileOps,
-    cuda_tile::BytecodeVersion targetBytecodeVersion);
 
 /// ----- Implemented in `EmitHelpers.cpp` -------------------------------------
 
