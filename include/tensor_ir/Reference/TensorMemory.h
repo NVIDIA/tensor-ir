@@ -92,8 +92,6 @@ public:
   llvm::ArrayRef<tensor_ir::rt::Any> args() const { return argsStorage; }
 
   Status copyOutputsTo(std::vector<std::vector<std::byte>> &results) const;
-  Status printInputs() const;
-  Status printOutputs() const;
 
 private:
   std::vector<DeviceBuffer> inputBuffers;

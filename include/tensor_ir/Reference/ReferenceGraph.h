@@ -106,13 +106,6 @@ public:
   ///   in [\p minVal, \p maxVal].
   Status fillInputTensorsRandom(float minVal, float maxVal, unsigned seed);
 
-  // ============================================================================
-  // Debugging and Visualization
-  // ============================================================================
-
-  /// Print graph structure for debugging
-  void print() const;
-
 private:
   /// Validate all nodes in the graph.
   Status validate() const;

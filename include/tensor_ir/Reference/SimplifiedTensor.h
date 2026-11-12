@@ -8,6 +8,7 @@
 #include "tensor_ir/Support/Status.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <array>
 #include <cassert>
@@ -75,7 +76,7 @@ struct TensorDesc {
   Status
   validateStridedOffsetsWithinAllocation(const std::string &tensorName) const;
 
-  void print() const;
+  void print(llvm::raw_ostream &os) const;
 };
 
 /// Utility functions
@@ -173,11 +174,8 @@ public:
   bool fillRandom(float minVal, float maxVal, std::mt19937 &gen);
 
   // === Data Printing ===
-  void printHostData() const;
-
-  /// Print tensor data from a caller-provided host-accessible buffer.
-  void printData(const void *dataPtr, const char *label, const char *ptrName,
-                 const void *ptrValue) const;
+  /// Print the elements of a host-accessible buffer laid out like this tensor.
+  void printData(llvm::raw_ostream &os, const void *dataPtr) const;
 
   // === Property Access ===
   const std::string &getName() const { return name; }
@@ -188,13 +186,15 @@ public:
   std::optional<size_t> getSizeInBytes() const { return desc.getSizeInBytes(); }
 
   // === Utility Methods ===
-  /// Print tensor information
-  void print() const;
+  /// Print tensor metadata.
+  void print(llvm::raw_ostream &os) const;
 
   /// Compare integer and boolean elements exactly, and floating-point elements
-  /// using \p rtol and \p atol.
+  /// using \p rtol and \p atol. Mismatch details are written to
+  /// \p diagnostics when it is non-null.
   bool checkRefAgainst(const void *gpuResultHost, double rtol = 1e-5,
-                       double atol = 1e-8, bool verbose = false) const;
+                       double atol = 1e-8,
+                       llvm::raw_ostream *diagnostics = nullptr) const;
 
 private:
   /// Tensor metadata

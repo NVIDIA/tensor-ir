@@ -175,7 +175,6 @@ Status buildReferenceGraph(mlir::ModuleOp module,
     return Status(buildStatus.code(), prefix + buildStatus.message());
   }
 
-  graph.print();
   llvm::outs() << " Reference graph built successfully\n";
   return Status::Ok();
 }
@@ -231,9 +230,13 @@ Status initializeInputs(ReferenceGraph &graph,
   if (invocation.toolDebugOptions.verbose) {
     llvm::outs() << "[Data check] After fillInputTensorsRandom min -1, max 1\n";
     printTensors("[Data check] Input host data:", graph.getInputTensors(),
-                 [](SimplifiedTensor &tensor) { tensor.printHostData(); });
+                 [](SimplifiedTensor &tensor) {
+                   tensor.printData(llvm::outs(), tensor.hostPtr());
+                 });
     printTensors("[Data check] Output host data:", graph.getOutputTensors(),
-                 [](SimplifiedTensor &tensor) { tensor.printHostData(); });
+                 [](SimplifiedTensor &tensor) {
+                   tensor.printData(llvm::outs(), tensor.hostPtr());
+                 });
     llvm::outs() << "--------------------------------\n\n\n";
   }
   return Status::Ok();
@@ -245,7 +248,7 @@ Status runOnHost(ReferenceGraph &graph, const ToolInvocation &invocation) {
   if (invocation.toolDebugOptions.verbose) {
     llvm::outs() << "[Data check] After execute\n";
     for (const auto &outputTensor : graph.getOutputTensors()) {
-      outputTensor->printHostData();
+      outputTensor->printData(llvm::outs(), outputTensor->hostPtr());
     }
     llvm::outs() << "--------------------------------\n\n\n";
   }
@@ -292,23 +295,6 @@ StatusOr<BenchmarkResults> benchmark(IRuntimeKernel &runtimeKernel,
   return BenchmarkResults{gpuTotalMs, wallTotalUs};
 }
 
-void printDeviceTensors(const DeviceRun &deviceRun) {
-  llvm::outs() << "[Data check] After cudaDeviceSynchronize\n";
-  llvm::outs() << "[Data check] Input device data:\n";
-  Status printStatus = deviceRun.printInputs();
-  if (!printStatus.ok()) {
-    llvm::errs() << "  Failed to print device inputs: " << printStatus.message()
-                 << "\n";
-  }
-  llvm::outs() << "[Data check] Output device data:\n";
-  printStatus = deviceRun.printOutputs();
-  if (!printStatus.ok()) {
-    llvm::errs() << "  Failed to print device outputs: "
-                 << printStatus.message() << "\n";
-  }
-  llvm::outs() << "--------------------------------\n\n\n";
-}
-
 void printBenchmarkResults(const BenchmarkResults &results,
                            const ToolInvocation &invocation) {
   double gpuAverageUs =
@@ -351,11 +337,16 @@ runOnDevice(std::shared_ptr<const TensorIRArtifact> artifact,
 
   OutputResults outputResults;
   if (invocation.toolTestOptions.verify ||
-      !invocation.toolTestOptions.outputFile.empty()) {
+      !invocation.toolTestOptions.outputFile.empty() ||
+      invocation.toolDebugOptions.verbose) {
     TIR_RETURN_IF_ERROR(deviceRun.copyOutputsTo(outputResults));
   }
   if (invocation.toolDebugOptions.verbose) {
-    printDeviceTensors(deviceRun);
+    llvm::outs() << "[Data check] Output device data:\n";
+    auto outputTensors = graph.getOutputTensors();
+    for (size_t i = 0, e = outputTensors.size(); i != e; ++i) {
+      outputTensors[i]->printData(llvm::outs(), outputResults[i].data());
+    }
   }
   TIR_RETURN_IF_ERROR(CudaTileRuntimeKernel::unload(std::move(loaded)));
 
@@ -394,7 +385,7 @@ Status compareResults(const ReferenceGraph &graph,
   }
   for (size_t i = 0, e = outputTensors.size(); i != e; ++i) {
     if (!outputTensors[i]->checkRefAgainst(outputResults[i].data(), tolerance,
-                                           tolerance, true)) {
+                                           tolerance, &llvm::errs())) {
       return Status::ConstraintNotSatisfied("Verification failed");
     }
   }

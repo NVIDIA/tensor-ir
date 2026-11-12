@@ -18,10 +18,13 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
+#include "llvm/Support/Debug.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <random>
 #include <utility>
+
+#define DEBUG_TYPE "tensor-ir-reference"
 
 namespace mlir::nv_tensor_ir::reference {
 
@@ -96,21 +99,6 @@ resolveStrides(llvm::ArrayRef<int64_t> dims,
   return resolved;
 }
 
-void printTensorShape(llvm::ArrayRef<int64_t> dims) {
-  llvm::outs() << "[";
-  for (size_t i = 0, e = dims.size(); i != e; ++i) {
-    if (i > 0) {
-      llvm::outs() << ", ";
-    }
-    if (dims[i] == mlir::ShapedType::kDynamic) {
-      llvm::outs() << "dynamic";
-    } else {
-      llvm::outs() << dims[i];
-    }
-  }
-  llvm::outs() << "]";
-}
-
 std::vector<int64_t> parseTensorShape(mlir::Type mlirType) {
   std::vector<int64_t> dims;
 
@@ -123,22 +111,6 @@ std::vector<int64_t> parseTensorShape(mlir::Type mlirType) {
   else if (mlirType.isIntOrFloat()) {
     dims.push_back(1);
   }
-  // Unhandled type
-  else {
-    llvm::errs() << "Warning: Unhandled tensor type in parseTensorShape"
-                 << "\n";
-    return {};
-  }
-
-  // Check for dynamic dimensions (common for both types)
-  for (size_t i = 0, e = dims.size(); i != e; ++i) {
-    if (dims[i] == mlir::ShapedType::kDynamic) {
-      llvm::errs() << "Warning: Dynamic dimension found at position " << i
-                   << ", keeping as dynamic"
-                   << "\n";
-    }
-  }
-
   return dims;
 }
 
@@ -205,8 +177,9 @@ Status ReferenceGraph::buildFromMLIR(mlir::ModuleOp module) {
     }
     status = createNode(op);
     if (!status.ok()) {
-      llvm::errs() << "Failed to create " << op->getName()
-                   << " node: " << status.message() << "\n";
+      status = Status(status.code(), "failed to create reference node for " +
+                                         op->getName().getStringRef().str() +
+                                         ": " + status.message());
       return WalkResult::interrupt();
     }
     return WalkResult::advance();
@@ -232,9 +205,6 @@ Status ReferenceGraph::createIOTensor(mlir::ModuleOp module) {
   if (!graph) {
     return Status::InvalidArgument("No nv_tensor_ir.graph operation found");
   }
-  llvm::outs() << "\n=== Graph Signature Analysis ===\nGraph name: "
-               << graph->getName() << "\n";
-
   auto collect =
       [&](ValueRange values, ArrayRef<Type> types, ArrayAttr attrs,
           std::vector<std::shared_ptr<SimplifiedTensor>> &destination,
@@ -250,15 +220,17 @@ Status ReferenceGraph::createIOTensor(mlir::ModuleOp module) {
           std::to_string(values.size()) + ", got " +
           std::to_string(descriptors->size()));
     }
-    llvm::outs() << role << " Tensors (" << values.size() << "):\n";
     for (auto [value, descriptor] : llvm::zip_equal(values, *descriptors)) {
       std::vector<int64_t> strides;
       for (const auto &stride : descriptor.strides) {
         strides.push_back(stride.staticValue);
       }
       TIR_ASSIGN_OR_RETURN(auto tensor, getOrCreateTensor(value, strides));
+      LLVM_DEBUG({
+        llvm::dbgs() << role << " tensor: ";
+        tensor->print(llvm::dbgs());
+      });
       destination.push_back(tensor);
-      tensor->print();
     }
     return Status::Ok();
   };
@@ -271,10 +243,7 @@ Status ReferenceGraph::createIOTensor(mlir::ModuleOp module) {
     TIR_RETURN_IF_ERROR(collect(results.getOperands(), graph.getResultTypes(),
                                 graph.getAllResultAttrs(), outputTensors,
                                 "Output"));
-  } else {
-    llvm::outs() << "  Warning: No nv_tensor_ir.results operation found\n";
   }
-  llvm::outs() << "=== End Graph Signature ===\n\n";
   return Status::Ok();
 }
 
@@ -442,13 +411,10 @@ Status ReferenceGraph::createNode(Operation *op) {
     return Status::NotSupported("Unsupported operation in reference graph: " +
                                 op->getName().getStringRef().str());
   }
-  llvm::outs() << "\n=== Creating " << op->getName() << " Node ===\n";
+  LLVM_DEBUG(llvm::dbgs() << "Creating reference node for " << *op << "\n");
   SmallVector<TensorPtr> nodeTensors;
   auto collect = [&](ValueRange values, StringRef role) -> Status {
-    for (auto [index, value] : llvm::enumerate(values)) {
-      llvm::outs() << role << " " << index << " shape: ";
-      printTensorShape(parseTensorShape(value.getType()));
-      llvm::outs() << "\n";
+    for (Value value : values) {
       TIR_ASSIGN_OR_RETURN(auto tensor, getOrCreateTensor(value));
       nodeTensors.push_back(std::move(tensor));
     }
@@ -545,9 +511,15 @@ ReferenceGraph::createTensorFromMLIRType(
       }
       // Map dim position -> runtime value; reuse last value if out of range.
       size_t idx = std::min(i, dynamicDims.size() - 1);
+      if (dynamicDims[idx] <= 0) {
+        return Status::InvalidArgument("Reference tensor " + name +
+                                       " has non-positive dynamic extent " +
+                                       std::to_string(dynamicDims[idx]) +
+                                       " at position " + std::to_string(i));
+      }
       dims[i] = dynamicDims[idx];
-      llvm::outs() << "  Resolved dynamic dim " << i << " -> " << dims[i]
-                   << " for tensor " << name << "\n";
+      LLVM_DEBUG(llvm::dbgs() << "Resolved dynamic dim " << i << " -> "
+                              << dims[i] << " for tensor " << name << "\n");
     }
   }
 
@@ -559,17 +531,11 @@ ReferenceGraph::createTensorFromMLIRType(
         resolvedStrides,
         resolveStrides(dims, {stridePattern.begin(), stridePattern.end()},
                        dynamicStrides));
-    if (!resolvedStrides.empty()) {
-      llvm::outs() << "  Resolved strides for " << name << ": [";
-      for (size_t i = 0, e = resolvedStrides.size(); i != e; ++i) {
-        if (i > 0) {
-          llvm::outs() << ", ";
-        }
-        llvm::outs() << resolvedStrides[i];
-      }
-      llvm::outs() << "]"
-                   << "\n";
-    }
+    LLVM_DEBUG({
+      llvm::dbgs() << "Resolved strides for " << name << ": [";
+      llvm::interleaveComma(resolvedStrides, llvm::dbgs());
+      llvm::dbgs() << "]\n";
+    });
   }
 
   std::shared_ptr<SimplifiedTensor> tensor;
@@ -580,8 +546,11 @@ ReferenceGraph::createTensorFromMLIRType(
   }
 
   if (!tensor) {
-    return Status::InvalidArgument("Failed to create reference tensor " + name +
-                                   " with data type " + getEnumName(dtype));
+    return Status::InvalidArgument(
+        "Failed to create reference tensor " + name + " with data type " +
+        getEnumName(dtype) +
+        ": the rank does not match the strides, the storage size "
+        "overflows, or host memory cannot be allocated");
   }
 
   return tensor;
@@ -595,9 +564,9 @@ Status ReferenceGraph::validate() const {
   for (const auto &node : nodes) {
     Status status = node->validate();
     if (!status.ok()) {
-      llvm::errs() << "Node validation failed: " << node->getOpName() << " - "
-                   << status.message() << "\n";
-      return status;
+      return Status(status.code(),
+                    "reference node " + node->getOpName() +
+                        " failed validation: " + status.message());
     }
   }
   return Status::Ok();
@@ -614,51 +583,13 @@ Status ReferenceGraph::execute() {
   for (auto &node : nodes) {
     status = node->computeValidated();
     if (!status.ok()) {
-      llvm::errs() << "Node execution failed: " << node->getOpName() << " - "
-                   << status.message() << "\n";
-      return status;
+      return Status(status.code(),
+                    "reference node " + node->getOpName() +
+                        " failed execution: " + status.message());
     }
   }
 
   return Status::Ok();
-}
-
-// ============================================================================
-// Debugging
-// ============================================================================
-
-void ReferenceGraph::print() const {
-  llvm::outs() << "=================================================="
-               << "\n";
-  llvm::outs() << "ReferenceGraph Structure\n";
-  llvm::outs() << "=================================================="
-               << "\n";
-  llvm::outs() << "\n";
-
-  llvm::outs() << "Tensors (" << tensors.size() << "):"
-               << "\n";
-  llvm::outs() << "--------------------------------------------------"
-               << "\n";
-  for (const auto &kv : tensors) {
-    llvm::outs() << "  [" << kv.first << "] ";
-    kv.second->print();
-  }
-  llvm::outs() << "\n";
-
-  llvm::outs() << "Nodes (" << nodes.size() << "):"
-               << "\n";
-  llvm::outs() << "--------------------------------------------------"
-               << "\n";
-  for (size_t i = 0, e = nodes.size(); i != e; ++i) {
-    const auto &node = nodes[i];
-    llvm::outs() << "  Node " << i << ": " << node->getOpName() << "\n";
-    if (!node->getOriginalOperation().empty()) {
-      llvm::outs() << "    MLIR: " << node->getOriginalOperation() << "\n";
-    }
-  }
-
-  llvm::outs() << "=================================================="
-               << "\n";
 }
 
 Status ReferenceGraph::fillInputTensorsRandom(float minVal, float maxVal,

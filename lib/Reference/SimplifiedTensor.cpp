@@ -229,24 +229,13 @@ Status TensorDesc::validateStridedOffsetsWithinAllocation(
   return Status::Ok();
 }
 
-void TensorDesc::print() const {
-  llvm::outs() << "TensorDesc(dims: [";
-  for (size_t i = 0; i < dims.size(); ++i) {
-    llvm::outs() << dims[i];
-    if (i < dims.size() - 1) {
-      llvm::outs() << ", ";
-    }
-  }
-  llvm::outs() << "], strides: [";
-  for (size_t i = 0; i < strides.size(); ++i) {
-    llvm::outs() << strides[i];
-    if (i < strides.size() - 1) {
-      llvm::outs() << ", ";
-    }
-  }
-  llvm::outs() << "], dtype: " << getEnumName(dtype)
-               << ", totalElements: " << totalElements << ")"
-               << "\n";
+void TensorDesc::print(llvm::raw_ostream &os) const {
+  os << "TensorDesc(dims: [";
+  llvm::interleaveComma(dims, os);
+  os << "], strides: [";
+  llvm::interleaveComma(strides, os);
+  os << "], dtype: " << getEnumName(dtype)
+     << ", totalElements: " << totalElements << ")";
 }
 
 // ============ SimplifiedTensor Implementation ============
@@ -289,7 +278,6 @@ bool SimplifiedTensor::init(const std::string &name,
                             llvm::ArrayRef<int64_t> dims,
                             llvm::ArrayRef<int64_t> strides, DataType dtype) {
   if (dims.size() != strides.size()) {
-    llvm::errs() << "Error: Tensor rank and stride rank must match\n";
     return false;
   }
 
@@ -311,7 +299,6 @@ bool SimplifiedTensor::allocate() {
 
   std::optional<size_t> sizeInBytes = desc.getSizeInBytes();
   if (!sizeInBytes) {
-    llvm::errs() << "Tensor " << name << " storage size overflowed\n";
     return false;
   }
   memory = std::make_unique<TensorMemory>(*sizeInBytes);
@@ -498,20 +485,20 @@ bool SimplifiedTensor::fillRandom(float minVal, float maxVal,
   return status.ok();
 }
 
-void SimplifiedTensor::print() const {
-  llvm::outs() << "SimplifiedTensor(name: " << name << ", desc: ";
-  desc.print();
-  llvm::outs() << "hostPtr: " << hostPtr() << ", sizeInBytes: ";
+void SimplifiedTensor::print(llvm::raw_ostream &os) const {
+  os << "SimplifiedTensor(name: " << name << ", desc: ";
+  desc.print(os);
+  os << ", sizeInBytes: ";
   if (std::optional<size_t> sizeInBytes = getSizeInBytes()) {
-    llvm::outs() << *sizeInBytes;
+    os << *sizeInBytes;
   } else {
-    llvm::outs() << "overflow";
+    os << "overflow";
   }
-  llvm::outs() << ", allocated: " << (isAllocated() ? "Yes" : "No") << ")"
-               << "\n";
+  os << ", allocated: " << (isAllocated() ? "Yes" : "No") << ")\n";
 }
 
-static void printElem(int8_t const *mem, size_t elementOffset, DataType type) {
+static void printElem(llvm::raw_ostream &os, int8_t const *mem,
+                      size_t elementOffset, DataType type) {
   if (type == DataType::F4E2M1FN) {
     constexpr std::array<float, 8> kPositiveValues = {0.0f, 0.5f, 1.0f, 1.5f,
                                                       2.0f, 3.0f, 4.0f, 6.0f};
@@ -522,7 +509,7 @@ static void printElem(int8_t const *mem, size_t elementOffset, DataType type) {
     if ((encoded & 0x8) != 0) {
       value = -value;
     }
-    llvm::outs() << llvm::format("%.3f", value);
+    os << llvm::format("%.3f", value);
     return;
   }
 
@@ -530,46 +517,36 @@ static void printElem(int8_t const *mem, size_t elementOffset, DataType type) {
     using T = typename decltype(tag)::Type;
     T value = reinterpret_cast<const T *>(mem)[elementOffset];
     if constexpr (std::is_same_v<T, bool>) {
-      llvm::outs() << (value ? "true" : "false");
+      os << (value ? "true" : "false");
     } else if constexpr (std::is_integral_v<T>) {
-      llvm::outs() << +value;
+      os << +value;
     } else if constexpr (std::is_same_v<T, double>) {
-      llvm::outs() << llvm::format("%.6f", value);
+      os << llvm::format("%.6f", value);
     } else {
-      llvm::outs() << llvm::format("%.3f", static_cast<float>(value));
+      os << llvm::format("%.3f", static_cast<float>(value));
     }
     return Status::Ok();
   });
   if (!status.ok()) {
-    llvm::outs() << "Unknown data type";
+    os << "Unknown data type";
   }
 }
 
-/// Internal helper for printing tensor data content
-void SimplifiedTensor::printData(const void *dataPtr, const char *label,
-                                 const char *ptrName,
-                                 const void *ptrValue) const {
-  llvm::outs() << label << ": SimplifiedTensor(name: " << name << ", desc: ";
-  desc.print();
-  llvm::outs() << ptrName << ": " << ptrValue << ", sizeInBytes: ";
-  if (std::optional<size_t> sizeInBytes = getSizeInBytes()) {
-    llvm::outs() << *sizeInBytes;
-  } else {
-    llvm::outs() << "overflow";
-  }
-  llvm::outs() << ", allocated: " << (isAllocated() ? "Yes" : "No") << ")"
-               << "\n";
+void SimplifiedTensor::printData(llvm::raw_ostream &os,
+                                 const void *dataPtr) const {
+  os << name << ": ";
+  desc.print(os);
+  os << "\n";
 
-  // Print data content
   if (!dataPtr || !isAllocated()) {
-    llvm::outs() << "  [No data - not allocated or null pointer]"
-                 << "\n";
+    os << "  [No data - not allocated or null pointer]"
+       << "\n";
     return;
   }
 
   if (desc.totalElements == 0) {
-    llvm::outs() << "  [No data - zero elements]"
-                 << "\n";
+    os << "  [No data - zero elements]"
+       << "\n";
     return;
   }
 
@@ -581,20 +558,20 @@ void SimplifiedTensor::printData(const void *dataPtr, const char *label,
   const int64_t maxPrintPerDim = 10;
   const int64_t maxTotalPrint = 1000;
 
-  llvm::outs() << "  Data content (shape: [";
+  os << "  Data content (shape: [";
   for (size_t i = 0; i < dims.size(); ++i) {
-    llvm::outs() << dims[i];
+    os << dims[i];
     if (i < dims.size() - 1) {
-      llvm::outs() << ", ";
+      os << ", ";
     }
   }
-  llvm::outs() << "]):"
-               << "\n";
+  os << "]):"
+     << "\n";
 
   if (dims.empty()) {
-    llvm::outs() << "  ";
-    printElem(data, /*elementOffset=*/0, desc.dtype);
-    llvm::outs() << "\n";
+    os << "  ";
+    printElem(os, data, /*elementOffset=*/0, desc.dtype);
+    os << "\n";
     return;
   }
 
@@ -604,34 +581,34 @@ void SimplifiedTensor::printData(const void *dataPtr, const char *label,
   printRecursive = [&](int64_t dimIdx, int64_t offset,
                        const std::string &indent, int64_t &printedCount) {
     if (printedCount >= maxTotalPrint) {
-      llvm::outs() << indent << "..."
-                   << "\n";
+      os << indent << "..."
+         << "\n";
       return;
     }
 
     if (dimIdx == static_cast<int64_t>(dims.size()) - 1) {
       // Innermost dimension, print actual data
-      llvm::outs() << indent << "[";
+      os << indent << "[";
       int64_t numToPrint = std::min(dims[dimIdx], maxPrintPerDim);
       bool truncated = dims[dimIdx] > maxPrintPerDim;
 
       for (int64_t i = 0; i < numToPrint && printedCount < maxTotalPrint; ++i) {
         int64_t elemOffset = offset + i * strides[dimIdx];
-        printElem(data, elemOffset, desc.dtype);
+        printElem(os, data, elemOffset, desc.dtype);
         printedCount++;
         if (i < numToPrint - 1 || (truncated && i == numToPrint - 1)) {
-          llvm::outs() << ", ";
+          os << ", ";
         }
       }
 
       if (truncated) {
-        llvm::outs() << "... (" << dims[dimIdx] << " total)";
+        os << "... (" << dims[dimIdx] << " total)";
       }
-      llvm::outs() << "]";
+      os << "]";
     } else {
       // Outer dimension, recurse
-      llvm::outs() << indent << "["
-                   << "\n";
+      os << indent << "["
+         << "\n";
       int64_t numToPrint = std::min(dims[dimIdx], maxPrintPerDim);
       bool truncated = dims[dimIdx] > maxPrintPerDim;
 
@@ -639,31 +616,23 @@ void SimplifiedTensor::printData(const void *dataPtr, const char *label,
         int64_t newOffset = offset + i * strides[dimIdx];
         printRecursive(dimIdx + 1, newOffset, indent + "  ", printedCount);
         if (i < numToPrint - 1 || (truncated && i == numToPrint - 1)) {
-          llvm::outs() << ",";
+          os << ",";
         }
-        llvm::outs() << "\n";
+        os << "\n";
       }
 
       if (truncated) {
-        llvm::outs() << indent << "  ... (" << dims[dimIdx]
-                     << " total along this dimension)"
-                     << "\n";
+        os << indent << "  ... (" << dims[dimIdx]
+           << " total along this dimension)"
+           << "\n";
       }
-      llvm::outs() << indent << "]";
+      os << indent << "]";
     }
   };
 
   int64_t printedCount = 0;
   printRecursive(0, 0, "  ", printedCount);
-  llvm::outs() << "\n";
-}
-
-// ============================================================================
-// Public print methods
-// ============================================================================
-
-void SimplifiedTensor::printHostData() const {
-  printData(hostPtr(), "Host Data", "hostPtr", hostPtr());
+  os << "\n";
 }
 
 /// Helper to convert values to double for comparison (internal)
@@ -692,7 +661,8 @@ static inline double toDoubleForCheck(const __nv_fp8_e5m2 &val) {
 template <typename T>
 static bool checkRefKernel(const SimplifiedTensor &tensor, const void *ref_ptr,
                            const void *test_ptr, int64_t numElements,
-                           double rtol, double atol, bool verbose) {
+                           double rtol, double atol,
+                           llvm::raw_ostream *diagnostics) {
   const T *ref = static_cast<const T *>(ref_ptr);
   const T *test = static_cast<const T *>(test_ptr);
 
@@ -724,13 +694,13 @@ static bool checkRefKernel(const SimplifiedTensor &tensor, const void *ref_ptr,
       all_equal = false;
       numMismatches++;
 
-      if (verbose && numMismatches <= maxPrint) {
-        llvm::outs() << "  Mismatch at index " << i << ": " << refVal << " vs "
+      if (diagnostics && numMismatches <= maxPrint) {
+        *diagnostics << "  Mismatch at index " << i << ": " << refVal << " vs "
                      << testVal;
         if constexpr (std::is_integral_v<T>) {
-          llvm::outs() << " (exact comparison)\n";
+          *diagnostics << " (exact comparison)\n";
         } else {
-          llvm::outs() << " (rtol=" << nowRtol << ", rtolThreshold=" << rtol
+          *diagnostics << " (rtol=" << nowRtol << ", rtolThreshold=" << rtol
                        << ", absDiff=" << nowAtol << ", absThreshold=" << atol
                        << ")\n";
         }
@@ -738,54 +708,44 @@ static bool checkRefKernel(const SimplifiedTensor &tensor, const void *ref_ptr,
     }
   }
 
-  if (verbose && numMismatches > 0) {
-    llvm::outs() << "Total mismatches: " << numMismatches << " / "
+  if (diagnostics && numMismatches > 0) {
+    *diagnostics << "Total mismatches: " << numMismatches << " / "
                  << numElements << " (" << (100.0 * numMismatches / numElements)
                  << "%)";
     if constexpr (!std::is_integral_v<T>) {
-      llvm::outs() << " (maxSeenRtol=" << maxSeenRtol
+      *diagnostics << " (maxSeenRtol=" << maxSeenRtol
                    << ", maxSeenAtol=" << maxSeenAtol << ")";
     }
-    llvm::outs() << "\n";
+    *diagnostics << "\n";
   }
 
   return all_equal;
 }
 
 bool SimplifiedTensor::checkRefAgainst(const void *gpuResultHost, double rtol,
-                                       double atol, bool verbose) const {
+                                       double atol,
+                                       llvm::raw_ostream *diagnostics) const {
   // Check if both memory regions are available
   if (!hostPtr() || !gpuResultHost) {
-    if (verbose) {
-      llvm::outs() << "SimplifiedTensor::checkRefAgainst - Missing memory: "
-                      "cpuReferenceHost("
-                   << hostPtr() << ") or gpuResultHost(" << gpuResultHost << ")"
-                   << "\n";
+    if (diagnostics) {
+      *diagnostics << "Tensor '" << name
+                   << "' has no reference or result data\n";
     }
     return false;
   }
 
   int64_t numElements = getTotalElements();
 
-  if (verbose) {
-    llvm::outs()
-        << "SimplifiedTensor::checkRefAgainst - Comparing CPU reference host "
-           "vs GPU result host "
-           "for tensor '"
-        << name << "'"
-        << "\n";
-  }
-
   bool matches = false;
   Status status = detail::dispatchDataType(desc.dtype, [&](auto tag) {
     using T = typename decltype(tag)::Type;
     matches = checkRefKernel<T>(*this, hostPtr(), gpuResultHost, numElements,
-                                rtol, atol, verbose);
+                                rtol, atol, diagnostics);
     return Status::Ok();
   });
-  if (!status.ok() && verbose) {
-    llvm::outs() << "Unsupported data type: " << getEnumName(desc.dtype)
-                 << "\n";
+  if (!status.ok() && diagnostics) {
+    *diagnostics << "Tensor '" << name << "' has unsupported data type "
+                 << getEnumName(desc.dtype) << "\n";
   }
   return matches;
 }

@@ -15,12 +15,7 @@
 namespace mlir::nv_tensor_ir::reference {
 
 TensorMemory::TensorMemory(size_t sizeInBytes)
-    : hostMemory(std::calloc(1, sizeInBytes)) {
-  if (!hostMemory) {
-    llvm::errs() << "TensorMemory: Failed to allocate host memory: "
-                 << sizeInBytes << " bytes\n";
-  }
-}
+    : hostMemory(std::calloc(1, sizeInBytes)) {}
 
 TensorMemory::~TensorMemory() { std::free(hostMemory); }
 
@@ -110,9 +105,6 @@ static tensor_ir::rt::Any makeTensorArg(const SimplifiedTensor &tensor,
   return tensor_ir::rt::Any(arg);
 }
 
-static void printDeviceData(const SimplifiedTensor &tensor,
-                            const DeviceBuffer &deviceBuffer);
-
 StatusOr<DeviceRun>
 DeviceRun::create(llvm::ArrayRef<std::shared_ptr<SimplifiedTensor>> inputs,
                   llvm::ArrayRef<std::shared_ptr<SimplifiedTensor>> outputs) {
@@ -182,85 +174,6 @@ DeviceRun::copyOutputsTo(std::vector<std::vector<std::byte>> &results) const {
     results.push_back(std::move(result));
   }
   return Status::Ok();
-}
-
-Status DeviceRun::printInputs() const {
-  if (inputs.size() != inputBuffers.size()) {
-    return Status::InvalidArgument(
-        "DeviceRun: input tensor count does not match device buffers");
-  }
-  for (size_t i = 0, e = inputs.size(); i != e; ++i) {
-    printDeviceData(*inputs[i], inputBuffers[i]);
-  }
-  return Status::Ok();
-}
-
-Status DeviceRun::printOutputs() const {
-  if (outputs.size() != outputBuffers.size()) {
-    return Status::InvalidArgument(
-        "DeviceRun: output tensor count does not match device buffers");
-  }
-  for (size_t i = 0, e = outputs.size(); i != e; ++i) {
-    printDeviceData(*outputs[i], outputBuffers[i]);
-  }
-  return Status::Ok();
-}
-
-static void printDeviceData(const SimplifiedTensor &tensor,
-                            const DeviceBuffer &deviceBuffer) {
-  const void *devPtr = deviceBuffer.get();
-  const TensorDesc &desc = tensor.getDesc();
-  std::optional<size_t> sizeInBytes = tensor.getSizeInBytes();
-
-  auto printError = [&](const char *errorMsg) {
-    llvm::errs() << "Device Data: SimplifiedTensor(name: " << tensor.getName()
-                 << ", desc: ";
-    desc.print();
-    llvm::errs() << "devicePtr: " << devPtr << ", sizeInBytes: ";
-    if (sizeInBytes) {
-      llvm::errs() << *sizeInBytes;
-    } else {
-      llvm::errs() << "overflow";
-    }
-    llvm::errs() << ", allocated: " << (tensor.isAllocated() ? "Yes" : "No")
-                 << ")"
-                 << "\n";
-    llvm::errs() << "  " << errorMsg << "\n";
-  };
-
-  if (!devPtr || !tensor.isAllocated()) {
-    printError("[No data - not allocated or null pointer]");
-    return;
-  }
-
-  if (!sizeInBytes) {
-    printError("[Error: tensor storage size overflowed]");
-    return;
-  }
-
-  if (desc.totalElements == 0) {
-    printError("[No data - zero elements]");
-    return;
-  }
-
-  // copyTo() transfers deviceBuffer.size() bytes; guard against a mismatch so
-  // we never overflow the host staging buffer sized to this tensor.
-  if (deviceBuffer.size() != *sizeInBytes) {
-    printError("[Error: device buffer size does not match tensor size]");
-    return;
-  }
-
-  std::vector<std::byte> tempHostData(*sizeInBytes);
-  Status copyStatus = deviceBuffer.copyTo(tempHostData.data());
-  if (!copyStatus.ok()) {
-    std::string errorMsg = "[Error: ";
-    errorMsg += copyStatus.message();
-    errorMsg += "]";
-    printError(errorMsg.c_str());
-    return;
-  }
-
-  tensor.printData(tempHostData.data(), "Device Data", "devicePtr", devPtr);
 }
 
 } // namespace mlir::nv_tensor_ir::reference
