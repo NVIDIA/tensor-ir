@@ -8,6 +8,7 @@ import sys
 config.llvm_tools_dir = lit_config.substitute("@LLVM_TOOLS_DIR@")
 config.llvm_build_mode = lit_config.substitute("@LLVM_BUILD_MODE@")
 config.tensor_ir_obj_root = "@TENSOR_IR_BINARY_DIR@"
+config.tensor_ir_install_root = "@TENSOR_IR_INSTALL_ROOT@"
 
 config.cuda_toolkit_path = "@CUDA_TOOLKIT_ROOT_DIR@"
 

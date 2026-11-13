@@ -1,0 +1,9 @@
+add_tensor_ir_ut(TensorIRDialectTests
+  SRCS
+  TensorIRTests.cpp
+  LINK_LIBS
+  NVTensorIR::Dialect
+  NVTensorIR::Utils
+  MLIRFuncDialect
+  MLIRParser
+)

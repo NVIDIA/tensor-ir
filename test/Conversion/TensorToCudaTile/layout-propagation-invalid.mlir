@@ -59,10 +59,8 @@ nv_tensor_ir.graph @negative_non_splat_constant(
 
 // Accept case (the inverse of the negatives above): a pointwise op on a
 // supported element type is lowerable, so the check must emit no diagnostic and
-// the tool must exit 0. `abs` on f32 is the accept-direction analogue used by
-// the C++ unit test (TestCanCompileAcceptsSupportedElementType). No
-// `// expected-error` here is exactly the accept assertion under
-// -verify-diagnostics.
+// the tool must exit 0. No `// expected-error` here is exactly the accept
+// assertion under -verify-diagnostics.
 nv_tensor_ir.graph @accept_supported_pointwise(
     %arg0: tensor<128xf32>) -> (tensor<128xf32>)
     attributes {tile_size = array<i32: 128>} {

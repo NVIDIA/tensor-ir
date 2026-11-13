@@ -6,8 +6,10 @@
 # Configuration file for the 'lit' test runner.
 
 import os
+import sys
 
-import lit.formats
+sys.path.insert(0, os.path.dirname(__file__))
+from tensor_ir_googletest import TensorIRGoogleTest
 
 # name: The name of this test suite.
 config.name = "TensorIR-CppUnit"
@@ -17,8 +19,15 @@ config.suffixes = []
 
 # test_source_root: The root path where tests are located.
 # test_exec_root: The root path where tests should be run.
-config.test_exec_root = os.path.join(config.tensor_ir_obj_root, "unittests/")
+config.test_exec_root = os.path.join(config.tensor_ir_obj_root, "unittests")
+if config.tensor_ir_install_root:
+    config.test_exec_root = os.path.join(
+        config.tensor_ir_install_root, "test", "tensor_ir"
+    )
+    config.llvm_build_mode = ""
 config.test_source_root = config.test_exec_root
+with open(os.path.join(config.test_exec_root, "targets.txt"), encoding="utf-8") as f:
+    config.tensor_ir_unit_tests = [name for name in f.read().split(";") if name]
 
 # Run each GoogleTest binary as a single lit test instead of splitting it into
 # shards. Lit picks the shard count from the host's core count, independently of
@@ -38,7 +47,9 @@ if "gtest-sharding" not in lit_config.params:
     lit_config.gtest_sharding = False
 
 # testFormat: The test format to use to interpret tests.
-config.test_format = lit.formats.GoogleTest(config.llvm_build_mode, "Tests")
+config.test_format = TensorIRGoogleTest(
+    config.tensor_ir_unit_tests, config.llvm_build_mode, "Tests"
+)
 
 # Propagate the temp directory. Windows requires this because it uses \Windows\
 # if none of these are present.
@@ -69,7 +80,7 @@ for var in [
         config.environment[var] = os.environ[var]
 
 # so that NVPTXSerializer can find ptxas/libdevice
-config.environment['CUDA_ROOT'] = config.cuda_toolkit_path
+config.environment["CUDA_ROOT"] = config.cuda_toolkit_path
 
 # Match the CUDA device selection used by the main TensorIR test suite.
 # Preserve an empty CUDA_VISIBLE_DEVICES value because it hides every device.

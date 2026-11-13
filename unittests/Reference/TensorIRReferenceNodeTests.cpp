@@ -1,0 +1,2686 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#include "tensor_ir/Reference/ReferenceGraph.h"
+#include "tensor_ir/Reference/ReferenceNode.h"
+#include "tensor_ir/Reference/TensorMemory.h"
+
+#include "mlir/IR/MLIRContext.h"
+#include "mlir/Parser/Parser.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cuda_bf16.h>
+#include <cuda_fp16.h>
+#include <cuda_fp8.h>
+#include <gtest/gtest.h>
+#include <limits>
+#include <map>
+#include <memory>
+#include <optional>
+#include <random>
+#include <string>
+#include <utility>
+#include <vector>
+
+using namespace mlir::nv_tensor_ir::reference;
+using mlir::nv_tensor_ir::Comparator;
+using mlir::nv_tensor_ir::ReductionMode;
+using mlir::nv_tensor_ir::Status;
+
+namespace {
+
+std::shared_ptr<SimplifiedTensor>
+makeTensor(const std::string &name, const std::vector<int64_t> &dims,
+           DataType dtype = DataType::FLOAT32) {
+  auto tensor = createTensor(name, dims, dtype);
+  if (tensor) {
+    EXPECT_TRUE(tensor->allocate());
+  }
+  return tensor;
+}
+
+std::shared_ptr<SimplifiedTensor>
+makeTensor(const std::string &name, const std::vector<int64_t> &dims,
+           const std::vector<int64_t> &strides,
+           DataType dtype = DataType::FLOAT32) {
+  auto tensor = createTensor(name, dims, strides, dtype);
+  if (tensor) {
+    EXPECT_TRUE(tensor->allocate());
+  }
+  return tensor;
+}
+
+float *hostDataFloat(const std::shared_ptr<SimplifiedTensor> &tensor) {
+  void *ptr = tensor ? tensor->hostPtr() : nullptr;
+  EXPECT_NE(ptr, nullptr);
+  return static_cast<float *>(ptr);
+}
+
+int32_t *hostDataI32(const std::shared_ptr<SimplifiedTensor> &tensor) {
+  void *ptr = tensor ? tensor->hostPtr() : nullptr;
+  EXPECT_NE(ptr, nullptr);
+  return static_cast<int32_t *>(ptr);
+}
+
+bool *hostDataBool(const std::shared_ptr<SimplifiedTensor> &tensor) {
+  void *ptr = tensor ? tensor->hostPtr() : nullptr;
+  EXPECT_NE(ptr, nullptr);
+  return static_cast<bool *>(ptr);
+}
+
+void fillContiguous(const std::shared_ptr<SimplifiedTensor> &tensor,
+                    float startValue) {
+  for (int64_t i = 0, totalElements = tensor->getTotalElements();
+       i < totalElements; ++i) {
+    tensor->hostElement<float>(i) = startValue + static_cast<float>(i);
+  }
+}
+
+void fillLogical2D(const std::shared_ptr<SimplifiedTensor> &tensor,
+                   float startValue) {
+  const auto &dims = tensor->getDims();
+  for (int64_t row = 0; row < dims[0]; ++row) {
+    for (int64_t col = 0; col < dims[1]; ++col) {
+      const int64_t linearIndex = row * dims[1] + col;
+      tensor->hostElement<float>(linearIndex) =
+          startValue + static_cast<float>(row * dims[1] + col);
+    }
+  }
+}
+
+void expectFloatData(const std::shared_ptr<SimplifiedTensor> &tensor,
+                     const std::vector<float> &expected) {
+  ASSERT_EQ(tensor->getTotalElements(), static_cast<int64_t>(expected.size()));
+
+  float *data = hostDataFloat(tensor);
+  for (int64_t idx = 0; idx < tensor->getTotalElements(); ++idx) {
+    EXPECT_EQ(data[idx], expected[idx]);
+  }
+}
+
+void expectBoolData(const std::shared_ptr<SimplifiedTensor> &tensor,
+                    const std::vector<bool> &expected) {
+  ASSERT_EQ(tensor->getTotalElements(), static_cast<int64_t>(expected.size()));
+
+  bool *data = hostDataBool(tensor);
+  for (int64_t idx = 0; idx < tensor->getTotalElements(); ++idx) {
+    EXPECT_EQ(data[idx], expected[idx]);
+  }
+}
+
+double roundToDataType(double value, DataType dtype) {
+  switch (dtype) {
+  case DataType::BOOL:
+    return value != 0.0 ? 1.0 : 0.0;
+  case DataType::FLOAT32:
+    return static_cast<double>(static_cast<float>(value));
+  case DataType::FLOAT16:
+    return static_cast<double>(
+        __half2float(__float2half(static_cast<float>(value))));
+  case DataType::BFLOAT16:
+    return static_cast<double>(
+        static_cast<float>(nv_bfloat16(static_cast<float>(value))));
+  case DataType::F8E4M3FN:
+    return static_cast<double>(
+        static_cast<float>(__nv_fp8_e4m3(static_cast<float>(value))));
+  case DataType::F8E5M2:
+    return static_cast<double>(
+        static_cast<float>(__nv_fp8_e5m2(static_cast<float>(value))));
+  case DataType::F4E2M1FN:
+    ADD_FAILURE() << "Packed F4 is not supported by roundToDataType";
+    return 0.0;
+  case DataType::DOUBLE:
+    return value;
+  case DataType::INT32:
+    return static_cast<double>(static_cast<int32_t>(std::trunc(value)));
+  case DataType::UINT32:
+    return static_cast<double>(static_cast<uint32_t>(std::trunc(value)));
+  case DataType::INT8:
+    return static_cast<double>(static_cast<int8_t>(std::trunc(value)));
+  case DataType::UINT8:
+    return static_cast<double>(static_cast<uint8_t>(std::trunc(value)));
+  }
+  return 0.0;
+}
+
+/// Absolute tolerances when comparing double goldens against dtype-rounded
+/// floating-point results (fp16/bf16 store float32 compute rounded down).
+double getAbsTolerance(DataType dtype) {
+  static const std::map<DataType, double> kAbsToleranceByDtype = {
+      {DataType::DOUBLE, 1e-5},
+      {DataType::FLOAT32, 1e-5},
+      {DataType::FLOAT16, 1e-3},
+      {DataType::BFLOAT16, 5e-3},
+  };
+  const auto it = kAbsToleranceByDtype.find(dtype);
+  EXPECT_TRUE(it != kAbsToleranceByDtype.end())
+      << "Missing abs tolerance for " << getEnumName(dtype);
+  return it != kAbsToleranceByDtype.end() ? it->second : 0.0;
+}
+
+void writeValue(const std::shared_ptr<SimplifiedTensor> &tensor, int64_t idx,
+                double value) {
+  switch (tensor->getDataType()) {
+  case DataType::BOOL:
+    tensor->hostElement<bool>(idx) = value != 0.0;
+    return;
+  case DataType::FLOAT32:
+    tensor->hostElement<float>(idx) = static_cast<float>(value);
+    return;
+  case DataType::FLOAT16:
+    tensor->hostElement<half>(idx) = __float2half(static_cast<float>(value));
+    return;
+  case DataType::BFLOAT16:
+    tensor->hostElement<nv_bfloat16>(idx) =
+        nv_bfloat16(static_cast<float>(value));
+    return;
+  case DataType::F8E4M3FN:
+    tensor->hostElement<__nv_fp8_e4m3>(idx) =
+        __nv_fp8_e4m3(static_cast<float>(value));
+    return;
+  case DataType::F8E5M2:
+    tensor->hostElement<__nv_fp8_e5m2>(idx) =
+        __nv_fp8_e5m2(static_cast<float>(value));
+    return;
+  case DataType::F4E2M1FN:
+    ADD_FAILURE() << "Packed F4 is not supported by writeValue";
+    return;
+  case DataType::DOUBLE:
+    tensor->hostElement<double>(idx) = value;
+    return;
+  case DataType::INT32:
+    tensor->hostElement<int32_t>(idx) = static_cast<int32_t>(std::trunc(value));
+    return;
+  case DataType::UINT32:
+    tensor->hostElement<uint32_t>(idx) =
+        static_cast<uint32_t>(std::trunc(value));
+    return;
+  case DataType::INT8:
+    tensor->hostElement<int8_t>(idx) = static_cast<int8_t>(std::trunc(value));
+    return;
+  case DataType::UINT8:
+    tensor->hostElement<uint8_t>(idx) = static_cast<uint8_t>(std::trunc(value));
+    return;
+  }
+}
+
+double readValue(const std::shared_ptr<SimplifiedTensor> &tensor, int64_t idx) {
+  switch (tensor->getDataType()) {
+  case DataType::BOOL:
+    return tensor->hostElement<bool>(idx) ? 1.0 : 0.0;
+  case DataType::FLOAT32:
+    return static_cast<double>(tensor->hostElement<float>(idx));
+  case DataType::FLOAT16:
+    return static_cast<double>(__half2float(tensor->hostElement<half>(idx)));
+  case DataType::BFLOAT16:
+    return static_cast<double>(
+        static_cast<float>(tensor->hostElement<nv_bfloat16>(idx)));
+  case DataType::F8E4M3FN:
+    return static_cast<double>(
+        static_cast<float>(tensor->hostElement<__nv_fp8_e4m3>(idx)));
+  case DataType::F8E5M2:
+    return static_cast<double>(
+        static_cast<float>(tensor->hostElement<__nv_fp8_e5m2>(idx)));
+  case DataType::F4E2M1FN:
+    ADD_FAILURE() << "Packed F4 is not supported by readValue";
+    return 0.0;
+  case DataType::DOUBLE:
+    return tensor->hostElement<double>(idx);
+  case DataType::INT32:
+    return static_cast<double>(tensor->hostElement<int32_t>(idx));
+  case DataType::UINT32:
+    return static_cast<double>(tensor->hostElement<uint32_t>(idx));
+  case DataType::INT8:
+    return static_cast<double>(tensor->hostElement<int8_t>(idx));
+  case DataType::UINT8:
+    return static_cast<double>(tensor->hostElement<uint8_t>(idx));
+  }
+  return 0.0;
+}
+
+struct ConvertCase {
+  DataType inputType;
+  DataType outputType;
+};
+
+class ConvertNodeTest : public ::testing::TestWithParam<ConvertCase> {};
+
+class BoolConvertNodeTest : public ::testing::TestWithParam<DataType> {};
+
+struct ConstantSplatCase {
+  DataType dtype;
+  double value;
+};
+
+class ConstantSplatNodeTest
+    : public ::testing::TestWithParam<ConstantSplatCase> {};
+
+struct BinaryPointwiseCase {
+  DataType dtype;
+  BinaryPointwiseMode mode;
+  std::vector<double> lhsValues;
+  std::vector<double> rhsValues;
+  std::vector<double> expectedValues;
+
+  BinaryPointwiseCase(DataType dtype, BinaryPointwiseMode mode,
+                      std::vector<double> expectedValues)
+      : dtype(dtype), mode(mode),
+        lhsValues(
+            dtype == DataType::BOOL
+                ? std::vector<double>{0.0, 0.0, 1.0, 1.0, 0.0, 1.0}
+                : std::vector<double>{10.0, 11.0, 12.0, 13.0, 14.0, 15.0}),
+        rhsValues(dtype == DataType::BOOL
+                      ? std::vector<double>{0.0, 1.0, 0.0, 1.0, 1.0, 0.0}
+                      : std::vector<double>{2.0, 3.0, 4.0, 5.0, 6.0, 7.0}),
+        expectedValues(std::move(expectedValues)) {}
+
+  BinaryPointwiseCase(DataType dtype, BinaryPointwiseMode mode,
+                      std::vector<double> lhsValues,
+                      std::vector<double> rhsValues,
+                      std::vector<double> expectedValues)
+      : dtype(dtype), mode(mode), lhsValues(std::move(lhsValues)),
+        rhsValues(std::move(rhsValues)),
+        expectedValues(std::move(expectedValues)) {}
+};
+
+struct UnaryPointwiseCase {
+  DataType dtype;
+  UnaryPointwiseMode mode;
+};
+
+struct ParametricUnaryPointwiseCase {
+  DataType dtype;
+  ParametricUnaryPointwiseMode mode;
+  double beta;
+};
+
+struct ParametricBinaryPointwiseCase {
+  DataType dtype;
+  ParametricBinaryPointwiseMode mode;
+  double beta;
+  std::vector<double> expectedValues;
+};
+
+class UnaryPointwiseNodeTest
+    : public ::testing::TestWithParam<UnaryPointwiseCase> {};
+
+class ParametricUnaryPointwiseNodeTest
+    : public ::testing::TestWithParam<ParametricUnaryPointwiseCase> {};
+
+class ParametricBinaryPointwiseNodeTest
+    : public ::testing::TestWithParam<ParametricBinaryPointwiseCase> {};
+
+class BinaryPointwiseNodeTest
+    : public ::testing::TestWithParam<BinaryPointwiseCase> {};
+
+class InstrumentedNode : public Node {
+public:
+  InstrumentedNode(Status validationStatus, Status computationStatus)
+      : Node("instrumented"), validationStatus(validationStatus),
+        computationStatus(computationStatus) {}
+
+  Status validate() const override {
+    ++validationCount;
+    return validationStatus;
+  }
+
+  mutable int validationCount = 0;
+  int computationCount = 0;
+
+private:
+  Status computeValidated() override {
+    ++computationCount;
+    return computationStatus;
+  }
+
+  Status validationStatus;
+  Status computationStatus;
+};
+
+double applyUnaryPointwise(UnaryPointwiseMode mode, double value,
+                           DataType dtype) {
+  switch (mode) {
+  case UnaryPointwiseMode::ABS:
+    return std::abs(value);
+  case UnaryPointwiseMode::CEIL:
+    if (dtype == DataType::DOUBLE) {
+      return std::ceil(value);
+    }
+    return static_cast<double>(std::ceil(static_cast<float>(value)));
+  case UnaryPointwiseMode::COS:
+    if (dtype == DataType::DOUBLE) {
+      return std::cos(value);
+    }
+    return static_cast<double>(std::cos(static_cast<float>(value)));
+  case UnaryPointwiseMode::ERF:
+    if (dtype == DataType::DOUBLE) {
+      return std::erf(value);
+    }
+    return static_cast<double>(std::erf(static_cast<float>(value)));
+  case UnaryPointwiseMode::EXP:
+    if (dtype == DataType::DOUBLE) {
+      return std::exp(value);
+    }
+    return static_cast<double>(std::exp(static_cast<float>(value)));
+  case UnaryPointwiseMode::FLOOR:
+    if (dtype == DataType::DOUBLE) {
+      return std::floor(value);
+    }
+    return static_cast<double>(std::floor(static_cast<float>(value)));
+  case UnaryPointwiseMode::GELU_FWD:
+    if (dtype == DataType::DOUBLE) {
+      return 0.5 * value * (1.0 + std::erf(value / std::sqrt(2.0)));
+    }
+    return static_cast<double>(
+        0.5f * static_cast<float>(value) *
+        (1.0f + std::erf(static_cast<float>(value) / std::sqrt(2.0f))));
+  case UnaryPointwiseMode::LOG:
+    if (dtype == DataType::DOUBLE) {
+      return std::log(value);
+    }
+    return static_cast<double>(std::log(static_cast<float>(value)));
+  case UnaryPointwiseMode::NEG:
+    return -value;
+  case UnaryPointwiseMode::RELU_FWD:
+    return std::max(value, 0.0);
+  case UnaryPointwiseMode::SIN:
+    if (dtype == DataType::DOUBLE) {
+      return std::sin(value);
+    }
+    return static_cast<double>(std::sin(static_cast<float>(value)));
+  case UnaryPointwiseMode::SQRT:
+    if (dtype == DataType::DOUBLE) {
+      return std::sqrt(value);
+    }
+    return static_cast<double>(std::sqrt(static_cast<float>(value)));
+  case UnaryPointwiseMode::RSQRT:
+    if (dtype == DataType::DOUBLE) {
+      return 1.0 / std::sqrt(value);
+    }
+    return static_cast<double>(1.0f / std::sqrt(static_cast<float>(value)));
+  case UnaryPointwiseMode::TAN:
+    if (dtype == DataType::DOUBLE) {
+      return std::tan(value);
+    }
+    return static_cast<double>(std::tan(static_cast<float>(value)));
+  case UnaryPointwiseMode::TANH_FWD:
+    if (dtype == DataType::DOUBLE) {
+      return std::tanh(value);
+    }
+    return static_cast<double>(std::tanh(static_cast<float>(value)));
+  case UnaryPointwiseMode::RECIPROCAL:
+    if (dtype == DataType::DOUBLE) {
+      return 1.0 / value;
+    }
+    return static_cast<double>(1.0f / static_cast<float>(value));
+  case UnaryPointwiseMode::SIGMOID:
+    if (dtype == DataType::DOUBLE) {
+      return 1.0 / (1.0 + std::exp(-value));
+    }
+    return static_cast<double>(1.0f /
+                               (1.0f + std::exp(-static_cast<float>(value))));
+  case UnaryPointwiseMode::GELU_APPROX_TANH: {
+    constexpr double kSqrtTwoOverPi = 0.7978845608028654;
+    constexpr double kGeluTanhCoeff = 0.044715;
+    if (dtype == DataType::DOUBLE) {
+      const double xCubed = value * value * value;
+      const double tanhInput =
+          kSqrtTwoOverPi * (value + kGeluTanhCoeff * xCubed);
+      return 0.5 * value * (1.0 + std::tanh(tanhInput));
+    }
+    const float floatValue = static_cast<float>(value);
+    const float xCubed = floatValue * floatValue * floatValue;
+    const float tanhInput =
+        static_cast<float>(kSqrtTwoOverPi) *
+        (floatValue + static_cast<float>(kGeluTanhCoeff) * xCubed);
+    return static_cast<double>(0.5f * floatValue *
+                               (1.0f + std::tanh(tanhInput)));
+  }
+  case UnaryPointwiseMode::LOGICAL_NOT:
+    return value == 0.0 ? 1.0 : 0.0;
+  }
+  return 0.0;
+}
+
+template <typename T>
+T applyParametricUnaryPointwiseTyped(ParametricUnaryPointwiseMode mode, T value,
+                                     T beta) {
+  switch (mode) {
+  case ParametricUnaryPointwiseMode::SOFTPLUS_FWD: {
+    const T betaValue = beta * value;
+    return (std::max(betaValue, static_cast<T>(0)) +
+            std::log1p(std::exp(-std::abs(betaValue)))) /
+           beta;
+  }
+  case ParametricUnaryPointwiseMode::SWISH_FWD:
+    return value / (static_cast<T>(1) + std::exp(-beta * value));
+  case ParametricUnaryPointwiseMode::ELU_FWD:
+    return value > static_cast<T>(0) ? value : beta * std::expm1(value);
+  }
+  return T{};
+}
+
+double applyParametricUnaryPointwise(ParametricUnaryPointwiseMode mode,
+                                     double value, double beta,
+                                     DataType dtype) {
+  if (dtype == DataType::DOUBLE) {
+    return applyParametricUnaryPointwiseTyped(mode, value, beta);
+  }
+  return static_cast<double>(applyParametricUnaryPointwiseTyped(
+      mode, static_cast<float>(value), static_cast<float>(beta)));
+}
+
+std::vector<double>
+getUnaryPointwiseInputValues(const UnaryPointwiseCase &testCase) {
+  if (testCase.dtype == DataType::BOOL) {
+    return {0.0, 1.0, 1.0, 0.0};
+  }
+  if (testCase.mode == UnaryPointwiseMode::SQRT ||
+      testCase.mode == UnaryPointwiseMode::RSQRT ||
+      testCase.mode == UnaryPointwiseMode::LOG) {
+    return {0.25, 1.0, 4.0, 9.0};
+  }
+  if (testCase.mode == UnaryPointwiseMode::RECIPROCAL) {
+    return {-4.0, -1.0, 0.25, 2.0};
+  }
+  if (testCase.dtype == DataType::INT32) {
+    return {-3.0, -1.0, 2.0, 4.0};
+  }
+  if (testCase.dtype == DataType::INT8) {
+    return {-8.0, -1.0, 2.0, 7.0};
+  }
+  if (testCase.mode == UnaryPointwiseMode::RELU_FWD) {
+    return {-2.25, -0.25, 0.0, 2.25};
+  }
+  return {-2.25, -0.25, 0.25, 2.25};
+}
+
+std::string getBinaryPointwiseCaseName(
+    const ::testing::TestParamInfo<BinaryPointwiseCase> &info) {
+  return std::string(getEnumName(info.param.mode));
+}
+
+std::vector<ConvertCase> makeSupportedConvertCases() {
+  static constexpr DataType kTypes[] = {DataType::FLOAT32,  DataType::FLOAT16,
+                                        DataType::BFLOAT16, DataType::INT32,
+                                        DataType::F8E4M3FN, DataType::F8E5M2,
+                                        DataType::DOUBLE};
+  std::vector<ConvertCase> cases;
+  for (DataType inputType : kTypes) {
+    for (DataType outputType : kTypes) {
+      cases.push_back({inputType, outputType});
+    }
+  }
+  return cases;
+}
+
+std::string
+getConvertCaseName(const ::testing::TestParamInfo<ConvertCase> &info) {
+  const ConvertCase &testCase = info.param;
+  return std::string(getEnumName(testCase.inputType)) + "To" +
+         getEnumName(testCase.outputType);
+}
+
+std::vector<UnaryPointwiseCase> makeSupportedUnaryPointwiseCases() {
+  static constexpr DataType kFloatDtypes[] = {
+      DataType::FLOAT32, DataType::FLOAT16, DataType::BFLOAT16,
+      DataType::DOUBLE};
+  static constexpr UnaryPointwiseMode kFloatModes[] = {
+      UnaryPointwiseMode::ABS,      UnaryPointwiseMode::CEIL,
+      UnaryPointwiseMode::COS,      UnaryPointwiseMode::ERF,
+      UnaryPointwiseMode::EXP,      UnaryPointwiseMode::FLOOR,
+      UnaryPointwiseMode::GELU_FWD, UnaryPointwiseMode::LOG,
+      UnaryPointwiseMode::NEG,      UnaryPointwiseMode::RELU_FWD,
+      UnaryPointwiseMode::SIN,      UnaryPointwiseMode::SQRT,
+      UnaryPointwiseMode::RSQRT,    UnaryPointwiseMode::TAN,
+      UnaryPointwiseMode::TANH_FWD, UnaryPointwiseMode::RECIPROCAL,
+      UnaryPointwiseMode::SIGMOID,  UnaryPointwiseMode::GELU_APPROX_TANH,
+  };
+
+  std::vector<UnaryPointwiseCase> cases;
+  for (DataType dtype : kFloatDtypes) {
+    for (UnaryPointwiseMode mode : kFloatModes) {
+      cases.push_back({dtype, mode});
+    }
+  }
+  cases.push_back({DataType::INT32, UnaryPointwiseMode::ABS});
+  cases.push_back({DataType::INT8, UnaryPointwiseMode::ABS});
+  cases.push_back({DataType::BOOL, UnaryPointwiseMode::LOGICAL_NOT});
+  return cases;
+}
+
+std::vector<BinaryPointwiseCase> makeFloatBinaryPointwiseCases() {
+  static constexpr DataType kFloatDtypes[] = {
+      DataType::FLOAT32, DataType::FLOAT16, DataType::BFLOAT16,
+      DataType::DOUBLE};
+  const std::vector<double> reluInputs = {-2.0, 0.0, 0.5, 3.0};
+  const std::vector<double> activationInputs = {-2.0, -0.5, 0.0, 1.5};
+  const std::vector<double> gradients = {1.0, -2.0, 0.5, 3.0};
+  const std::vector<double> geluInputs = {-6.0, -1.5, 0.0, 1.5, 6.0};
+  const std::vector<double> geluGradients = {2.0, -0.75, 1.25, 1.5, -2.0};
+  const std::vector<double> atan2Lhs = {1.0, 1.0, -1.0, -1.0};
+  const std::vector<double> atan2Rhs = {1.0, -1.0, -1.0, 1.0};
+
+  std::vector<BinaryPointwiseCase> cases;
+  for (DataType dtype : kFloatDtypes) {
+    cases.emplace_back(dtype, BinaryPointwiseMode::ADD,
+                       std::vector<double>{12.0, 14.0, 16.0, 18.0, 20.0, 22.0});
+    cases.emplace_back(dtype, BinaryPointwiseMode::SUB,
+                       std::vector<double>{8.0, 8.0, 8.0, 8.0, 8.0, 8.0});
+    cases.emplace_back(
+        dtype, BinaryPointwiseMode::MUL,
+        std::vector<double>{20.0, 33.0, 48.0, 65.0, 84.0, 105.0});
+    cases.emplace_back(dtype, BinaryPointwiseMode::DIV,
+                       std::vector<double>{5.0, 11.0 / 3.0, 3.0, 13.0 / 5.0,
+                                           14.0 / 6.0, 15.0 / 7.0});
+    cases.emplace_back(dtype, BinaryPointwiseMode::MAX,
+                       std::vector<double>{10.0, 11.0, 12.0, 13.0, 14.0, 15.0});
+    cases.emplace_back(dtype, BinaryPointwiseMode::MIN,
+                       std::vector<double>{2.0, 3.0, 4.0, 5.0, 6.0, 7.0});
+    cases.emplace_back(
+        dtype, BinaryPointwiseMode::POW,
+        std::vector<double>{2.0, 3.0, 4.0, 5.0, 6.0, 7.0},
+        std::vector<double>{2.0, 3.0, 4.0, 3.0, 2.0, 2.0},
+        std::vector<double>{4.0, 27.0, 256.0, 125.0, 36.0, 49.0});
+    cases.emplace_back(dtype, BinaryPointwiseMode::MOD,
+                       std::vector<double>{0.0, 2.0, 0.0, 3.0, 2.0, 1.0});
+    cases.emplace_back(dtype, BinaryPointwiseMode::REM,
+                       std::vector<double>{0.0, 2.0, 0.0, 3.0, 2.0, 1.0});
+    cases.emplace_back(dtype, BinaryPointwiseMode::ADD_SQUARE,
+                       std::vector<double>{14.0, 20.0, 28.0, 38.0, 50.0, 64.0});
+    cases.emplace_back(dtype, BinaryPointwiseMode::RELU_BWD, reluInputs,
+                       std::vector<double>{1.0, 2.0, -3.0, 4.0},
+                       std::vector<double>{0.0, 0.0, -3.0, 4.0});
+    // Golden values for sigmoid'(x) * dy and (1 - tanh(x)^2) * dy.
+    cases.emplace_back(
+        dtype, BinaryPointwiseMode::SIGMOID_BWD, activationInputs, gradients,
+        std::vector<double>{0.1049935854035065, -0.470007424403189, 0.125,
+                            0.44743935621099856});
+    cases.emplace_back(
+        dtype, BinaryPointwiseMode::TANH_BWD, activationInputs, gradients,
+        std::vector<double>{0.07065082485316443, -1.5728954659318548, 0.5,
+                            0.5421199167709457});
+    cases.emplace_back(
+        dtype, BinaryPointwiseMode::GELU_BWD, geluInputs, geluGradients,
+        std::vector<double>{-7.093741890805278e-08, 0.095601894172484658, 0.625,
+                            1.6912037883449693, -2.0000000709374186});
+    cases.emplace_back(dtype, BinaryPointwiseMode::GELU_APPROX_TANH_BWD,
+                       activationInputs, gradients,
+                       std::vector<double>{-0.08609925662361825,
+                                           -0.2652601929307153, 0.25,
+                                           3.3831323794543});
+    cases.emplace_back(
+        dtype, BinaryPointwiseMode::ATAN2, atan2Lhs, atan2Rhs,
+        std::vector<double>{std::atan2(1.0, 1.0), std::atan2(1.0, -1.0),
+                            std::atan2(-1.0, -1.0), std::atan2(-1.0, 1.0)});
+  }
+  return cases;
+}
+
+std::string getTypedBinaryPointwiseCaseName(
+    const ::testing::TestParamInfo<BinaryPointwiseCase> &info) {
+  return std::string(getEnumName(info.param.dtype)) +
+         getEnumName(info.param.mode);
+}
+
+std::string getUnaryPointwiseCaseName(
+    const ::testing::TestParamInfo<UnaryPointwiseCase> &info) {
+  const UnaryPointwiseCase &testCase = info.param;
+  return std::string(getEnumName(testCase.dtype)) + getEnumName(testCase.mode);
+}
+
+std::string getParametricUnaryPointwiseCaseName(
+    const ::testing::TestParamInfo<ParametricUnaryPointwiseCase> &info) {
+  const ParametricUnaryPointwiseCase &testCase = info.param;
+  return std::string(getEnumName(testCase.dtype)) + getEnumName(testCase.mode);
+}
+
+std::vector<ParametricBinaryPointwiseCase>
+makeSupportedParametricBinaryPointwiseCases() {
+  static constexpr DataType kFloatDtypes[] = {
+      DataType::FLOAT32, DataType::FLOAT16, DataType::BFLOAT16,
+      DataType::DOUBLE};
+  const std::vector<double> softplusExpected = {
+      0.01798620996209156, -0.5378828427399902, 0.25, 2.8577223804673};
+  const std::vector<double> swishExpected = {
+      -0.08810410601516963, -0.314800111006493, 0.25, 3.296192730289971};
+  const std::vector<double> eluExpected = {0.03383382080915317,
+                                           -0.3032653298563167, 0.125, 3.0};
+
+  std::vector<ParametricBinaryPointwiseCase> cases;
+  for (DataType dtype : kFloatDtypes) {
+    cases.push_back({dtype, ParametricBinaryPointwiseMode::SOFTPLUS_BWD,
+                     /*beta=*/2.0, softplusExpected});
+    cases.push_back({dtype, ParametricBinaryPointwiseMode::SWISH_BWD,
+                     /*beta=*/1.5, swishExpected});
+    cases.push_back({dtype, ParametricBinaryPointwiseMode::ELU_BWD,
+                     /*beta=*/0.25, eluExpected});
+  }
+  return cases;
+}
+
+std::string getParametricBinaryPointwiseCaseName(
+    const ::testing::TestParamInfo<ParametricBinaryPointwiseCase> &info) {
+  const ParametricBinaryPointwiseCase &testCase = info.param;
+  return std::string(getEnumName(testCase.dtype)) + getEnumName(testCase.mode);
+}
+
+} // namespace
+
+TEST(TensorMemoryTest, AllocatesZeroInitializedMemoryOnConstruction) {
+  constexpr size_t kSizeInBytes = 32;
+  TensorMemory memory(kSizeInBytes);
+
+  ASSERT_TRUE(memory.isAllocated());
+  const TensorMemory &constMemory = memory;
+  const auto *bytes = static_cast<const uint8_t *>(constMemory.hostPtr());
+  ASSERT_NE(bytes, nullptr);
+  EXPECT_TRUE(std::all_of(bytes, bytes + kSizeInBytes,
+                          [](uint8_t value) { return value == 0; }));
+}
+
+TEST(NodeExecutionTest, ValidatesExactlyOnceBeforeComputing) {
+  InstrumentedNode node(Status::Ok(), Status::Ok());
+
+  Status status = node.execute();
+
+  EXPECT_TRUE(status.ok()) << status.message();
+  EXPECT_EQ(node.validationCount, 1);
+  EXPECT_EQ(node.computationCount, 1);
+}
+
+TEST(NodeExecutionTest, SkipsComputationWhenValidationFails) {
+  InstrumentedNode node(Status::InvalidArgument("invalid node"), Status::Ok());
+
+  Status status = node.execute();
+
+  EXPECT_FALSE(status.ok());
+  EXPECT_EQ(status.message(), "invalid node");
+  EXPECT_EQ(node.validationCount, 1);
+  EXPECT_EQ(node.computationCount, 0);
+}
+
+TEST(MatmulNodeTest, ExecuteRejectsDimensionMismatch) {
+  auto lhs = makeTensor("lhs", {2, 3});
+  auto rhs = makeTensor("rhs", {4, 2});
+  auto output = makeTensor("output", {2, 2});
+  ASSERT_NE(lhs, nullptr);
+  ASSERT_NE(rhs, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  fillContiguous(output, 10.0f);
+
+  Status status = MatmulNode(lhs, rhs, output).execute();
+
+  EXPECT_FALSE(status.ok());
+  expectFloatData(output, {10.0f, 11.0f, 12.0f, 13.0f});
+}
+
+TEST(SimplifiedTensorIndexingTest, MapsLogicalIndicesThroughExplicitStrides) {
+  auto tensor = makeTensor("strided", {2, 3}, {1, 2});
+  ASSERT_NE(tensor, nullptr);
+
+  EXPECT_EQ(tensor->getStorageIndex(0), 0);
+  EXPECT_EQ(tensor->getStorageIndex(1), 2);
+  EXPECT_EQ(tensor->getStorageIndex(2), 4);
+  EXPECT_EQ(tensor->getStorageIndex(3), 1);
+  EXPECT_EQ(tensor->getStorageIndex(4), 3);
+  EXPECT_EQ(tensor->getStorageIndex(5), 5);
+
+  const int64_t indices[] = {1, 2};
+  EXPECT_EQ(tensor->getStorageIndex(indices), 5);
+
+  tensor->hostElement<float>(4) = 42.0f;
+  EXPECT_EQ(hostDataFloat(tensor)[3], 42.0f);
+
+  const SimplifiedTensor &constTensor = *tensor;
+  EXPECT_EQ(constTensor.hostElement<float>(4), 42.0f);
+}
+
+TEST(SimplifiedTensorSizeTest, DerivesByteSizeFromDescriptor) {
+  auto f32 = createTensor("f32", {2, 3}, DataType::FLOAT32);
+  auto i8 = createTensor("i8", {2, 3}, DataType::INT8);
+  auto f4Odd = createTensor("f4_odd", {3}, DataType::F4E2M1FN);
+  auto f4Even = createTensor("f4_even", {4}, DataType::F4E2M1FN);
+  auto f4Strided =
+      createTensor("f4_strided", {2, 3}, {1, 2}, DataType::F4E2M1FN);
+  auto strided = createTensor("strided", {2, 3}, {1, 2}, DataType::FLOAT32);
+  auto padded = createTensor("padded", {8, 8}, {16, 1}, DataType::FLOAT32);
+  ASSERT_NE(f32, nullptr);
+  ASSERT_NE(i8, nullptr);
+  ASSERT_NE(f4Odd, nullptr);
+  ASSERT_NE(f4Even, nullptr);
+  ASSERT_NE(f4Strided, nullptr);
+  ASSERT_NE(strided, nullptr);
+  ASSERT_NE(padded, nullptr);
+
+  EXPECT_EQ(f32->getSizeInBytes(), f32->getDesc().getSizeInBytes());
+  EXPECT_EQ(f32->getSizeInBytes(), std::optional<size_t>(24u));
+  EXPECT_EQ(i8->getSizeInBytes(), i8->getDesc().getSizeInBytes());
+  EXPECT_EQ(i8->getSizeInBytes(), std::optional<size_t>(6u));
+  EXPECT_EQ(f4Odd->getSizeInBytes(), std::optional<size_t>(2u));
+  EXPECT_EQ(f4Even->getSizeInBytes(), std::optional<size_t>(2u));
+  EXPECT_EQ(f4Strided->getSizeInBytes(), std::optional<size_t>(3u));
+  EXPECT_EQ(strided->getSizeInBytes(), strided->getDesc().getSizeInBytes());
+  EXPECT_EQ(strided->getSizeInBytes(), std::optional<size_t>(24u));
+  EXPECT_EQ(padded->getSizeInBytes(), std::optional<size_t>(480u));
+  EXPECT_TRUE(padded->validate("padded").ok());
+
+  TensorDesc zeroSized;
+  zeroSized.dims = {2, 0, 3};
+  zeroSized.strides = {3, 3, 1};
+  EXPECT_EQ(zeroSized.getSizeInBytes(), std::optional<size_t>(0u));
+
+  TensorDesc overflowing;
+  overflowing.dims = {2};
+  overflowing.strides = {std::numeric_limits<int64_t>::max()};
+  EXPECT_FALSE(overflowing.getSizeInBytes().has_value());
+
+  ASSERT_TRUE(f32->allocate());
+  ASSERT_NE(f32->hostPtr(), nullptr);
+}
+
+TEST(SimplifiedTensorTest, FillsAndComparesEveryDataTypeWithExplicitStrides) {
+  for (DataType dtype : {DataType::BOOL, DataType::FLOAT32, DataType::FLOAT16,
+                         DataType::BFLOAT16, DataType::F8E4M3FN,
+                         DataType::F8E5M2, DataType::DOUBLE, DataType::INT32,
+                         DataType::UINT32, DataType::INT8, DataType::UINT8}) {
+    SCOPED_TRACE(getEnumName(dtype));
+    auto tensor = makeTensor("tensor", {2, 3}, {7, 2}, dtype);
+    auto golden = makeTensor("golden", {2, 3}, {7, 2}, dtype);
+    ASSERT_TRUE(tensor && golden);
+    std::mt19937 actualGenerator(42), expectedGenerator(42);
+    if (dtype == DataType::UINT8) {
+      EXPECT_FALSE(tensor->fillConstant(1.0));
+      EXPECT_FALSE(tensor->fillRandom(0.0f, 1.0f, actualGenerator));
+      for (int i = 0; i < 6; ++i) {
+        writeValue(tensor, i, 1.0);
+      }
+    } else {
+      ASSERT_TRUE(tensor->fillConstant(1.0));
+    }
+    for (int i = 0; i < 6; ++i) {
+      EXPECT_EQ(readValue(tensor, i), 1.0);
+      writeValue(golden, i, 1.0);
+    }
+    EXPECT_TRUE(tensor->checkRefAgainst(golden->hostPtr(), 0, 0));
+    writeValue(golden, 5, 0.0);
+    EXPECT_FALSE(tensor->checkRefAgainst(golden->hostPtr(), 0, 0));
+    if (dtype != DataType::UINT8) {
+      ASSERT_TRUE(tensor->fillRandom(0.0f, 1.0f, actualGenerator));
+      ASSERT_TRUE(golden->fillRandom(0.0f, 1.0f, expectedGenerator));
+      EXPECT_TRUE(tensor->checkRefAgainst(golden->hostPtr(), 0, 0));
+    }
+  }
+}
+
+TEST(SimplifiedTensorRankZeroTest, AllocatesOneLogicalElement) {
+  TensorDesc defaultDesc;
+  EXPECT_TRUE(defaultDesc.dims.empty());
+  EXPECT_EQ(defaultDesc.totalElements, 0);
+  EXPECT_FALSE(defaultDesc.getSizeInBytes());
+
+  const std::vector<int64_t> emptyShape;
+  auto scalar = createTensor("scalar", emptyShape, DataType::FLOAT32);
+  ASSERT_NE(scalar, nullptr);
+  EXPECT_TRUE(scalar->getDims().empty());
+  EXPECT_TRUE(scalar->getDesc().strides.empty());
+  EXPECT_EQ(scalar->getTotalElements(), 1);
+  EXPECT_EQ(scalar->getSizeInBytes(), std::optional<size_t>(sizeof(float)));
+  EXPECT_EQ(scalar->getStorageIndex(llvm::ArrayRef<int64_t>{}), 0);
+}
+
+TEST(SimplifiedTensorCheckRefTest,
+     RejectsOffByOneUint32DespiteFloatingPointTolerance) {
+  auto reference = makeTensor("u32", {1}, DataType::UINT32);
+  ASSERT_NE(reference, nullptr);
+
+  const uint32_t maxValue = std::numeric_limits<uint32_t>::max();
+  reference->hostElement<uint32_t>(0) = maxValue;
+  const std::vector<uint32_t> matchingResult = {maxValue};
+  EXPECT_TRUE(reference->checkRefAgainst(matchingResult.data(), /*rtol=*/1e-2,
+                                         /*atol=*/1e-2));
+
+  const std::vector<uint32_t> offByOneResult = {maxValue - 1};
+  EXPECT_FALSE(reference->checkRefAgainst(offByOneResult.data(), /*rtol=*/1e-2,
+                                          /*atol=*/1e-2));
+}
+
+TEST(SimplifiedTensorFillConstantTest, RejectsUnrepresentableUint32Values) {
+  auto tensor = makeTensor("u32", {1}, DataType::UINT32);
+  ASSERT_NE(tensor, nullptr);
+
+  EXPECT_FALSE(tensor->fillConstant(-1.0));
+  EXPECT_FALSE(tensor->fillConstant(std::numeric_limits<double>::quiet_NaN()));
+  EXPECT_FALSE(tensor->fillConstant(
+      static_cast<double>(std::numeric_limits<uint32_t>::max()) + 1.0));
+}
+
+TEST(SimplifiedTensorFillRandomTest, SameSeedProducesIdenticalValues) {
+  auto first = makeTensor("first", {4});
+  auto second = makeTensor("second", {4});
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+
+  std::mt19937 genA(2024);
+  std::mt19937 genB(2024);
+  ASSERT_TRUE(first->fillRandom(-1.0f, 1.0f, genA));
+  ASSERT_TRUE(second->fillRandom(-1.0f, 1.0f, genB));
+
+  expectFloatData(second, {hostDataFloat(first)[0], hostDataFloat(first)[1],
+                           hostDataFloat(first)[2], hostDataFloat(first)[3]});
+}
+
+TEST(SimplifiedTensorFillRandomTest, DifferentSeedsProduceDifferentValues) {
+  auto first = makeTensor("first", {8});
+  auto second = makeTensor("second", {8});
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+
+  std::mt19937 genA(2024);
+  std::mt19937 genB(2025);
+  ASSERT_TRUE(first->fillRandom(-1.0f, 1.0f, genA));
+  ASSERT_TRUE(second->fillRandom(-1.0f, 1.0f, genB));
+
+  bool anyDifferent = false;
+  for (int64_t i = 0; i < first->getTotalElements(); ++i) {
+    if (hostDataFloat(first)[i] != hostDataFloat(second)[i]) {
+      anyDifferent = true;
+      break;
+    }
+  }
+  EXPECT_TRUE(anyDifferent);
+}
+
+TEST(ReferenceGraphFillInputTensorsRandomTest,
+     PropagatesUnrepresentableIntegerRangeError) {
+  const std::string moduleStr = R"MLIR(
+    module {
+      nv_tensor_ir.graph @integer_input(%arg0: tensor<4xsi8>)
+          -> (tensor<4xsi8>) {
+        results %arg0 : tensor<4xsi8>
+      }
+    }
+  )MLIR";
+
+  mlir::MLIRContext context;
+  context.getOrLoadDialect<mlir::nv_tensor_ir::TensorIRDialect>();
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(moduleStr, &context);
+  ASSERT_TRUE(module);
+
+  ReferenceGraph graph;
+  Status status = graph.buildFromMLIR(*module);
+  ASSERT_TRUE(status.ok()) << status.message();
+  ASSERT_EQ(graph.getInputTensors().size(), 1u);
+  ASSERT_EQ(graph.getInputTensors()[0]->getDataType(), DataType::INT8);
+
+  status = graph.fillInputTensorsRandom(/*minVal=*/128.0f,
+                                        /*maxVal=*/129.0f, /*seed=*/2024);
+  EXPECT_EQ(status.code(), mlir::nv_tensor_ir::StatusCode::kInvalidArgument);
+  EXPECT_NE(status.message().find("INT8"), std::string::npos);
+}
+
+TEST(ReferenceGraphBuildIOTensorsTest,
+     DoesNotRequireOperationReferenceImplementations) {
+  const std::string moduleStr = R"MLIR(
+    module {
+      nv_tensor_ir.graph @unsupported_reference(
+          %arg0: tensor<4xf4E2M1FN>, %arg1: tensor<4xf4E2M1FN>,
+          %arg2: tensor<4xf4E2M1FN>)
+          -> (tensor<4xf4E2M1FN>, tensor<4xf4E2M1FN>) {
+        %0 = "test.unsupported"(%arg0, %arg1)
+            : (tensor<4xf4E2M1FN>, tensor<4xf4E2M1FN>)
+              -> tensor<4xf4E2M1FN>
+        %1 = "test.unsupported"(%0, %arg2)
+            : (tensor<4xf4E2M1FN>, tensor<4xf4E2M1FN>)
+              -> tensor<4xf4E2M1FN>
+        results %0, %1 : tensor<4xf4E2M1FN>, tensor<4xf4E2M1FN>
+      }
+    }
+  )MLIR";
+
+  mlir::MLIRContext context;
+  context.allowUnregisteredDialects();
+  context.getOrLoadDialect<mlir::nv_tensor_ir::TensorIRDialect>();
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(moduleStr, &context);
+  ASSERT_TRUE(module);
+
+  ReferenceGraph graph;
+  Status status = graph.buildIOTensorsFromMLIR(*module);
+  ASSERT_TRUE(status.ok()) << status.message();
+  EXPECT_EQ(graph.getInputTensors().size(), 3u);
+  EXPECT_EQ(graph.getOutputTensors().size(), 2u);
+  for (const auto &tensor : graph.getInputTensors()) {
+    EXPECT_EQ(tensor->getDataType(), DataType::F4E2M1FN);
+    EXPECT_EQ(tensor->getSizeInBytes(), std::optional<size_t>(2u));
+  }
+  for (const auto &tensor : graph.getOutputTensors()) {
+    EXPECT_EQ(tensor->getDataType(), DataType::F4E2M1FN);
+    EXPECT_EQ(tensor->getSizeInBytes(), std::optional<size_t>(2u));
+  }
+
+  status = graph.buildFromMLIR(*module);
+  EXPECT_EQ(status.code(), mlir::nv_tensor_ir::StatusCode::kNotSupported);
+}
+
+TEST(SimplifiedTensorFillRandomTest, ClampsUint32RangeToRepresentableValues) {
+  auto tensor = makeTensor("u32", {64}, DataType::UINT32);
+  ASSERT_NE(tensor, nullptr);
+
+  std::mt19937 gen(2024);
+  ASSERT_TRUE(tensor->fillRandom(-5.0f, 3.0f, gen));
+  for (int64_t idx = 0; idx < tensor->getTotalElements(); ++idx) {
+    EXPECT_LE(tensor->hostElement<uint32_t>(idx), 3u);
+  }
+
+  EXPECT_TRUE(tensor->fillRandom(0.0f, 1e12f, gen));
+  EXPECT_FALSE(tensor->fillRandom(-5.0f, -1.0f, gen));
+}
+
+TEST(SimplifiedTensorFillRandomTest, SupportsFullF4RepresentableRange) {
+  auto tensor = makeTensor("f4", {4}, DataType::F4E2M1FN);
+  ASSERT_NE(tensor, nullptr);
+
+  std::mt19937 gen(2024);
+  ASSERT_TRUE(tensor->fillRandom(2.0f, 2.0f, gen));
+  auto *bytes = static_cast<uint8_t *>(tensor->hostPtr());
+  ASSERT_NE(bytes, nullptr);
+  EXPECT_EQ(bytes[0], 0x44);
+  EXPECT_EQ(bytes[1], 0x44);
+
+  ASSERT_TRUE(tensor->fillRandom(-3.0f, -3.0f, gen));
+  EXPECT_EQ(bytes[0], 0xdd);
+  EXPECT_EQ(bytes[1], 0xdd);
+
+  EXPECT_FALSE(tensor->fillRandom(2.1f, 2.9f, gen));
+}
+
+TEST(IotaNodeTest, FillsOutputWithSelectedDimensionIndex) {
+  auto dimZero = makeTensor("dimZero", {2, 3});
+  auto dimOne = makeTensor("dimOne", {2, 3});
+  auto stridedDimOne = makeTensor("stridedDimOne", {2, 3}, {1, 2});
+  ASSERT_NE(dimZero, nullptr);
+  ASSERT_NE(dimOne, nullptr);
+  ASSERT_NE(stridedDimOne, nullptr);
+
+  Status status = IotaNode(dimZero, /*iotaDimension=*/0).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  expectFloatData(dimZero, {0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f});
+
+  status = IotaNode(dimOne, /*iotaDimension=*/1).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  expectFloatData(dimOne, {0.0f, 1.0f, 2.0f, 0.0f, 1.0f, 2.0f});
+
+  status = IotaNode(stridedDimOne, /*iotaDimension=*/1).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  expectFloatData(stridedDimOne, {0.0f, 0.0f, 1.0f, 1.0f, 2.0f, 2.0f});
+}
+
+TEST(IotaNodeValidationTest, RejectsInvalidDimensionAndBoolOutput) {
+  auto output = makeTensor("output", {2, 3});
+  auto boolOutput = makeTensor("boolOutput", {2, 3}, DataType::BOOL);
+  ASSERT_NE(output, nullptr);
+  ASSERT_NE(boolOutput, nullptr);
+
+  EXPECT_FALSE(IotaNode(output, /*iotaDimension=*/2).validate().ok());
+  Status status = IotaNode(boolOutput, /*iotaDimension=*/1).validate();
+  EXPECT_FALSE(status.ok());
+  EXPECT_NE(status.message().find("BOOL"), std::string::npos);
+}
+
+TEST(IotaNodeTest, BuildsAndExecutesFromMLIRGraph) {
+  const std::string moduleStr = R"MLIR(
+    module {
+      nv_tensor_ir.graph @iota_graph()
+          -> (tensor<2x3xf32>) {
+        %out = nv_tensor_ir.iota dimension = 1
+            : tensor<2x3xf32>
+        results %out : tensor<2x3xf32>
+      }
+    }
+  )MLIR";
+
+  mlir::MLIRContext context;
+  context.getOrLoadDialect<mlir::nv_tensor_ir::TensorIRDialect>();
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(moduleStr, &context);
+  ASSERT_TRUE(module);
+
+  ReferenceGraph graph;
+  Status status = graph.buildFromMLIR(*module);
+  ASSERT_TRUE(status.ok()) << status.message();
+  ASSERT_EQ(graph.getInputTensors().size(), 0u);
+  ASSERT_EQ(graph.getOutputTensors().size(), 1u);
+
+  status = graph.execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  expectFloatData(graph.getOutputTensors()[0],
+                  {0.0f, 1.0f, 2.0f, 0.0f, 1.0f, 2.0f});
+}
+
+TEST(ReferenceGraphTest, RejectsUnderspecifiedDynamicStrides) {
+  const char *source = R"MLIR(
+    nv_tensor_ir.graph @dynamic_strides(
+        %input: tensor<2x3xf32> {nv_tensor_ir.stride = "(?,?)"}
+    ) -> (tensor<2x3xf32> {nv_tensor_ir.stride = "(?,?)"}) {
+      results %input : tensor<2x3xf32>
+    }
+  )MLIR";
+  mlir::MLIRContext context;
+  context.getOrLoadDialect<mlir::nv_tensor_ir::TensorIRDialect>();
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(source, &context);
+  ASSERT_TRUE(module);
+
+  ReferenceGraph graph;
+  graph.setDynamicStrides({7});
+  Status status = graph.buildFromMLIR(*module);
+  EXPECT_FALSE(status.ok());
+  EXPECT_NE(status.message().find("Dynamic stride at position 1"),
+            std::string::npos);
+
+  graph.setDynamicStrides({7, 1});
+  status = graph.buildFromMLIR(*module);
+  ASSERT_TRUE(status.ok()) << status.message();
+  EXPECT_EQ(graph.getInputTensors().front()->getDesc().strides,
+            (std::vector<int64_t>{7, 1}));
+
+  graph.setDynamicStrides({});
+  status = graph.buildFromMLIR(*module);
+  ASSERT_TRUE(status.ok()) << status.message();
+  EXPECT_EQ(graph.getInputTensors().front()->getDesc().strides,
+            (std::vector<int64_t>{3, 1}));
+}
+
+TEST(ReferenceGraphTest, PreservesOperandsAttributesAndStridesAcrossRebuilds) {
+  const char *source = R"MLIR(
+    nv_tensor_ir.graph @chain(
+        %input: tensor<?x2xf32> {nv_tensor_ir.stride = "(?,1)"}
+    ) -> (tensor<4x1xsi32> {nv_tensor_ir.stride = "(2,1)"}) {
+      %t = transpose %input permutation = [1, 0]
+          : tensor<?x2xf32> -> tensor<2x?xf32>
+      %s = slice %t starts = [0, 0] limits = [2, 1] strides = [1, 1]
+          : tensor<2x?xf32> -> tensor<2x1xf32>
+      %b = broadcast %s : tensor<2x1xf32> -> tensor<2x2xf32>
+      %c = concatenate %b, %b dimension = 1
+          : (tensor<2x2xf32>, tensor<2x2xf32>) -> tensor<2x4xf32>
+      %r = reshape %c : tensor<2x4xf32> -> tensor<4x2xf32>
+      %m = matmul(%r, %input)
+          : (tensor<4x2xf32>, tensor<?x2xf32>) -> tensor<4x2xf32>
+      %sum = reduce(%m)<dimensions = [1], reduction_mode = <add>>
+          : tensor<4x2xf32> -> tensor<4x1xf32>
+      %two = constant 2.0 : f32
+      %twos = splat %two : tensor<4x1xf32>
+      %half = div %sum, %twos : tensor<4x1xf32>
+      %neg = neg %half : tensor<4x1xf32>
+      %cmp = cmp %half ogt %twos : tensor<4x1xf32>
+      %selected = binary_select %cmp, %neg, %half : tensor<4x1xf32>
+      %out = convert %selected : tensor<4x1xf32> -> tensor<4x1xsi32>
+      results %out : tensor<4x1xsi32>
+    }
+  )MLIR";
+  mlir::MLIRContext context;
+  context.getOrLoadDialect<mlir::nv_tensor_ir::TensorIRDialect>();
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(source, &context);
+  ASSERT_TRUE(module);
+  ReferenceGraph graph;
+  EXPECT_FALSE(
+      graph.buildFromMLIR(*module).ok()); // Missing dynamic dimensions.
+  graph.setDynamicDims({2});
+  graph.setDynamicStrides({3});
+  std::shared_ptr<SimplifiedTensor> previousOutput;
+  for (int run = 0; run < 2; ++run) {
+    Status status = graph.buildFromMLIR(*module);
+    ASSERT_TRUE(status.ok()) << status.message();
+    ASSERT_EQ(graph.getInputTensors().size(), 1u);
+    ASSERT_EQ(graph.getOutputTensors().size(), 1u);
+    auto input = graph.getInputTensors().front();
+    auto output = graph.getOutputTensors().front();
+    EXPECT_NE(output, previousOutput);
+    EXPECT_EQ(input->getDesc().strides, (std::vector<int64_t>{3, 1}));
+    EXPECT_EQ(output->getDesc().strides, (std::vector<int64_t>{2, 1}));
+    for (int i = 0; i < 4; ++i) {
+      input->hostElement<float>(i) = i + 1 + run;
+    }
+    status = graph.execute();
+    ASSERT_TRUE(status.ok()) << status.message();
+    for (int i = 0; i < 4; ++i) {
+      EXPECT_EQ(output->hostElement<int32_t>(i),
+                -(i / 2 + 1 + run) * (5 + 2 * run));
+    }
+    previousOutput = output;
+  }
+}
+
+struct Fp8PlumbingCase {
+  DataType dtype;
+  size_t expectedSize;
+  std::string enumName;
+  std::string mlirTypeName;
+};
+
+class Fp8PlumbingTest : public ::testing::TestWithParam<Fp8PlumbingCase> {};
+
+TEST_P(Fp8PlumbingTest, SupportsTensorRuntimeConvertAndParser) {
+  const Fp8PlumbingCase &testCase = GetParam();
+  EXPECT_TRUE(isFloatDataType(testCase.dtype));
+  EXPECT_FALSE(isIntegerDataType(testCase.dtype));
+  EXPECT_EQ(getDataTypeSize(testCase.dtype), testCase.expectedSize);
+  EXPECT_STREQ(getEnumName(testCase.dtype), testCase.enumName.c_str());
+
+  auto tensor = makeTensor("f8", {4}, testCase.dtype);
+  ASSERT_NE(tensor, nullptr);
+  ASSERT_TRUE(tensor->fillConstant(1.25));
+  for (int64_t idx = 0; idx < tensor->getTotalElements(); ++idx) {
+    EXPECT_EQ(roundToDataType(1.25, testCase.dtype), readValue(tensor, idx));
+  }
+
+  auto input = makeTensor("input", {4}, DataType::FLOAT32);
+  auto converted = makeTensor("converted", {4}, testCase.dtype);
+  auto roundTrip = makeTensor("roundTrip", {4}, DataType::FLOAT32);
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(converted, nullptr);
+  ASSERT_NE(roundTrip, nullptr);
+
+  const double inputValues[] = {0.5, -1.25, 2.0, 64.0};
+  for (int64_t idx = 0; idx < input->getTotalElements(); ++idx) {
+    writeValue(input, idx, inputValues[idx]);
+  }
+
+  Status status = ConvertNode(input, converted).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  status = ConvertNode(converted, roundTrip).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  for (int64_t idx = 0; idx < roundTrip->getTotalElements(); ++idx) {
+    EXPECT_EQ(roundToDataType(inputValues[idx], testCase.dtype),
+              readValue(roundTrip, idx));
+  }
+
+  const std::string moduleStr = R"MLIR(
+    nv_tensor_ir.graph @f8_graph(
+        %arg0: tensor<4x)MLIR" + testCase.mlirTypeName +
+                                R"MLIR(>
+      ) -> (tensor<4x)MLIR" + testCase.mlirTypeName +
+                                R"MLIR(>) {
+      results %arg0 : tensor<4x)MLIR" +
+                                testCase.mlirTypeName + R"MLIR(>
+    }
+  )MLIR";
+
+  mlir::MLIRContext context;
+  context.getOrLoadDialect<mlir::nv_tensor_ir::TensorIRDialect>();
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(moduleStr, &context);
+  ASSERT_TRUE(module);
+
+  ReferenceGraph graph;
+  status = graph.buildFromMLIR(*module);
+  ASSERT_TRUE(status.ok()) << status.message();
+  ASSERT_EQ(graph.getInputTensors().size(), 1u);
+  ASSERT_EQ(graph.getOutputTensors().size(), 1u);
+  EXPECT_EQ(graph.getInputTensors()[0]->getDataType(), testCase.dtype);
+  EXPECT_EQ(graph.getOutputTensors()[0]->getDataType(), testCase.dtype);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    SupportedFp8Types, Fp8PlumbingTest,
+    ::testing::Values(Fp8PlumbingCase{DataType::F8E4M3FN, sizeof(__nv_fp8_e4m3),
+                                      "F8E4M3FN", "f8E4M3FN"},
+                      Fp8PlumbingCase{DataType::F8E5M2, sizeof(__nv_fp8_e5m2),
+                                      "F8E5M2", "f8E5M2"}),
+    [](const ::testing::TestParamInfo<Fp8PlumbingCase> &info) {
+      return info.param.enumName;
+    });
+
+TEST(Uint32PlumbingTest, SupportsTensorRuntime) {
+  EXPECT_TRUE(isIntegerDataType(DataType::UINT32));
+  EXPECT_FALSE(isFloatDataType(DataType::UINT32));
+  EXPECT_EQ(getDataTypeSize(DataType::UINT32), sizeof(uint32_t));
+  EXPECT_STREQ(getEnumName(DataType::UINT32), "UINT32");
+
+  auto tensor = makeTensor("u32", {4}, DataType::UINT32);
+  ASSERT_NE(tensor, nullptr);
+  ASSERT_TRUE(tensor->fillConstant(4294967295.0));
+  for (int64_t idx = 0; idx < tensor->getTotalElements(); ++idx) {
+    EXPECT_EQ(tensor->hostElement<uint32_t>(idx),
+              std::numeric_limits<uint32_t>::max());
+  }
+}
+
+TEST(ConvertNodeRoundingTest, ConvertsFloatingPointValuesToInt32TowardZero) {
+  const std::vector<double> inputValues = {0.667969, -0.667969, 1.6,
+                                           -1.6,     -2.125,    123.75};
+
+  for (DataType inputType : {DataType::FLOAT32, DataType::FLOAT16,
+                             DataType::BFLOAT16, DataType::DOUBLE}) {
+    auto input = makeTensor("input", {static_cast<int64_t>(inputValues.size())},
+                            inputType);
+    auto output = makeTensor(
+        "output", {static_cast<int64_t>(inputValues.size())}, DataType::INT32);
+    ASSERT_NE(input, nullptr);
+    ASSERT_NE(output, nullptr);
+
+    for (int64_t idx = 0; idx < input->getTotalElements(); ++idx) {
+      writeValue(input, idx, inputValues[idx]);
+    }
+
+    Status status = ConvertNode(input, output).execute();
+    ASSERT_TRUE(status.ok()) << status.message();
+
+    int32_t *outputData = hostDataI32(output);
+    for (int64_t idx = 0; idx < output->getTotalElements(); ++idx) {
+      const double storedInput =
+          roundToDataType(inputValues[idx], input->getDataType());
+      EXPECT_EQ(static_cast<int32_t>(std::trunc(storedInput)), outputData[idx]);
+    }
+  }
+}
+
+/// Generic ConvertNodeTest feeds non-zero floats that all collapse to `true` for
+/// BOOL inputs, so bool→* coverage lives only here (both polarities).
+TEST_P(BoolConvertNodeTest, ConvertsFalseToZeroAndTrueToOne) {
+  const DataType outputType = GetParam();
+  auto input = makeTensor("input", {4}, DataType::BOOL);
+  auto output = makeTensor("output", {4}, outputType);
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  const bool inputValues[] = {false, true, true, false};
+  bool *inputData = hostDataBool(input);
+  for (int64_t idx = 0; idx < input->getTotalElements(); ++idx) {
+    inputData[idx] = inputValues[idx];
+  }
+
+  Status status = ConvertNode(input, output).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  for (int64_t idx = 0; idx < output->getTotalElements(); ++idx) {
+    EXPECT_EQ(inputValues[idx] ? 1.0 : 0.0, readValue(output, idx))
+        << "at index " << idx;
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(SupportedOutputTypes, BoolConvertNodeTest,
+                         ::testing::Values(DataType::BOOL, DataType::FLOAT32,
+                                           DataType::FLOAT16,
+                                           DataType::BFLOAT16,
+                                           DataType::F8E4M3FN, DataType::F8E5M2,
+                                           DataType::INT32, DataType::DOUBLE),
+                         [](const ::testing::TestParamInfo<DataType> &info) {
+                           return std::string(getEnumName(info.param));
+                         });
+
+TEST_P(ConvertNodeTest, ConvertsSupportedTypes) {
+  const ConvertCase &testCase = GetParam();
+  auto input = makeTensor("input", {4}, testCase.inputType);
+  auto output = makeTensor("output", {4}, testCase.outputType);
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  const double inputValues[] = {0.667969, 1.001, -2.125, 123.75};
+  for (int64_t idx = 0; idx < input->getTotalElements(); ++idx) {
+    writeValue(input, idx, inputValues[idx]);
+  }
+
+  Status status = ConvertNode(input, output).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  for (int64_t idx = 0; idx < input->getTotalElements(); ++idx) {
+    const double expected =
+        roundToDataType(roundToDataType(inputValues[idx], testCase.inputType),
+                        testCase.outputType);
+    EXPECT_EQ(expected, readValue(output, idx));
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(SupportedTypeCombinations, ConvertNodeTest,
+                         ::testing::ValuesIn(makeSupportedConvertCases()),
+                         getConvertCaseName);
+
+TEST(ConvertNodeValidationTest, RejectsShapeMismatch) {
+  auto input = makeTensor("input", {2}, DataType::FLOAT32);
+  auto output = makeTensor("output", {3}, DataType::BFLOAT16);
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  EXPECT_FALSE(ConvertNode(input, output).validate().ok());
+}
+
+TEST_P(ConstantSplatNodeTest, FillsTensorFromScalarConstant) {
+  const ConstantSplatCase &testCase = GetParam();
+  auto scalar = makeTensor("scalar", {1}, testCase.dtype);
+  auto output = makeTensor("output", {2, 3}, testCase.dtype);
+  ASSERT_NE(scalar, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  Status status = ConstantNode(scalar, testCase.value).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  status = SplatNode(scalar, output).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  const double expected = roundToDataType(testCase.value, testCase.dtype);
+  const int64_t totalElements = output->getTotalElements();
+  for (int64_t idx = 0; idx < totalElements; ++idx) {
+    EXPECT_EQ(expected, readValue(output, idx));
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    SupportedTypes, ConstantSplatNodeTest,
+    ::testing::Values(ConstantSplatCase{DataType::FLOAT32, 2.5},
+                      ConstantSplatCase{DataType::FLOAT16, 2.5},
+                      ConstantSplatCase{DataType::BFLOAT16, 2.5},
+                      ConstantSplatCase{DataType::F8E4M3FN, 2.5},
+                      ConstantSplatCase{DataType::F8E5M2, 2.5},
+                      ConstantSplatCase{DataType::DOUBLE, 2.5},
+                      ConstantSplatCase{DataType::INT32, -3.75},
+                      ConstantSplatCase{DataType::UINT32, 4294967295.0}),
+    [](const ::testing::TestParamInfo<ConstantSplatCase> &info) {
+      return std::string(getEnumName(info.param.dtype));
+    });
+
+TEST_P(UnaryPointwiseNodeTest, HandlesOperations) {
+  const UnaryPointwiseCase &testCase = GetParam();
+  auto input = makeTensor("input", {4}, testCase.dtype);
+  auto output = makeTensor("output", {4}, testCase.dtype);
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  const std::vector<double> inputValues =
+      getUnaryPointwiseInputValues(testCase);
+  for (int64_t idx = 0; idx < input->getTotalElements(); ++idx) {
+    writeValue(input, idx, inputValues[idx]);
+  }
+
+  UnaryPointwiseNode node(input, output, testCase.mode);
+  Status status = node.execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  for (int64_t idx = 0; idx < output->getTotalElements(); ++idx) {
+    const double storedInput =
+        roundToDataType(inputValues[idx], testCase.dtype);
+    const double expected = roundToDataType(
+        applyUnaryPointwise(testCase.mode, storedInput, testCase.dtype),
+        testCase.dtype);
+    EXPECT_EQ(expected, readValue(output, idx));
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    SupportedOperations, UnaryPointwiseNodeTest,
+    ::testing::ValuesIn(makeSupportedUnaryPointwiseCases()),
+    getUnaryPointwiseCaseName);
+
+TEST_P(ParametricUnaryPointwiseNodeTest, HandlesBetaOperations) {
+  const ParametricUnaryPointwiseCase &testCase = GetParam();
+  auto input = makeTensor("input", {4}, testCase.dtype);
+  auto output = makeTensor("output", {4}, testCase.dtype);
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  const std::vector<double> inputValues = {-2.0, -0.25, 0.25, 2.0};
+  for (int64_t idx = 0; idx < input->getTotalElements(); ++idx) {
+    writeValue(input, idx, inputValues[idx]);
+  }
+
+  ParametricUnaryPointwiseNode node(input, output, testCase.mode,
+                                    testCase.beta);
+  Status status = node.execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  for (int64_t idx = 0; idx < output->getTotalElements(); ++idx) {
+    const double storedInput =
+        roundToDataType(inputValues[idx], testCase.dtype);
+    const double expected = roundToDataType(
+        applyParametricUnaryPointwise(testCase.mode, storedInput, testCase.beta,
+                                      testCase.dtype),
+        testCase.dtype);
+    EXPECT_EQ(expected, readValue(output, idx));
+  }
+}
+
+TEST(ParametricUnaryPointwiseNodeValidationTest, RejectsNonFiniteBeta) {
+  auto input = makeTensor("input", {4});
+  auto output = makeTensor("output", {4});
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  const double nonFiniteBetas[] = {std::numeric_limits<double>::infinity(),
+                                   -std::numeric_limits<double>::infinity(),
+                                   std::numeric_limits<double>::quiet_NaN()};
+  for (ParametricUnaryPointwiseMode mode :
+       {ParametricUnaryPointwiseMode::SOFTPLUS_FWD,
+        ParametricUnaryPointwiseMode::SWISH_FWD,
+        ParametricUnaryPointwiseMode::ELU_FWD}) {
+    for (double beta : nonFiniteBetas) {
+      Status status =
+          ParametricUnaryPointwiseNode(input, output, mode, beta).execute();
+      EXPECT_FALSE(status.ok());
+      EXPECT_NE(status.message().find(std::string(getEnumName(mode)) +
+                                      " beta must be finite"),
+                std::string::npos);
+    }
+  }
+}
+
+TEST(ParametricUnaryPointwiseNodeValidationTest, SoftplusRejectsZeroBeta) {
+  auto input = makeTensor("input", {4});
+  auto output = makeTensor("output", {4});
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  Status status = ParametricUnaryPointwiseNode(
+                      input, output, ParametricUnaryPointwiseMode::SOFTPLUS_FWD,
+                      /*beta=*/0.0)
+                      .execute();
+  EXPECT_FALSE(status.ok());
+  EXPECT_NE(status.message().find("SOFTPLUS_FWD beta must be non-zero"),
+            std::string::npos);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    SupportedOperations, ParametricUnaryPointwiseNodeTest,
+    ::testing::Values(
+        ParametricUnaryPointwiseCase{
+            DataType::FLOAT32, ParametricUnaryPointwiseMode::SOFTPLUS_FWD, 2.0},
+        ParametricUnaryPointwiseCase{
+            DataType::FLOAT32, ParametricUnaryPointwiseMode::SWISH_FWD, 1.5},
+        ParametricUnaryPointwiseCase{
+            DataType::FLOAT32, ParametricUnaryPointwiseMode::ELU_FWD, 0.25},
+        ParametricUnaryPointwiseCase{
+            DataType::FLOAT16, ParametricUnaryPointwiseMode::SOFTPLUS_FWD, 2.0},
+        ParametricUnaryPointwiseCase{
+            DataType::FLOAT16, ParametricUnaryPointwiseMode::SWISH_FWD, 1.5},
+        ParametricUnaryPointwiseCase{
+            DataType::FLOAT16, ParametricUnaryPointwiseMode::ELU_FWD, 0.25},
+        ParametricUnaryPointwiseCase{DataType::BFLOAT16,
+                                     ParametricUnaryPointwiseMode::SOFTPLUS_FWD,
+                                     2.0},
+        ParametricUnaryPointwiseCase{
+            DataType::BFLOAT16, ParametricUnaryPointwiseMode::SWISH_FWD, 1.5},
+        ParametricUnaryPointwiseCase{
+            DataType::BFLOAT16, ParametricUnaryPointwiseMode::ELU_FWD, 0.25},
+        ParametricUnaryPointwiseCase{
+            DataType::DOUBLE, ParametricUnaryPointwiseMode::SOFTPLUS_FWD, 2.0},
+        ParametricUnaryPointwiseCase{
+            DataType::DOUBLE, ParametricUnaryPointwiseMode::SWISH_FWD, 1.5},
+        ParametricUnaryPointwiseCase{
+            DataType::DOUBLE, ParametricUnaryPointwiseMode::ELU_FWD, 0.25}),
+    getParametricUnaryPointwiseCaseName);
+
+TEST_P(ParametricBinaryPointwiseNodeTest, HandlesBetaBackwardOperations) {
+  const ParametricBinaryPointwiseCase &testCase = GetParam();
+  const std::vector<double> inputValues = {-2.0, -0.5, 0.0, 1.5};
+  const std::vector<double> gradientValues = {1.0, -2.0, 0.5, 3.0};
+  const std::vector<int64_t> dims = {static_cast<int64_t>(inputValues.size())};
+  auto input = makeTensor("input", dims, testCase.dtype);
+  auto gradient = makeTensor("gradient", dims, testCase.dtype);
+  auto output = makeTensor("output", dims, testCase.dtype);
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(gradient, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  for (int64_t idx = 0; idx < input->getTotalElements(); ++idx) {
+    writeValue(input, idx, inputValues[idx]);
+    writeValue(gradient, idx, gradientValues[idx]);
+  }
+
+  Status status = ParametricBinaryPointwiseNode(input, gradient, output,
+                                                testCase.mode, testCase.beta)
+                      .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  ASSERT_EQ(output->getTotalElements(),
+            static_cast<int64_t>(testCase.expectedValues.size()));
+  for (int64_t idx = 0; idx < output->getTotalElements(); ++idx) {
+    const double expected =
+        roundToDataType(testCase.expectedValues[idx], testCase.dtype);
+    EXPECT_NEAR(readValue(output, idx), expected,
+                getAbsTolerance(testCase.dtype));
+  }
+}
+
+TEST(ParametricBinaryPointwiseNodeValidationTest,
+     RejectsNonFloatingPointTensors) {
+  for (DataType dtype : {DataType::INT32, DataType::BOOL}) {
+    auto input = makeTensor("input", {4}, dtype);
+    auto gradient = makeTensor("gradient", {4}, dtype);
+    auto output = makeTensor("output", {4}, dtype);
+    ASSERT_NE(input, nullptr);
+    ASSERT_NE(gradient, nullptr);
+    ASSERT_NE(output, nullptr);
+
+    for (ParametricBinaryPointwiseMode mode :
+         {ParametricBinaryPointwiseMode::SOFTPLUS_BWD,
+          ParametricBinaryPointwiseMode::SWISH_BWD,
+          ParametricBinaryPointwiseMode::ELU_BWD}) {
+      Status status =
+          ParametricBinaryPointwiseNode(input, gradient, output, mode,
+                                        /*beta=*/1.0)
+              .validate();
+      EXPECT_FALSE(status.ok());
+      EXPECT_NE(status.message().find(getEnumName(mode)), std::string::npos);
+    }
+  }
+}
+
+TEST(ParametricBinaryPointwiseNodeValidationTest, RejectsNonFiniteBeta) {
+  auto input = makeTensor("input", {4});
+  auto gradient = makeTensor("gradient", {4});
+  auto output = makeTensor("output", {4});
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(gradient, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  const double nonFiniteBetas[] = {std::numeric_limits<double>::infinity(),
+                                   -std::numeric_limits<double>::infinity(),
+                                   std::numeric_limits<double>::quiet_NaN()};
+  for (ParametricBinaryPointwiseMode mode :
+       {ParametricBinaryPointwiseMode::SOFTPLUS_BWD,
+        ParametricBinaryPointwiseMode::ELU_BWD}) {
+    for (double beta : nonFiniteBetas) {
+      Status status =
+          ParametricBinaryPointwiseNode(input, gradient, output, mode, beta)
+              .execute();
+      EXPECT_FALSE(status.ok());
+      EXPECT_NE(status.message().find(std::string(getEnumName(mode)) +
+                                      " beta must be finite"),
+                std::string::npos);
+    }
+  }
+}
+
+TEST(ParametricBinaryPointwiseNodeValidationTest, RejectsShapeMismatch) {
+  auto input = makeTensor("input", {4});
+  auto gradient = makeTensor("gradient", {3});
+  auto output = makeTensor("output", {4});
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(gradient, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  EXPECT_FALSE(ParametricBinaryPointwiseNode(
+                   input, gradient, output,
+                   ParametricBinaryPointwiseMode::SOFTPLUS_BWD, /*beta=*/2.0)
+                   .validate()
+                   .ok());
+}
+
+TEST(ParametricBinaryPointwiseNodeTest,
+     BuildsAndExecutesBothOperationsFromMLIRGraph) {
+  const std::string moduleStr = R"MLIR(
+    nv_tensor_ir.graph @parametric_binary_backward(
+        %input: tensor<4xf32>,
+        %gradient: tensor<4xf32>
+      ) -> (tensor<4xf32>, tensor<4xf32>) {
+      %softplus = softplus_bwd<beta = 2.0 : f32>
+          %input, %gradient : tensor<4xf32>
+      %elu = elu_bwd<beta = 0.25 : f32>
+          %input, %gradient : tensor<4xf32>
+      results %softplus, %elu : tensor<4xf32>, tensor<4xf32>
+    }
+  )MLIR";
+
+  mlir::MLIRContext context;
+  context.getOrLoadDialect<mlir::nv_tensor_ir::TensorIRDialect>();
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(moduleStr, &context);
+  ASSERT_TRUE(module);
+
+  ReferenceGraph graph;
+  Status status = graph.buildFromMLIR(*module);
+  ASSERT_TRUE(status.ok()) << status.message();
+  ASSERT_EQ(graph.getInputTensors().size(), 2u);
+  ASSERT_EQ(graph.getOutputTensors().size(), 2u);
+
+  const double inputValues[] = {-2.0, -0.5, 0.0, 1.5};
+  const double gradientValues[] = {1.0, -2.0, 0.5, 3.0};
+  for (int64_t idx = 0; idx < 4; ++idx) {
+    writeValue(graph.getInputTensors()[0], idx, inputValues[idx]);
+    writeValue(graph.getInputTensors()[1], idx, gradientValues[idx]);
+  }
+
+  status = graph.execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  const std::vector<std::vector<double>> expectedValues = {
+      {0.01798620996209156, -0.5378828427399902, 0.25, 2.8577223804673},
+      {0.03383382080915317, -0.3032653298563167, 0.125, 3.0},
+  };
+  for (size_t outputIdx = 0; outputIdx < expectedValues.size(); ++outputIdx) {
+    for (int64_t idx = 0; idx < 4; ++idx) {
+      EXPECT_NEAR(readValue(graph.getOutputTensors()[outputIdx], idx),
+                  expectedValues[outputIdx][idx],
+                  getAbsTolerance(DataType::FLOAT32));
+    }
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    SupportedOperations, ParametricBinaryPointwiseNodeTest,
+    ::testing::ValuesIn(makeSupportedParametricBinaryPointwiseCases()),
+    getParametricBinaryPointwiseCaseName);
+
+TEST_P(BinaryPointwiseNodeTest, HandlesOperations) {
+  const BinaryPointwiseCase &testCase = GetParam();
+  ASSERT_EQ(testCase.lhsValues.size(), testCase.rhsValues.size());
+  ASSERT_EQ(testCase.lhsValues.size(), testCase.expectedValues.size());
+  const std::vector<int64_t> dims = {
+      static_cast<int64_t>(testCase.lhsValues.size())};
+  auto lhs = makeTensor("lhs", dims, testCase.dtype);
+  auto rhs = makeTensor("rhs", dims, testCase.dtype);
+  auto output = makeTensor("output", dims, testCase.dtype);
+  ASSERT_NE(lhs, nullptr);
+  ASSERT_NE(rhs, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  for (int64_t idx = 0; idx < lhs->getTotalElements(); ++idx) {
+    writeValue(lhs, idx, testCase.lhsValues[idx]);
+    writeValue(rhs, idx, testCase.rhsValues[idx]);
+  }
+
+  BinaryPointwiseNode node(lhs, rhs, output, testCase.mode);
+  Status status = node.execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  ASSERT_EQ(output->getTotalElements(),
+            static_cast<int64_t>(testCase.expectedValues.size()));
+  for (int64_t idx = 0; idx < output->getTotalElements(); ++idx) {
+    const double actual = readValue(output, idx);
+    const double expected =
+        roundToDataType(testCase.expectedValues[idx], testCase.dtype);
+    if (std::isnan(expected)) {
+      EXPECT_TRUE(std::isnan(actual));
+    } else if (!isFloatDataType(testCase.dtype) || std::isinf(expected)) {
+      EXPECT_EQ(actual, expected);
+    } else {
+      EXPECT_NEAR(actual, expected, getAbsTolerance(testCase.dtype));
+      if (expected == 0.0) {
+        EXPECT_EQ(std::signbit(actual), std::signbit(expected));
+      }
+    }
+  }
+}
+
+TEST(ReluBwdNodeValidationTest, RejectsNonFloatingPointTensors) {
+  auto input = makeTensor("input", {4}, DataType::INT32);
+  auto gradient = makeTensor("gradient", {4}, DataType::INT32);
+  auto output = makeTensor("output", {4}, DataType::INT32);
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(gradient, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  Status status = BinaryPointwiseNode(input, gradient, output,
+                                      BinaryPointwiseMode::RELU_BWD)
+                      .validate();
+
+  EXPECT_FALSE(status.ok());
+  EXPECT_NE(status.message().find("RELU_BWD"), std::string::npos);
+}
+
+TEST(BinaryActivationBwdNodeValidationTest, RejectsNonFloatingPointTensors) {
+  for (DataType dtype : {DataType::INT32, DataType::BOOL}) {
+    auto input = makeTensor("input", {4}, dtype);
+    auto gradient = makeTensor("gradient", {4}, dtype);
+    auto output = makeTensor("output", {4}, dtype);
+    ASSERT_NE(input, nullptr);
+    ASSERT_NE(gradient, nullptr);
+    ASSERT_NE(output, nullptr);
+
+    for (BinaryPointwiseMode mode :
+         {BinaryPointwiseMode::GELU_BWD, BinaryPointwiseMode::SIGMOID_BWD,
+          BinaryPointwiseMode::TANH_BWD,
+          BinaryPointwiseMode::GELU_APPROX_TANH_BWD}) {
+      Status status =
+          BinaryPointwiseNode(input, gradient, output, mode).validate();
+
+      EXPECT_FALSE(status.ok());
+      EXPECT_NE(status.message().find(getEnumName(mode)), std::string::npos);
+    }
+  }
+}
+
+TEST(BinaryPointwiseNodeValidationTest, RejectsAtan2ForIntegerType) {
+  auto lhs = makeTensor("lhs", {4}, DataType::INT32);
+  auto rhs = makeTensor("rhs", {4}, DataType::INT32);
+  auto output = makeTensor("output", {4}, DataType::INT32);
+  ASSERT_NE(lhs, nullptr);
+  ASSERT_NE(rhs, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  EXPECT_FALSE(BinaryPointwiseNode(lhs, rhs, output, BinaryPointwiseMode::ATAN2)
+                   .validate()
+                   .ok());
+}
+
+TEST(BinaryPointwiseNodeTest, ExecuteRejectsShapeMismatch) {
+  auto lhs = makeTensor("lhs", {2});
+  auto rhs = makeTensor("rhs", {3});
+  auto output = makeTensor("output", {2});
+  ASSERT_NE(lhs, nullptr);
+  ASSERT_NE(rhs, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  fillContiguous(output, 10.0f);
+
+  Status status =
+      BinaryPointwiseNode(lhs, rhs, output, BinaryPointwiseMode::ADD).execute();
+
+  EXPECT_FALSE(status.ok());
+  expectFloatData(output, {10.0f, 11.0f});
+}
+
+INSTANTIATE_TEST_SUITE_P(FloatOperations, BinaryPointwiseNodeTest,
+                         ::testing::ValuesIn(makeFloatBinaryPointwiseCases()),
+                         getTypedBinaryPointwiseCaseName);
+
+INSTANTIATE_TEST_SUITE_P(
+    FloatLargeRatioOperations, BinaryPointwiseNodeTest,
+    ::testing::Values(BinaryPointwiseCase{DataType::FLOAT32,
+                                          BinaryPointwiseMode::MOD,
+                                          {4410100.0, -4410100.0, 7.5, -7.5},
+                                          {-2.25, 2.25, 2.0, 2.0},
+                                          {-1.25, 1.25, 1.5, 0.5}},
+                      BinaryPointwiseCase{DataType::FLOAT32,
+                                          BinaryPointwiseMode::REM,
+                                          {4410100.0, -4410100.0, 7.5, -7.5},
+                                          {-2.25, 2.25, 2.0, 2.0},
+                                          {1.0, -1.0, 1.5, -1.5}},
+                      BinaryPointwiseCase{DataType::DOUBLE,
+                                          BinaryPointwiseMode::MOD,
+                                          {4410100.0, -4410100.0, 7.5, -7.5},
+                                          {-2.25, 2.25, 2.0, 2.0},
+                                          {-1.25, 1.25, 1.5, 0.5}},
+                      BinaryPointwiseCase{DataType::FLOAT16,
+                                          BinaryPointwiseMode::MOD,
+                                          {60000.0, -60000.0, 7.5, -7.5},
+                                          {0.5, 0.5, 2.0, 2.0},
+                                          {0.0, -0.0, 1.5, 0.5}}),
+    getTypedBinaryPointwiseCaseName);
+
+INSTANTIATE_TEST_SUITE_P(
+    Int32MixedSignOperations, BinaryPointwiseNodeTest,
+    ::testing::Values(BinaryPointwiseCase{DataType::INT32,
+                                          BinaryPointwiseMode::MOD,
+                                          {-7, 7, -7, 7, 6, -6},
+                                          {3, -3, -3, 3, -3, 3},
+                                          {2, -2, -1, 1, 0, 0}},
+                      BinaryPointwiseCase{DataType::INT32,
+                                          BinaryPointwiseMode::REM,
+                                          {-7, 7, -7, 7, 6, -6},
+                                          {3, -3, -3, 3, -3, 3},
+                                          {-1, 1, -1, 1, 0, 0}}),
+    getBinaryPointwiseCaseName);
+
+static std::vector<BinaryPointwiseCase> makeFloatSpecialValueCases() {
+  constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+  constexpr double kInf = std::numeric_limits<double>::infinity();
+  struct Row {
+    double lhs;
+    double rhs;
+    double expectedMod;
+    double expectedRem;
+  };
+  const std::vector<Row> rows = {
+      {5.0, kInf, 5.0, 5.0},    {-3.0, kInf, kInf, -3.0},
+      {3.0, -kInf, -kInf, 3.0}, {kNaN, 2.0, kNaN, kNaN},
+      {1.0, 0.0, kNaN, kNaN},   {kInf, 2.0, kNaN, kNaN},
+      {-0.0, 2.0, -0.0, -0.0},  {4.0, -2.0, 0.0, 0.0},
+      {-4.0, 2.0, -0.0, -0.0},
+  };
+  std::vector<BinaryPointwiseCase> cases;
+  for (DataType dtype : {DataType::FLOAT32, DataType::FLOAT16}) {
+    std::vector<double> lhs, rhs, expectedMod, expectedRem;
+    for (const Row &row : rows) {
+      lhs.push_back(row.lhs);
+      rhs.push_back(row.rhs);
+      expectedMod.push_back(row.expectedMod);
+      expectedRem.push_back(row.expectedRem);
+    }
+    cases.emplace_back(dtype, BinaryPointwiseMode::MOD, lhs, rhs, expectedMod);
+    cases.emplace_back(dtype, BinaryPointwiseMode::REM, lhs, rhs, expectedRem);
+  }
+  return cases;
+}
+
+INSTANTIATE_TEST_SUITE_P(FloatSpecialValues, BinaryPointwiseNodeTest,
+                         ::testing::ValuesIn(makeFloatSpecialValueCases()),
+                         getTypedBinaryPointwiseCaseName);
+
+INSTANTIATE_TEST_SUITE_P(
+    Int32Operations, BinaryPointwiseNodeTest,
+    ::testing::Values(
+        BinaryPointwiseCase{DataType::INT32,
+                            BinaryPointwiseMode::ADD,
+                            {12, 14, 16, 18, 20, 22}},
+        BinaryPointwiseCase{
+            DataType::INT32, BinaryPointwiseMode::SUB, {8, 8, 8, 8, 8, 8}},
+        BinaryPointwiseCase{DataType::INT32,
+                            BinaryPointwiseMode::MUL,
+                            {20, 33, 48, 65, 84, 105}},
+        BinaryPointwiseCase{
+            DataType::INT32, BinaryPointwiseMode::DIV, {5, 3, 3, 2, 2, 2}},
+        BinaryPointwiseCase{DataType::INT32,
+                            BinaryPointwiseMode::MAX,
+                            {10, 11, 12, 13, 14, 15}},
+        BinaryPointwiseCase{
+            DataType::INT32, BinaryPointwiseMode::MIN, {2, 3, 4, 5, 6, 7}},
+        BinaryPointwiseCase{
+            DataType::INT32, BinaryPointwiseMode::MOD, {0, 2, 0, 3, 2, 1}},
+        BinaryPointwiseCase{
+            DataType::INT32, BinaryPointwiseMode::REM, {0, 2, 0, 3, 2, 1}},
+        BinaryPointwiseCase{DataType::INT32,
+                            BinaryPointwiseMode::ADD_SQUARE,
+                            {14, 20, 28, 38, 50, 64}}),
+    getBinaryPointwiseCaseName);
+
+INSTANTIATE_TEST_SUITE_P(
+    Uint32Operations, BinaryPointwiseNodeTest,
+    ::testing::Values(
+        BinaryPointwiseCase{DataType::UINT32,
+                            BinaryPointwiseMode::ADD,
+                            {12, 14, 16, 18, 20, 22}},
+        BinaryPointwiseCase{
+            DataType::UINT32, BinaryPointwiseMode::SUB, {8, 8, 8, 8, 8, 8}},
+        BinaryPointwiseCase{DataType::UINT32,
+                            BinaryPointwiseMode::MUL,
+                            {20, 33, 48, 65, 84, 105}},
+        BinaryPointwiseCase{DataType::UINT32,
+                            BinaryPointwiseMode::DIV,
+                            {4294967295.0, 2147483648.0},
+                            {2.0, 4.0},
+                            {2147483647.0, 536870912.0}},
+        BinaryPointwiseCase{DataType::UINT32,
+                            BinaryPointwiseMode::MAX,
+                            {2147483648.0, 4294967295.0},
+                            {1.0, 2.0},
+                            {2147483648.0, 4294967295.0}},
+        BinaryPointwiseCase{
+            DataType::UINT32, BinaryPointwiseMode::MIN, {2, 3, 4, 5, 6, 7}},
+        BinaryPointwiseCase{
+            DataType::UINT32, BinaryPointwiseMode::MOD, {0, 2, 0, 3, 2, 1}},
+        BinaryPointwiseCase{
+            DataType::UINT32, BinaryPointwiseMode::REM, {0, 2, 0, 3, 2, 1}},
+        BinaryPointwiseCase{DataType::UINT32,
+                            BinaryPointwiseMode::ADD_SQUARE,
+                            {14, 20, 28, 38, 50, 64}}),
+    getBinaryPointwiseCaseName);
+
+INSTANTIATE_TEST_SUITE_P(
+    BoolOperations, BinaryPointwiseNodeTest,
+    ::testing::Values(BinaryPointwiseCase{DataType::BOOL,
+                                          BinaryPointwiseMode::LOGICAL_AND,
+                                          {0.0, 0.0, 0.0, 1.0, 0.0, 0.0}},
+                      BinaryPointwiseCase{DataType::BOOL,
+                                          BinaryPointwiseMode::LOGICAL_OR,
+                                          {0.0, 1.0, 1.0, 1.0, 1.0, 1.0}}),
+    getBinaryPointwiseCaseName);
+
+TEST(BinaryPointwiseNodeTest, RejectsInt32DivRemZeroRhsDuringExecution) {
+  auto lhs = makeTensor("lhs", {2, 3}, DataType::INT32);
+  auto rhs = makeTensor("rhs", {2, 3}, DataType::INT32);
+  auto output = makeTensor("output", {2, 3}, DataType::INT32);
+  ASSERT_NE(lhs, nullptr);
+  ASSERT_NE(rhs, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  int32_t *lhsData = hostDataI32(lhs);
+  int32_t *rhsData = hostDataI32(rhs);
+  for (int64_t idx = 0; idx < lhs->getTotalElements(); ++idx) {
+    lhsData[idx] = static_cast<int32_t>(10 + idx);
+    rhsData[idx] = 1;
+  }
+  rhsData[4] = 0;
+
+  for (BinaryPointwiseMode mode :
+       {BinaryPointwiseMode::DIV, BinaryPointwiseMode::MOD,
+        BinaryPointwiseMode::REM}) {
+    BinaryPointwiseNode node(lhs, rhs, output, mode);
+    Status status = node.execute();
+    EXPECT_FALSE(status.ok());
+    EXPECT_NE(status.message().find("zero RHS"), std::string::npos);
+  }
+}
+
+TEST(BinaryPointwiseNodeTest, RejectsInt32DivRemMinValueByNegativeOne) {
+  auto lhs = makeTensor("lhs", {2, 3}, DataType::INT32);
+  auto rhs = makeTensor("rhs", {2, 3}, DataType::INT32);
+  auto output = makeTensor("output", {2, 3}, DataType::INT32);
+  ASSERT_NE(lhs, nullptr);
+  ASSERT_NE(rhs, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  int32_t *lhsData = hostDataI32(lhs);
+  int32_t *rhsData = hostDataI32(rhs);
+  for (int64_t idx = 0; idx < lhs->getTotalElements(); ++idx) {
+    lhsData[idx] = static_cast<int32_t>(10 + idx);
+    rhsData[idx] = 1;
+  }
+  lhsData[2] = std::numeric_limits<int32_t>::min();
+  rhsData[2] = -1;
+
+  for (BinaryPointwiseMode mode :
+       {BinaryPointwiseMode::DIV, BinaryPointwiseMode::MOD,
+        BinaryPointwiseMode::REM}) {
+    BinaryPointwiseNode node(lhs, rhs, output, mode);
+    Status status = node.execute();
+    EXPECT_FALSE(status.ok());
+    EXPECT_NE(status.message().find("INT32_MIN / -1"), std::string::npos);
+  }
+}
+
+TEST(CompareNodeTest, HandlesInt32Predicates) {
+  auto lhs = makeTensor("lhs", {2, 3}, DataType::INT32);
+  auto rhs = makeTensor("rhs", {2, 3}, DataType::INT32);
+  auto output = makeTensor("output", {2, 3}, DataType::BOOL);
+  ASSERT_NE(lhs, nullptr);
+  ASSERT_NE(rhs, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  const int32_t lhsValues[] = {1, 2, 3, 4, 5, 6};
+  const int32_t rhsValues[] = {1, 3, 2, 4, 7, 0};
+  for (int64_t idx = 0, totalElements = lhs->getTotalElements();
+       idx < totalElements; ++idx) {
+    lhs->hostElement<int32_t>(idx) = lhsValues[idx];
+    rhs->hostElement<int32_t>(idx) = rhsValues[idx];
+  }
+
+  struct Case {
+    Comparator comparator;
+    std::vector<bool> expected;
+  };
+  const std::vector<Case> cases = {
+      {Comparator::eq, {true, false, false, true, false, false}},
+      {Comparator::neq, {false, true, true, false, true, true}},
+      {Comparator::gt, {false, false, true, false, false, true}},
+      {Comparator::ge, {true, false, true, true, false, true}},
+      {Comparator::lt, {false, true, false, false, true, false}},
+      {Comparator::le, {true, true, false, true, true, false}},
+  };
+
+  for (const Case &testCase : cases) {
+    CompareNode node(lhs, rhs, output, testCase.comparator);
+    Status status = node.execute();
+    ASSERT_TRUE(status.ok()) << status.message();
+
+    bool *outputData = hostDataBool(output);
+    ASSERT_EQ(output->getTotalElements(),
+              static_cast<int64_t>(testCase.expected.size()));
+    for (int64_t idx = 0, totalElements = output->getTotalElements();
+         idx < totalElements; ++idx) {
+      EXPECT_EQ(outputData[idx], testCase.expected[idx])
+          << "comparator " << static_cast<int32_t>(testCase.comparator)
+          << " at index " << idx;
+    }
+  }
+}
+
+TEST(CompareNodeTest, HandlesFloatOrderedAndUnorderedPredicates) {
+  auto lhs = makeTensor("lhs", {2, 3}, DataType::FLOAT32);
+  auto rhs = makeTensor("rhs", {2, 3}, DataType::FLOAT32);
+  auto output = makeTensor("output", {2, 3}, DataType::BOOL);
+  ASSERT_NE(lhs, nullptr);
+  ASSERT_NE(rhs, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float lhsValues[] = {1.0f, nan, 3.0f, 4.0f, 5.0f, 6.0f};
+  const float rhsValues[] = {1.0f, 2.0f, nan, 3.0f, 7.0f, 6.0f};
+  for (int64_t idx = 0, totalElements = lhs->getTotalElements();
+       idx < totalElements; ++idx) {
+    lhs->hostElement<float>(idx) = lhsValues[idx];
+    rhs->hostElement<float>(idx) = rhsValues[idx];
+  }
+
+  struct Case {
+    Comparator comparator;
+    std::vector<bool> expected;
+  };
+  const std::vector<Case> cases = {
+      {Comparator::oeq, {true, false, false, false, false, true}},
+      {Comparator::one, {false, false, false, true, true, false}},
+      {Comparator::ogt, {false, false, false, true, false, false}},
+      {Comparator::oge, {true, false, false, true, false, true}},
+      {Comparator::olt, {false, false, false, false, true, false}},
+      {Comparator::ole, {true, false, false, false, true, true}},
+      {Comparator::ueq, {true, true, true, false, false, true}},
+      {Comparator::une, {false, true, true, true, true, false}},
+      {Comparator::ugt, {false, true, true, true, false, false}},
+      {Comparator::uge, {true, true, true, true, false, true}},
+      {Comparator::ult, {false, true, true, false, true, false}},
+      {Comparator::ule, {true, true, true, false, true, true}},
+  };
+
+  for (const Case &testCase : cases) {
+    CompareNode node(lhs, rhs, output, testCase.comparator);
+    Status status = node.execute();
+    ASSERT_TRUE(status.ok()) << status.message();
+
+    bool *outputData = hostDataBool(output);
+    ASSERT_EQ(output->getTotalElements(),
+              static_cast<int64_t>(testCase.expected.size()));
+    for (int64_t idx = 0, totalElements = output->getTotalElements();
+         idx < totalElements; ++idx) {
+      EXPECT_EQ(outputData[idx], testCase.expected[idx])
+          << "comparator " << static_cast<int32_t>(testCase.comparator)
+          << " at index " << idx;
+    }
+  }
+}
+
+TEST(CompareNodeValidationTest, RequiresBoolOutputAndMatchingPredicateKind) {
+  auto floatLhs = makeTensor("floatLhs", {2}, DataType::FLOAT32);
+  auto floatRhs = makeTensor("floatRhs", {2}, DataType::FLOAT32);
+  auto floatOutput = makeTensor("floatOutput", {2}, DataType::FLOAT32);
+  auto boolOutput = makeTensor("boolOutput", {2}, DataType::BOOL);
+  auto intLhs = makeTensor("intLhs", {2}, DataType::INT32);
+  auto intRhs = makeTensor("intRhs", {2}, DataType::INT32);
+  ASSERT_NE(floatLhs, nullptr);
+  ASSERT_NE(floatRhs, nullptr);
+  ASSERT_NE(floatOutput, nullptr);
+  ASSERT_NE(boolOutput, nullptr);
+  ASSERT_NE(intLhs, nullptr);
+  ASSERT_NE(intRhs, nullptr);
+
+  EXPECT_FALSE(CompareNode(floatLhs, floatRhs, floatOutput, Comparator::oeq)
+                   .validate()
+                   .ok());
+  EXPECT_FALSE(CompareNode(floatLhs, floatRhs, boolOutput, Comparator::eq)
+                   .validate()
+                   .ok());
+  EXPECT_FALSE(
+      CompareNode(intLhs, intRhs, boolOutput, Comparator::oeq).validate().ok());
+}
+
+TEST(LogicalPointwiseNodeTest, ChainsLogicalOperationsDirectly) {
+  auto lhs = makeTensor("lhs", {2, 3}, DataType::BOOL);
+  auto rhs = makeTensor("rhs", {2, 3}, DataType::BOOL);
+  auto andResult = makeTensor("andResult", {2, 3}, DataType::BOOL);
+  auto orResult = makeTensor("orResult", {2, 3}, DataType::BOOL);
+  auto notResult = makeTensor("notResult", {2, 3}, DataType::BOOL);
+  auto output = makeTensor("output", {2, 3}, DataType::BOOL);
+  ASSERT_NE(lhs, nullptr);
+  ASSERT_NE(rhs, nullptr);
+  ASSERT_NE(andResult, nullptr);
+  ASSERT_NE(orResult, nullptr);
+  ASSERT_NE(notResult, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  bool *lhsData = hostDataBool(lhs);
+  bool *rhsData = hostDataBool(rhs);
+  const bool lhsValues[] = {false, false, true, true, false, true};
+  const bool rhsValues[] = {false, true, false, true, true, false};
+  for (int64_t idx = 0; idx < lhs->getTotalElements(); ++idx) {
+    lhsData[idx] = lhsValues[idx];
+    rhsData[idx] = rhsValues[idx];
+  }
+
+  Status status =
+      BinaryPointwiseNode(lhs, rhs, andResult, BinaryPointwiseMode::LOGICAL_AND)
+          .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  status =
+      BinaryPointwiseNode(lhs, rhs, orResult, BinaryPointwiseMode::LOGICAL_OR)
+          .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  status =
+      UnaryPointwiseNode(andResult, notResult, UnaryPointwiseMode::LOGICAL_NOT)
+          .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  status = BinaryPointwiseNode(orResult, notResult, output,
+                               BinaryPointwiseMode::LOGICAL_AND)
+               .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  expectBoolData(output, {false, true, true, false, true, true});
+}
+
+TEST(BinarySelectNodeTest, SelectsValuesUsingBoolSelector) {
+  auto selector = makeTensor("selector", {2, 3}, DataType::BOOL);
+  auto lhs = makeTensor("lhs", {2, 3}, DataType::INT32);
+  auto rhs = makeTensor("rhs", {2, 3}, DataType::INT32);
+  auto output = makeTensor("output", {2, 3}, DataType::INT32);
+  ASSERT_NE(selector, nullptr);
+  ASSERT_NE(lhs, nullptr);
+  ASSERT_NE(rhs, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  bool *selectorData = hostDataBool(selector);
+  const bool selectorValues[] = {true, false, true, false, false, true};
+  for (int64_t idx = 0; idx < selector->getTotalElements(); ++idx) {
+    selectorData[idx] = selectorValues[idx];
+    writeValue(lhs, idx, 10.0 + static_cast<double>(idx));
+    writeValue(rhs, idx, 20.0 + static_cast<double>(idx));
+  }
+
+  BinarySelectNode node(selector, lhs, rhs, output);
+  Status status = node.execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  const int32_t expected[] = {10, 21, 12, 23, 24, 15};
+  int32_t *outputData = hostDataI32(output);
+  for (int64_t idx = 0; idx < output->getTotalElements(); ++idx) {
+    EXPECT_EQ(outputData[idx], expected[idx]);
+  }
+}
+
+TEST(SliceNodeTest, SlicesWithStartsLimitsAndStrides) {
+  auto input = makeTensor("input", {4, 5});
+  auto output = makeTensor("output", {2, 2});
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  fillContiguous(input, 0.0f);
+
+  Status status = SliceNode(input, output, /*starts=*/{1, 0}, /*limits=*/{4, 5},
+                            /*sliceStrides=*/{2, 3})
+                      .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  const float expected[] = {5.0f, 8.0f, 15.0f, 18.0f};
+  float *outputData = hostDataFloat(output);
+  for (int64_t idx = 0; idx < output->getTotalElements(); ++idx) {
+    EXPECT_EQ(outputData[idx], expected[idx]);
+  }
+}
+
+TEST(SliceNodeTest, SlicesFusedFloatToBfloatConvertResult) {
+  auto input = makeTensor("input", {1024, 2}, DataType::FLOAT32);
+  auto converted = makeTensor("converted", {1024, 2}, DataType::BFLOAT16);
+  auto output = makeTensor("output", {1, 2}, DataType::BFLOAT16);
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(converted, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  writeValue(input, 0, -0.300781);
+  writeValue(input, 1, 0.204102);
+  for (int64_t idx = 2; idx < input->getTotalElements(); ++idx) {
+    writeValue(input, idx, static_cast<double>(idx));
+  }
+
+  Status status = ConvertNode(input, converted).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  status = SliceNode(converted, output, /*starts=*/{0, 0}, /*limits=*/{1, 2},
+                     /*sliceStrides=*/{1, 1})
+               .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  EXPECT_EQ(roundToDataType(-0.300781, DataType::BFLOAT16),
+            readValue(output, 0));
+  EXPECT_EQ(roundToDataType(0.204102, DataType::BFLOAT16),
+            readValue(output, 1));
+}
+
+TEST(SliceNodeValidationTest, RejectsInvalidSliceParameters) {
+  auto input = makeTensor("input", {4, 5});
+  auto output = makeTensor("output", {2, 2});
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  EXPECT_FALSE(SliceNode(input, output, /*starts=*/{0}, /*limits=*/{2},
+                         /*sliceStrides=*/{1})
+                   .validate()
+                   .ok());
+  EXPECT_FALSE(SliceNode(input, output, /*starts=*/{0, 0}, /*limits=*/{2, 2},
+                         /*sliceStrides=*/{1, 0})
+                   .validate()
+                   .ok());
+  EXPECT_FALSE(SliceNode(input, output, /*starts=*/{0, 0}, /*limits=*/{5, 2},
+                         /*sliceStrides=*/{1, 1})
+                   .validate()
+                   .ok());
+}
+
+TEST(ReshapeNodeTest, PreservesCanonicalLinearOrder) {
+  auto input = makeTensor("input", {2, 3});
+  auto output = makeTensor("output", {3, 2});
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  fillContiguous(input, 0.0f);
+
+  Status status = ReshapeNode(input, output).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  expectFloatData(output, {0.0f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f});
+}
+
+TEST(ReshapeNodeTest, PreservesCanonicalOrderWithStridedOutput) {
+  auto input = makeTensor("input", {2, 3, 4});
+  auto output = makeTensor("output", {4, 6}, {1, 4});
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  fillContiguous(input, 0.0f);
+
+  Status status = ReshapeNode(input, output).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  expectFloatData(output,
+                  {0.0f, 6.0f,  12.0f, 18.0f, 1.0f, 7.0f,  13.0f, 19.0f,
+                   2.0f, 8.0f,  14.0f, 20.0f, 3.0f, 9.0f,  15.0f, 21.0f,
+                   4.0f, 10.0f, 16.0f, 22.0f, 5.0f, 11.0f, 17.0f, 23.0f});
+}
+
+TEST(ReshapeNodeValidationTest, RejectsElementCountMismatch) {
+  auto input = makeTensor("input", {2, 3});
+  auto output = makeTensor("output", {5});
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  EXPECT_FALSE(ReshapeNode(input, output).validate().ok());
+}
+
+TEST(BroadcastNodeTest, BroadcastsUnitDimensions) {
+  auto row = makeTensor("row", {1, 3});
+  auto rowBroadcast = makeTensor("rowBroadcast", {2, 3});
+  ASSERT_NE(row, nullptr);
+  ASSERT_NE(rowBroadcast, nullptr);
+
+  fillContiguous(row, 1.0f);
+  Status status = BroadcastNode(row, rowBroadcast).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  expectFloatData(rowBroadcast, {1.0f, 2.0f, 3.0f, 1.0f, 2.0f, 3.0f});
+
+  auto column = makeTensor("column", {2, 1});
+  auto columnBroadcast = makeTensor("columnBroadcast", {2, 3});
+  ASSERT_NE(column, nullptr);
+  ASSERT_NE(columnBroadcast, nullptr);
+
+  fillContiguous(column, 10.0f);
+  status = BroadcastNode(column, columnBroadcast).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  expectFloatData(columnBroadcast, {10.0f, 10.0f, 10.0f, 11.0f, 11.0f, 11.0f});
+}
+
+TEST(TransposeNodeTest, TransposesMatrixAndPermutesRankThreeTensor) {
+  auto matrixInput = makeTensor("matrixInput", {2, 3});
+  auto matrixOutput = makeTensor("matrixOutput", {3, 2});
+  ASSERT_NE(matrixInput, nullptr);
+  ASSERT_NE(matrixOutput, nullptr);
+
+  fillContiguous(matrixInput, 0.0f);
+
+  Status status =
+      TransposeNode(matrixInput, matrixOutput, /*permutation=*/{1, 0})
+          .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  expectFloatData(matrixOutput, {0.0f, 3.0f, 1.0f, 4.0f, 2.0f, 5.0f});
+
+  auto rankThreeInput = makeTensor("rankThreeInput", {2, 3, 4});
+  auto rankThreeOutput = makeTensor("rankThreeOutput", {4, 2, 3});
+  ASSERT_NE(rankThreeInput, nullptr);
+  ASSERT_NE(rankThreeOutput, nullptr);
+
+  fillContiguous(rankThreeInput, 0.0f);
+
+  status = TransposeNode(rankThreeInput, rankThreeOutput,
+                         /*permutation=*/{2, 0, 1})
+               .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  expectFloatData(rankThreeOutput,
+                  {0.0f,  4.0f,  8.0f,  12.0f, 16.0f, 20.0f, 1.0f,  5.0f,
+                   9.0f,  13.0f, 17.0f, 21.0f, 2.0f,  6.0f,  10.0f, 14.0f,
+                   18.0f, 22.0f, 3.0f,  7.0f,  11.0f, 15.0f, 19.0f, 23.0f});
+}
+
+TEST(TransposeNodeValidationTest, RejectsInvalidPermutationAndOutputShape) {
+  auto input = makeTensor("input", {2, 3, 4});
+  auto output = makeTensor("output", {4, 2, 3});
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  EXPECT_FALSE(
+      TransposeNode(input, output, /*permutation=*/{2, 0}).validate().ok());
+  EXPECT_FALSE(
+      TransposeNode(input, output, /*permutation=*/{2, 0, 0}).validate().ok());
+  EXPECT_FALSE(
+      TransposeNode(input, output, /*permutation=*/{2, 0, 3}).validate().ok());
+
+  auto mismatchedOutput = makeTensor("mismatchedOutput", {3, 2, 4});
+  ASSERT_NE(mismatchedOutput, nullptr);
+  EXPECT_FALSE(TransposeNode(input, mismatchedOutput, /*permutation=*/{2, 0, 1})
+                   .validate()
+                   .ok());
+}
+
+TEST(ReduceNodeTest, HandlesEveryBuiltInMode) {
+  auto input = makeTensor("input", {2, 3});
+  auto output = makeTensor("output", {2, 1});
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  const double inputValues[] = {-2.0, 0.0, 4.0, 3.0, -4.0, 5.0};
+  for (int64_t idx = 0; idx < input->getTotalElements(); ++idx) {
+    writeValue(input, idx, inputValues[idx]);
+  }
+
+  struct Case {
+    ReductionMode mode;
+    std::vector<double> expected;
+  };
+  const std::vector<Case> cases = {
+      {ReductionMode::add, {2.0, 4.0}},
+      {ReductionMode::mul, {0.0, -60.0}},
+      {ReductionMode::min, {-2.0, -4.0}},
+      {ReductionMode::max, {4.0, 5.0}},
+      {ReductionMode::amax, {4.0, 5.0}},
+      {ReductionMode::avg, {2.0 / 3.0, 4.0 / 3.0}},
+      {ReductionMode::norm1, {6.0, 12.0}},
+      {ReductionMode::norm2, {std::sqrt(20.0), std::sqrt(50.0)}},
+      {ReductionMode::mul_no_zeros, {-8.0, -60.0}},
+  };
+
+  for (const Case &testCase : cases) {
+    SCOPED_TRACE(static_cast<int32_t>(testCase.mode));
+    Status status =
+        ReduceNode(input, output, /*dimensions=*/{1}, testCase.mode).execute();
+    ASSERT_TRUE(status.ok()) << status.message();
+
+    for (int64_t idx = 0; idx < output->getTotalElements(); ++idx) {
+      EXPECT_NEAR(readValue(output, idx), testCase.expected[idx],
+                  getAbsTolerance(output->getDataType()));
+    }
+  }
+}
+
+TEST(ReduceNodeTest, SupportsEveryNumericReferenceDataType) {
+  const DataType dataTypes[] = {
+      DataType::FLOAT32,  DataType::FLOAT16, DataType::BFLOAT16,
+      DataType::F8E4M3FN, DataType::F8E5M2,  DataType::DOUBLE,
+      DataType::INT32,    DataType::UINT32,  DataType::INT8,
+      DataType::UINT8,
+  };
+
+  for (DataType dtype : dataTypes) {
+    SCOPED_TRACE(getEnumName(dtype));
+    auto input = makeTensor("input", {2, 3}, dtype);
+    auto output = makeTensor("output", {2, 1}, dtype);
+    ASSERT_NE(input, nullptr);
+    ASSERT_NE(output, nullptr);
+
+    for (int64_t idx = 0; idx < input->getTotalElements(); ++idx) {
+      writeValue(input, idx, static_cast<double>(idx + 1));
+    }
+
+    Status status =
+        ReduceNode(input, output, /*dimensions=*/{1}, ReductionMode::add)
+            .execute();
+    ASSERT_TRUE(status.ok()) << status.message();
+    EXPECT_EQ(readValue(output, 0), roundToDataType(6.0, dtype));
+    EXPECT_EQ(readValue(output, 1), roundToDataType(15.0, dtype));
+  }
+}
+
+TEST(ReduceNodeTest, Uint8AverageUsesWideAccumulator) {
+  auto input = makeTensor("input", {1, 2}, DataType::UINT8);
+  auto output = makeTensor("output", {1, 1}, DataType::UINT8);
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  writeValue(input, 0, 200.0);
+  writeValue(input, 1, 200.0);
+
+  Status status =
+      ReduceNode(input, output, /*dimensions=*/{1}, ReductionMode::avg)
+          .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  EXPECT_EQ(readValue(output, 0), 200.0);
+}
+
+TEST(ReduceNodeTest, ReducesMultipleAxesWithExplicitTensorStrides) {
+  auto input = makeTensor("input", {2, 3, 2}, {1, 4, 2});
+  auto output = makeTensor("output", {1, 3, 1}, {0, 1, 0});
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  for (int64_t idx = 0; idx < input->getTotalElements(); ++idx) {
+    writeValue(input, idx, static_cast<double>(idx + 1));
+  }
+
+  Status status =
+      ReduceNode(input, output, /*dimensions=*/{2, 0}, ReductionMode::add)
+          .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  EXPECT_EQ(readValue(output, 0), 18.0);
+  EXPECT_EQ(readValue(output, 1), 26.0);
+  EXPECT_EQ(readValue(output, 2), 34.0);
+}
+
+TEST(ReduceNodeTest, UsesExplicitOutputStrides) {
+  auto input = makeTensor("input", {2, 3, 2});
+  auto output = makeTensor("output", {2, 1, 2}, {1, 0, 2});
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  for (int64_t idx = 0; idx < input->getTotalElements(); ++idx) {
+    writeValue(input, idx, static_cast<double>(idx + 1));
+  }
+
+  Status status =
+      ReduceNode(input, output, /*dimensions=*/{1}, ReductionMode::add)
+          .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  EXPECT_EQ(readValue(output, 0), 9.0);
+  EXPECT_EQ(readValue(output, 1), 12.0);
+  EXPECT_EQ(readValue(output, 2), 27.0);
+  EXPECT_EQ(readValue(output, 3), 30.0);
+  EXPECT_EQ(hostDataFloat(output)[0], 9.0f);
+  EXPECT_EQ(hostDataFloat(output)[1], 27.0f);
+  EXPECT_EQ(hostDataFloat(output)[2], 12.0f);
+  EXPECT_EQ(hostDataFloat(output)[3], 30.0f);
+}
+
+TEST(ReduceNodeTest, IntegerAverageTruncatesTowardZero) {
+  auto input = makeTensor("input", {1, 3}, DataType::INT32);
+  auto output = makeTensor("output", {1, 1}, DataType::INT32);
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  writeValue(input, 0, -1.0);
+  writeValue(input, 1, -2.0);
+  writeValue(input, 2, 2.0);
+
+  Status status =
+      ReduceNode(input, output, /*dimensions=*/{1}, ReductionMode::avg)
+          .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  EXPECT_EQ(readValue(output, 0), 0.0);
+}
+
+TEST(ReduceNodeValidationTest, RejectsInvalidReductionConfiguration) {
+  auto input = makeTensor("input", {2, 3});
+  auto output = makeTensor("output", {2, 1});
+  auto wrongShape = makeTensor("wrongShape", {2, 2});
+  auto wrongType = makeTensor("wrongType", {2, 1}, DataType::DOUBLE);
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+  ASSERT_NE(wrongShape, nullptr);
+  ASSERT_NE(wrongType, nullptr);
+
+  EXPECT_FALSE(ReduceNode(input, output, /*dimensions=*/{}, ReductionMode::add)
+                   .validate()
+                   .ok());
+  EXPECT_FALSE(ReduceNode(input, output, /*dimensions=*/{2}, ReductionMode::add)
+                   .validate()
+                   .ok());
+  EXPECT_FALSE(
+      ReduceNode(input, output, /*dimensions=*/{1, 1}, ReductionMode::add)
+          .validate()
+          .ok());
+  EXPECT_FALSE(
+      ReduceNode(input, wrongShape, /*dimensions=*/{1}, ReductionMode::add)
+          .validate()
+          .ok());
+  EXPECT_FALSE(
+      ReduceNode(input, wrongType, /*dimensions=*/{1}, ReductionMode::add)
+          .validate()
+          .ok());
+}
+
+TEST(ReduceNodeValidationTest, RejectsUnsupportedModesAndBoolData) {
+  auto floatInput = makeTensor("floatInput", {2, 3});
+  auto floatOutput = makeTensor("floatOutput", {2, 1});
+  auto intInput = makeTensor("intInput", {2, 3}, DataType::INT32);
+  auto intOutput = makeTensor("intOutput", {2, 1}, DataType::INT32);
+  auto boolInput = makeTensor("boolInput", {2, 3}, DataType::BOOL);
+  auto boolOutput = makeTensor("boolOutput", {2, 1}, DataType::BOOL);
+  ASSERT_NE(floatInput, nullptr);
+  ASSERT_NE(floatOutput, nullptr);
+  ASSERT_NE(intInput, nullptr);
+  ASSERT_NE(intOutput, nullptr);
+  ASSERT_NE(boolInput, nullptr);
+  ASSERT_NE(boolOutput, nullptr);
+
+  Status status = ReduceNode(floatInput, floatOutput, /*dimensions=*/{1},
+                             ReductionMode::customize)
+                      .validate();
+  EXPECT_FALSE(status.ok());
+  EXPECT_EQ(status.code(), mlir::nv_tensor_ir::StatusCode::kNotSupported);
+  EXPECT_NE(status.message().find("customize"), std::string::npos);
+
+  status =
+      ReduceNode(intInput, intOutput, /*dimensions=*/{1}, ReductionMode::norm2)
+          .validate();
+  EXPECT_FALSE(status.ok());
+  EXPECT_NE(status.message().find("floating-point"), std::string::npos);
+
+  status =
+      ReduceNode(boolInput, boolOutput, /*dimensions=*/{1}, ReductionMode::add)
+          .validate();
+  EXPECT_FALSE(status.ok());
+  EXPECT_NE(status.message().find("BOOL"), std::string::npos);
+}
+
+TEST(ConcatenateNodeTest, ConcatenatesTwoMatricesAlongColumns) {
+  auto lhs = makeTensor("lhs", {8, 8});
+  auto rhs = makeTensor("rhs", {8, 8});
+  auto output = makeTensor("output", {8, 16});
+  ASSERT_NE(lhs, nullptr);
+  ASSERT_NE(rhs, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  fillContiguous(lhs, 0.0f);
+  fillContiguous(rhs, 1000.0f);
+
+  Status status =
+      ConcatenateNode({lhs, rhs}, output, /*concatDim=*/1).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  float *outputData = hostDataFloat(output);
+  for (int64_t row = 0; row < 8; ++row) {
+    for (int64_t col = 0; col < 16; ++col) {
+      float expected = col < 8
+                           ? static_cast<float>(row * 8 + col)
+                           : 1000.0f + static_cast<float>(row * 8 + (col - 8));
+      EXPECT_EQ(outputData[row * 16 + col], expected);
+    }
+  }
+}
+
+TEST(ConcatenateNodeTest, ConcatenatesUnequalRows) {
+  auto top = makeTensor("top", {2, 3});
+  auto bottom = makeTensor("bottom", {1, 3});
+  auto output = makeTensor("output", {3, 3});
+  ASSERT_NE(top, nullptr);
+  ASSERT_NE(bottom, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  fillContiguous(top, 10.0f);
+  fillContiguous(bottom, 100.0f);
+
+  Status status =
+      ConcatenateNode({top, bottom}, output, /*concatDim=*/0).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  const float expected[] = {10.0f, 11.0f,  12.0f,  13.0f, 14.0f,
+                            15.0f, 100.0f, 101.0f, 102.0f};
+  float *outputData = hostDataFloat(output);
+  for (int64_t idx = 0; idx < output->getTotalElements(); ++idx) {
+    EXPECT_EQ(outputData[idx], expected[idx]);
+  }
+}
+
+TEST(ConcatenateNodeTest, ConcatenatesThreeInputs) {
+  auto first = makeTensor("first", {2, 2});
+  auto second = makeTensor("second", {2, 3});
+  auto third = makeTensor("third", {2, 1});
+  auto output = makeTensor("output", {2, 6});
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  ASSERT_NE(third, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  fillContiguous(first, 0.0f);
+  fillContiguous(second, 100.0f);
+  fillContiguous(third, 200.0f);
+
+  Status status = ConcatenateNode({first, second, third}, output,
+                                  /*concatDim=*/1)
+                      .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  const float expected[] = {0.0f, 1.0f, 100.0f, 101.0f, 102.0f, 200.0f,
+                            2.0f, 3.0f, 103.0f, 104.0f, 105.0f, 201.0f};
+  float *outputData = hostDataFloat(output);
+  for (int64_t idx = 0; idx < output->getTotalElements(); ++idx) {
+    EXPECT_EQ(outputData[idx], expected[idx]);
+  }
+}
+
+TEST(ConcatenateNodeTest, UsesExplicitSourceAndDestinationStrides) {
+  auto lhs = makeTensor("lhs", {2, 2}, {1, 2});
+  auto rhs = makeTensor("rhs", {2, 2}, {1, 2});
+  auto output = makeTensor("output", {2, 4}, {1, 2});
+  ASSERT_NE(lhs, nullptr);
+  ASSERT_NE(rhs, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  fillLogical2D(lhs, 0.0f);
+  fillLogical2D(rhs, 100.0f);
+
+  Status status =
+      ConcatenateNode({lhs, rhs}, output, /*concatDim=*/1).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  for (int64_t row = 0; row < 2; ++row) {
+    for (int64_t col = 0; col < 4; ++col) {
+      float expected = col < 2
+                           ? static_cast<float>(row * 2 + col)
+                           : 100.0f + static_cast<float>(row * 2 + (col - 2));
+      EXPECT_EQ(output->hostElement<float>(row * 4 + col), expected);
+    }
+  }
+}
+
+TEST(ConcatenateNodeValidationTest, RejectsInvalidGraphState) {
+  auto lhs = makeTensor("lhs", {2, 2});
+  auto rhs = makeTensor("rhs", {2, 2});
+  auto output = makeTensor("output", {2, 4});
+  ASSERT_NE(lhs, nullptr);
+  ASSERT_NE(rhs, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  EXPECT_FALSE(ConcatenateNode({}, output, /*concatDim=*/0).validate().ok());
+  EXPECT_FALSE(
+      ConcatenateNode({lhs, rhs}, output, /*concatDim=*/2).validate().ok());
+
+  auto intInput = makeTensor("intInput", {2, 2}, DataType::INT32);
+  ASSERT_NE(intInput, nullptr);
+  EXPECT_FALSE(ConcatenateNode({lhs, intInput}, output, /*concatDim=*/1)
+                   .validate()
+                   .ok());
+
+  auto rankMismatch = makeTensor("rankMismatch", {2, 2, 1});
+  ASSERT_NE(rankMismatch, nullptr);
+  EXPECT_FALSE(ConcatenateNode({lhs, rankMismatch}, output, /*concatDim=*/1)
+                   .validate()
+                   .ok());
+
+  auto shapeMismatch = makeTensor("shapeMismatch", {3, 2});
+  ASSERT_NE(shapeMismatch, nullptr);
+  EXPECT_FALSE(ConcatenateNode({lhs, shapeMismatch}, output, /*concatDim=*/1)
+                   .validate()
+                   .ok());
+}

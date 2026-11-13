@@ -19,6 +19,14 @@ if(TENSOR_IR_INCLUDE_TESTS)
     ${CMAKE_CURRENT_SOURCE_DIR}/lit.cfg.py
   )
 
+  get_property(TENSOR_IR_UNIT_TEST_TARGETS GLOBAL
+    PROPERTY TENSOR_IR_UNIT_TEST_TARGETS)
+  file(WRITE "${TENSOR_IR_BINARY_DIR}/unittests/targets.txt"
+    "${TENSOR_IR_UNIT_TEST_TARGETS}")
+  if(TENSOR_IR_INSTALL_TESTS)
+    install(FILES "${TENSOR_IR_BINARY_DIR}/unittests/targets.txt"
+      DESTINATION test/tensor_ir)
+  endif()
   configure_lit_site_cfg(
     ${CMAKE_CURRENT_SOURCE_DIR}/Unit/lit.site.cfg.py.in
     ${CMAKE_CURRENT_BINARY_DIR}/Unit/lit.site.cfg.py
