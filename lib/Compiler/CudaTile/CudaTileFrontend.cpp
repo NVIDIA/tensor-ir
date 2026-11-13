@@ -525,9 +525,11 @@ static void
 dumpCudaTileIR(mlir::ModuleOp module,
                const ::mlir::nv_tensor_ir::CompilerDebugOptions &debug) {
   if (debug.printCudaTileIR) {
-    llvm::errs() << "// -----// Dumped CudaTile IR //----- //\n";
-    module.print(llvm::errs());
-    llvm::errs() << "\n";
+    for (auto gpuModule : module.getOps<mlir::cuda_tile::ModuleOp>()) {
+      llvm::errs() << "// -----// Dumped CudaTile IR //----- //\n";
+      gpuModule.print(llvm::errs());
+      llvm::errs() << "\n";
+    }
   }
 
   if (debug.dumpCudaTileIRPath.empty()) {
