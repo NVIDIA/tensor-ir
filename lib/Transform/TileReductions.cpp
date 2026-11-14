@@ -1635,7 +1635,8 @@ static LogicalResult stripMineMatmul(RewriterBase &builder, MatmulOp matmul,
   }
 
   Value localResult =
-      MatmulOp::create(builder, loc, resultType, localLhs, localRhs, carried);
+      MatmulOp::create(builder, loc, resultType, localLhs, localRhs, carried,
+                       nullptr, nullptr, matmul.getInputPrecisionAttr());
   setContractionLoopYields(builder, loopNest.loops, localResult);
 
   // 9. Wire yields and replace original MatmulOp.

@@ -50,6 +50,14 @@ def IntegerOverflow : I32EnumAttr<"IntegerOverflow", "integer overflow policy", 
   }];
 }
 
+def InputPrecision : I32EnumAttr<"InputPrecision", "input precision for operations", [
+    I32EnumAttrCase<"IEEE", 0, "ieee">,
+    I32EnumAttrCase<"TF32", 1, "tf32">
+  ]> {
+  let cppNamespace = TensorIR_Dialect.cppNamespace;
+  let genSpecializedAttr = 0;
+}
+
 def TilePaddingZero : I32EnumAttrCase<"Zero", 0, "zero">;
 def TilePaddingNegZero : I32EnumAttrCase<"NegZero", 1, "neg_zero">;
 def TilePaddingNaN : I32EnumAttrCase<"NaN", 2, "nan">;

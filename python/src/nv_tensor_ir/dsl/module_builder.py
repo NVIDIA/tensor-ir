@@ -340,6 +340,7 @@ def _build_node(
             values[rhs],
             left_triangle=_triangle(node.kwargs.get("left_triangle")),
             right_triangle=_triangle(node.kwargs.get("right_triangle")),
+            input_precision=_precision(node.kwargs.get("input_precision")),
             loc=loc,
         )
     else:
@@ -410,6 +411,15 @@ def _triangle(triangle: str | None):
     return {"upper": nv_tensor_ir.Triangle.Upper, "lower": nv_tensor_ir.Triangle.Lower}[
         triangle
     ]
+
+
+def _precision(precision: str | None):
+    if precision is None:
+        return None
+    return {
+        "ieee": nv_tensor_ir.InputPrecision.IEEE,
+        "tf32": nv_tensor_ir.InputPrecision.TF32,
+    }[precision]
 
 
 def _comparator(comparator: object):

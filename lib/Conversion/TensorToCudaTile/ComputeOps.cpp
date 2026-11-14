@@ -1223,6 +1223,18 @@ public:
               : createConstant(rewriter, op.getLoc(), *resultType, int64_t{0}));
     }
 
+    if (op.getInputPrecision() == InputPrecision::TF32) {
+      auto tf32Type = rewriter.getTF32Type();
+      auto lhsType = cuda_tile::TileType::get(lhsShape, tf32Type);
+      auto rhsType = cuda_tile::TileType::get(rhsShape, tf32Type);
+      auto rounding = cuda_tile::RoundingModeAttr::get(
+          getContext(), cuda_tile::RoundingMode::NEAREST_EVEN);
+      operands[0] = cuda_tile::FToFOp::create(rewriter, op->getLoc(), lhsType,
+                                              operands[0], rounding);
+      operands[1] = cuda_tile::FToFOp::create(rewriter, op->getLoc(), rhsType,
+                                              operands[1], rounding);
+    }
+
     Value result;
     if (resultElementType.isFloat()) {
       result = cuda_tile::MmaFOp::create(rewriter, op.getLoc(),

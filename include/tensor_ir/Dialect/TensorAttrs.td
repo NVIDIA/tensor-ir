@@ -37,6 +37,11 @@ def IntegerOverflowAttr
   let assemblyFormat = "`<` $value `>`";
 }
 
+def InputPrecisionAttr
+    : EnumAttr<TensorIR_Dialect, InputPrecision, "input_precision"> {
+  let assemblyFormat = "`<` $value `>`";
+}
+
 class TensorIRAttr<string name, string attrMnemonic, list<Trait> traits=[]> : AttrDef<TensorIR_Dialect, name, traits> {
   let mnemonic = attrMnemonic;
 }

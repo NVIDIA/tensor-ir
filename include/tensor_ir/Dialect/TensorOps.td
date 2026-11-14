@@ -1017,6 +1017,18 @@ def TensorIR_MatmulOp : TensorIR_Op<"matmul", [
     * right_triangle: Same choices and zero-input promise as left_triangle,
       applied to B's logical innermost [K, N] dimensions. Both parameters
       may be set; the K loop uses the intersection of their allowed ranges.
+    * input_precision: Optional `#nv_tensor_ir.input_precision<ieee>` (the
+      default) or `#nv_tensor_ir.input_precision<tf32>`. Controls how f32
+      inputs use tensor cores. Only f32 matmuls (f32 `A`, `B`, and `C`) may
+      use `tf32`; other element types must use `ieee`, which has no effect
+      on them.
+      - `ieee`: f32 operands are multiplied at full f32 precision. Tensor
+        cores do not support this, so the current backend computes the
+        product with FMA instructions, which is much slower.
+      - `tf32`: both `A` and `B` are rounded to tf32 (round-to-nearest-even)
+        before the multiply, so the product can run on tensor cores. The
+        accumulator and result stay f32. This trades input precision for
+        throughput.
 
     The numerical semantics follow CUDA Tile matrix-multiply-accumulate
     operations (`mmaf` and `mmai`) for their supported type combinations.
@@ -1067,7 +1079,8 @@ def TensorIR_MatmulOp : TensorIR_Op<"matmul", [
     Arg<Optional<TensorIR_TensorType>,
         "Optional initial accumulator for Matmul">:$acc,
     OptionalAttr<TriangleAttr>:$left_triangle,
-    OptionalAttr<TriangleAttr>:$right_triangle
+    OptionalAttr<TriangleAttr>:$right_triangle,
+    DefaultValuedAttr<InputPrecisionAttr, "InputPrecision::IEEE">:$input_precision
   );
   let results = (outs
     Arg<TensorIR_TensorType, "Output of Matmul">:$c
@@ -1103,6 +1116,7 @@ def TensorIR_MatmulOp : TensorIR_Op<"matmul", [
   let assemblyFormat = [{
     `(` $a `,` $b `)`
      (`accum` `(` $acc^ `:` type($acc) `)`)?
+    (`input_precision` `=` $input_precision^)?
      prop-dict attr-dict `:`
      `(` type($a) `,` type($b) `)` `->` type($c)
   }];

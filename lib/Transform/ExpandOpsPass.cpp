@@ -68,15 +68,17 @@ public:
 
     auto destType = cvtResType(resElemTy);
 
+    llvm::SmallVector<Value, 3> operands{op.getA(), op.getB()};
     Location loc = op->getLoc();
     Value acc = op.getAcc();
     if (acc) {
       acc = ConvertOp::create(rewriter, loc, acc, destType);
+      operands.push_back(acc);
     }
 
     auto newResTy = RankedTensorType::get(resTy.getShape(), destType);
     auto newOp =
-        MatmulOp::create(rewriter, loc, newResTy, op.getA(), op.getB(), acc);
+        MatmulOp::create(rewriter, loc, newResTy, operands, op->getAttrs());
     auto newCvtOp = ConvertOp::create(rewriter, loc, newOp, resElemTy);
 
     rewriter.replaceAllOpUsesWith(op, newCvtOp);

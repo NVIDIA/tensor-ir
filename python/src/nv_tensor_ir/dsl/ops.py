@@ -1100,6 +1100,7 @@ def matmul(
     dtype: object | None = None,
     left_triangle: str | None = None,
     right_triangle: str | None = None,
+    input_precision: str | None = None,
 ) -> TracedTensor:
     """Multiply tensors, optionally declaring triangular operands.
 
@@ -1110,4 +1111,6 @@ def matmul(
     """
     lhs_tensor = _ensure_traced(lhs, "matmul")
     rhs_tensor = _ensure_traced(rhs, "matmul")
-    return _trace_matmul(lhs_tensor, rhs_tensor, dtype, left_triangle, right_triangle)
+    return _trace_matmul(
+        lhs_tensor, rhs_tensor, dtype, left_triangle, right_triangle, input_precision
+    )

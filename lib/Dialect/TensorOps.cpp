@@ -1722,6 +1722,17 @@ LogicalResult MatmulOp::verify() {
               "got "
            << getAcc().getType() << " and " << getC().getType();
   }
+
+  if (getInputPrecision() == InputPrecision::TF32) {
+    auto isF32 = [](TypedValue<RankedTensorType> type) -> bool {
+      return type.getType().getElementType().isF32();
+    };
+    if (!(isF32(getA()) && isF32(getB()) && isF32(getC()))) {
+      return emitOpError() << "tf32 input precision can be used only with f32 "
+                              "element data type";
+    }
+  }
+
   return success();
 }
 

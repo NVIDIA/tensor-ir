@@ -590,17 +590,24 @@ def _matmul(
     result_dtype: object | None = None,
     left_triangle: str | None = None,
     right_triangle: str | None = None,
+    input_precision: str | None = None,
 ) -> TracedTensor:
     if left_triangle is not None and left_triangle not in ("upper", "lower"):
         raise ValueError("left_triangle must be 'upper', 'lower', or None")
     if right_triangle is not None and right_triangle not in ("upper", "lower"):
         raise ValueError("right_triangle must be 'upper', 'lower', or None")
+    if input_precision is not None and input_precision not in ("ieee", "tf32"):
+        raise ValueError("input_precision must be 'ieee', 'tf32', or None")
     return lhs._graph.add_node(
         NodeKind.MATMUL,
         "matmul",
         (lhs._id, rhs._id),
         _matmul_result_info(lhs, rhs, result_dtype),
-        kwargs={"left_triangle": left_triangle, "right_triangle": right_triangle},
+        kwargs={
+            "left_triangle": left_triangle,
+            "right_triangle": right_triangle,
+            "input_precision": input_precision,
+        },
     )
 
 

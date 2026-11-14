@@ -113,3 +113,15 @@ nv_tensor_ir.graph @matmul_dynamic_and_unit(%a: tensor<?x3x5xf32>, %b: tensor<1x
   %result = matmul(%a, %b) : (tensor<?x3x5xf32>, tensor<1x5x7xf32>) -> tensor<?x3x7xf32>
   results %result : tensor<?x3x7xf32>
 }
+
+// -----
+
+nv_tensor_ir.graph @matmulTf32InputPrecisionWithF16(
+  %a: tensor<16x32xf16>,
+  %b: tensor<32x8xf16>
+) -> tensor<16x8xf16> {
+  // expected-error@below {{tf32 input precision can be used only with f32 element data type}}
+  %result = matmul(%a, %b) input_precision = <tf32>
+      : (tensor<16x32xf16>, tensor<32x8xf16>) -> tensor<16x8xf16>
+  results %result : tensor<16x8xf16>
+}

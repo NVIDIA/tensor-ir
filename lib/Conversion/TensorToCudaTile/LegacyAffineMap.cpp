@@ -3288,6 +3288,19 @@ public:
 
     Value mmaResTile;
     if (isFloat) {
+      if (matmulOp.getInputPrecision() == InputPrecision::TF32) {
+        auto tf32Type = rewriter.getTF32Type();
+        auto aType = cuda_tile::TileType::get(
+            cast<cuda_tile::TileType>(aTile.getType()).getShape(), tf32Type);
+        auto bType = cuda_tile::TileType::get(
+            cast<cuda_tile::TileType>(bTile.getType()).getShape(), tf32Type);
+        auto rounding = cuda_tile::RoundingModeAttr::get(
+            getContext(), cuda_tile::RoundingMode::NEAREST_EVEN);
+        aTile = cuda_tile::FToFOp::create(rewriter, matmulOp.getLoc(), aType,
+                                          aTile, rounding);
+        bTile = cuda_tile::FToFOp::create(rewriter, matmulOp.getLoc(), bType,
+                                          bTile, rounding);
+      }
       mmaResTile = cuda_tile::MmaFOp::create(rewriter, matmulOp.getLoc(), aTile,
                                              bTile, accTile);
     } else {

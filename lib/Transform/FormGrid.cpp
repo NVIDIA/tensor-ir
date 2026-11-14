@@ -1955,7 +1955,8 @@ private:
     }
     auto tiledMatmul = MatmulOp::create(
         builder, matmul.getLoc(), mmaResultType, lhs, rhs, Value{},
-        matmul.getLeftTriangleAttr(), matmul.getRightTriangleAttr());
+        matmul.getLeftTriangleAttr(), matmul.getRightTriangleAttr(),
+        matmul.getInputPrecisionAttr());
     tiledMatmul->setAttr("nv_tensor_ir.contraction_shape",
                          builder.getDenseI64ArrayAttr(plan.contractionShape));
     tiledMatmul->setAttr("nv_tensor_ir.lhs_source_shape",
