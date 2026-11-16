@@ -98,6 +98,9 @@ public:
     return outputTensors;
   }
 
+  /// Name of the nv_tensor_ir.graph the tensors were built from.
+  llvm::StringRef getGraphName() const { return graphName; }
+
   /// Fill all input tensors with deterministic random data from \p seed.
   ///
   /// \returns Status::Ok() if every input tensor is initialized. Returns an
@@ -163,6 +166,7 @@ private:
   /// Map from tensor name to SimplifiedTensor
   std::map<std::string, std::shared_ptr<SimplifiedTensor>> tensors;
 
+  std::string graphName;
   std::vector<std::shared_ptr<SimplifiedTensor>> inputTensors;
   std::vector<std::shared_ptr<SimplifiedTensor>> outputTensors;
 

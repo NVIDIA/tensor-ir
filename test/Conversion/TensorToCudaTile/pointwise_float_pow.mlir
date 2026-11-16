@@ -1,6 +1,6 @@
-// RUN: tensor_ir-opt -tir-expand-ops -discover-iteration-space-info -convert-tensor-to-cuda-tile="codegen-strategy=affine_map target-bytecode-version=13.3" -split-input-file %s | FileCheck %s --check-prefixes=CHECK,V13_3
+// RUN: tensor_ir-opt -tir-expand-ops -discover-iteration-space-info -convert-tensor-to-cuda-tile="target-bytecode-version=13.3" -split-input-file %s | FileCheck %s --check-prefixes=CHECK,V13_3
 // RUN: tensor_ir-opt -layout-propagation-pipeline="bytecode-version=13.3" -split-input-file %s | FileCheck %s --check-prefixes=CHECK,V13_3
-// RUN: tensor_ir-opt -tir-expand-ops -discover-iteration-space-info -convert-tensor-to-cuda-tile="codegen-strategy=affine_map target-bytecode-version=13.4" -split-input-file %s | FileCheck %s --check-prefixes=CHECK,V13_4
+// RUN: tensor_ir-opt -tir-expand-ops -discover-iteration-space-info -convert-tensor-to-cuda-tile="target-bytecode-version=13.4" -split-input-file %s | FileCheck %s --check-prefixes=CHECK,V13_4
 // RUN: tensor_ir-opt -layout-propagation-pipeline="bytecode-version=13.4" -split-input-file %s | FileCheck %s --check-prefixes=CHECK,V13_4
 
 // Signed integer exponents use fpowi starting with bytecode 13.4.

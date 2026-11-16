@@ -51,26 +51,8 @@ std::string CompilerInvocation::toShaderNameSuffix() const {
   return os.str();
 }
 
-namespace {
-bool supportsNativeHostCodegen(const CompilerInvocation &options) {
-  bool ossCudaTile =
-      options.codegen.compilerBackend == CompilerBackend::Auto ||
-      options.codegen.compilerBackend == CompilerBackend::CudaTile;
-  return ossCudaTile && options.cudaTile.codegenStrategy ==
-                            CudaTileCodegenStrategy::LayoutPropagation;
-}
-} // namespace
-
-HostTarget CompilerInvocation::getEffectiveHostTarget() const {
-  if (codegen.hostTarget != HostTarget::Auto) {
-    return codegen.hostTarget;
-  }
-  return supportsNativeHostCodegen(*this) ? HostTarget::Native
-                                          : HostTarget::Interpreter;
-}
-
 Status CompilerInvocation::validate() const {
-  TIR_ASSIGN_OR_RETURN(auto remarks, resolveRemarkFilters(optimizationRemarks));
+  TIR_RETURN_IF_ERROR(resolveRemarkFilters(optimizationRemarks).status());
   FailureOr<SmTarget> target = getKernelSmTarget();
   if (failed(target)) {
     return Status::InvalidArgument("Invalid target SM '" +
@@ -79,13 +61,6 @@ Status CompilerInvocation::validate() const {
 
   if (auto error = validateComponents()) {
     return Status::InvalidArgument(*error);
-  }
-
-  if (codegen.hostTarget == HostTarget::Native &&
-      !supportsNativeHostCodegen(*this)) {
-    return Status::InvalidArgument(
-        "host-target=native requires layout propagation with the OSS "
-        "CUDA Tile backend");
   }
 
   FailureOr<ComputeCapability> codegenTarget = getCodegenComputeCapability();

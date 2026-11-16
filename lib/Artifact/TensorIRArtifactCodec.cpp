@@ -7,14 +7,12 @@
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include "flatbuffers/flatbuffers.h"
 
 using mlir::FailureOr;
 using mlir::nv_tensor_ir::ArchPortability;
-using mlir::nv_tensor_ir::PersistenceMode;
 using mlir::nv_tensor_ir::SmTarget;
 using mlir::nv_tensor_ir::Status;
 using mlir::nv_tensor_ir::StatusOr;
@@ -42,7 +40,7 @@ static_assert(static_cast<uint8_t>(schema::ElementType::UI64) == 14);
 static_assert(static_cast<uint8_t>(schema::ElementType::F4E2M1FN) == 15);
 static_assert(static_cast<uint8_t>(schema::ElementType::F8E8M0FNU) == 16);
 
-constexpr uint32_t kTensorIRArtifactVersion = 4;
+constexpr uint32_t kTensorIRArtifactVersion = 5;
 
 schema::ArchPortability toSchema(ArchPortability portability) {
   switch (portability) {
@@ -56,16 +54,6 @@ schema::ArchPortability toSchema(ArchPortability portability) {
   llvm_unreachable("unrecognized ArchPortability");
 }
 
-schema::Persistence toSchema(PersistenceMode mode) {
-  switch (mode) {
-  case PersistenceMode::None:
-    return schema::Persistence::None;
-  case PersistenceMode::Static:
-    return schema::Persistence::Static;
-  }
-  llvm_unreachable("unrecognized PersistenceMode");
-}
-
 StatusOr<ArchPortability> fromSchema(schema::ArchPortability portability) {
   switch (portability) {
   case schema::ArchPortability::Portable:
@@ -77,17 +65,6 @@ StatusOr<ArchPortability> fromSchema(schema::ArchPortability portability) {
   }
   return Status::InvalidArgument(
       "serialized TensorIRArtifact has an invalid arch portability");
-}
-
-StatusOr<PersistenceMode> fromSchema(schema::Persistence persistence) {
-  switch (persistence) {
-  case schema::Persistence::None:
-    return PersistenceMode::None;
-  case schema::Persistence::Static:
-    return PersistenceMode::Static;
-  }
-  return Status::InvalidArgument(
-      "serialized TensorIRArtifact has an invalid persistence mode");
 }
 
 /// schema::ElementType mirrors ElementType 1:1 (see Artifact.fbs), so this is
@@ -225,73 +202,53 @@ public:
 
   ::flatbuffers::Offset<schema::TensorIRArtifact>
   encode(const TensorIRArtifact &artifact) {
-    const KernelMetadata &argLayout = artifact.argLayout;
-
-    llvm::SmallVector<::flatbuffers::Offset<void>> argOffsets;
-    llvm::SmallVector<schema::ArgDesc> argKinds;
-    argOffsets.reserve(argLayout.args.size());
-    argKinds.reserve(argLayout.args.size());
-    for (const ArgDesc &desc : argLayout.args) {
-      schema::ArgDesc kind;
-      argOffsets.push_back(encodeArgDesc(desc, kind));
-      argKinds.push_back(kind);
-    }
-    auto args = builder_.CreateVector(argOffsets.data(), argOffsets.size());
-    auto argsType = builder_.CreateVector(argKinds.data(), argKinds.size());
-    llvm::SmallVector<::flatbuffers::Offset<schema::KernelMetadata>> metadata;
-    if (artifact.deviceImage) {
-      auto tileSizes = builder_.CreateVector(argLayout.tileSizes.data(),
-                                             argLayout.tileSizes.size());
-      auto gridShape = builder_.CreateVector(argLayout.gridShape.data(),
-                                             argLayout.gridShape.size());
-      auto gridShapeDimMapping =
-          builder_.CreateVector(argLayout.gridShapeDimMapping.data(),
-                                argLayout.gridShapeDimMapping.size());
-
-      std::optional<schema::GridDimensions> staticGridStruct;
-      if (artifact.staticGrid) {
-        staticGridStruct.emplace((*artifact.staticGrid)[0],
-                                 (*artifact.staticGrid)[1],
-                                 (*artifact.staticGrid)[2]);
+    std::vector<::flatbuffers::Offset<schema::Kernel>> kernelOffsets;
+    for (const Kernel &kernel : artifact.kernels) {
+      std::optional<schema::GridDimensions> staticGrid;
+      if (kernel.staticGrid) {
+        staticGrid.emplace((*kernel.staticGrid)[0], (*kernel.staticGrid)[1],
+                           (*kernel.staticGrid)[2]);
       }
-
-      metadata.push_back(schema::CreateKernelMetadata(
-          builder_, builder_.CreateString(artifact.funcName), argsType, args,
-          tileSizes, argLayout.numInputs, argLayout.gridShapeTensorIdx,
-          gridShape, gridShapeDimMapping, toSchema(argLayout.persistence),
-          argLayout.smCount, argLayout.occupancy,
-          staticGridStruct ? &*staticGridStruct : nullptr, artifact.usesPDL_));
+      kernelOffsets.push_back(schema::CreateKernel(
+          builder_, builder_.CreateString(kernel.name), kernel.usesPDL,
+          staticGrid ? &*staticGrid : nullptr));
     }
-
-    // The entrypoint signature is retained even without a device kernel.
-    auto kernelNameOffset = builder_.CreateString(artifact.kernelName);
-    auto entrypoint = schema::CreateEntrypoint(
-        builder_, builder_.CreateString(artifact.entrypointName),
-        argLayout.numInputs, argsType, args);
-    auto kernels = builder_.CreateVector(metadata.data(), metadata.size());
-    auto entrypoints = builder_.CreateVector(&entrypoint, 1);
+    std::vector<::flatbuffers::Offset<schema::Entrypoint>> entrypointOffsets;
+    for (const Entrypoint &entrypoint : artifact.entrypoints) {
+      std::vector<::flatbuffers::Offset<void>> offsets;
+      std::vector<schema::ArgDesc> kinds;
+      for (const ArgDesc &desc : entrypoint.args) {
+        schema::ArgDesc kind;
+        offsets.push_back(encodeArgDesc(desc, kind));
+        kinds.push_back(kind);
+      }
+      auto args = builder_.CreateVector(offsets);
+      auto argsType = builder_.CreateVector(kinds);
+      entrypointOffsets.push_back(schema::CreateEntrypoint(
+          builder_, builder_.CreateString(entrypoint.name), argsType, args));
+    }
+    auto moduleNameOffset = builder_.CreateString(artifact.moduleName);
+    auto kernels = builder_.CreateVector(kernelOffsets);
+    auto entrypoints = builder_.CreateVector(entrypointOffsets);
 
     schema::SmTarget archStruct(artifact.arch.getComputeCapabilityVersion(),
                                 toSchema(artifact.arch.getPortability()));
-    schema::DeviceModule imageType = schema::DeviceModule::NONE;
-    ::flatbuffers::Offset<void> image;
-    if (artifact.deviceImage) {
-      image = encodeDeviceImage(*artifact.deviceImage, imageType);
-    }
+    schema::DeviceModule binaryType;
+    auto binaryOffset = encodeDeviceImage(artifact.binary, binaryType);
 
     ::flatbuffers::Offset<schema::HostModule> hostModule;
-    if (artifact.hostModule) {
-      const auto &host = *artifact.hostModule;
+    {
+      const auto &host = artifact.hostModule;
       auto bytes = builder_.CreateVector(
           reinterpret_cast<const uint8_t *>(host.bytes.data()),
           host.bytes.size());
-      hostModule = schema::CreateHostModule(builder_, host.abiVersion, bytes,
+      hostModule = schema::CreateHostModule(builder_, bytes,
                                             builder_.CreateString(host.triple));
     }
 
     return schema::CreateTensorIRArtifact(
-        builder_, kTensorIRArtifactVersion, kernelNameOffset, &archStruct,
-        imageType, image, kernels, hostModule, entrypoints,
+        builder_, kTensorIRArtifactVersion, moduleNameOffset, &archStruct,
+        binaryType, binaryOffset, kernels, hostModule, entrypoints,
         builder_.CreateString(artifact.getRemarks().str()));
   }
 
@@ -400,83 +357,37 @@ decodeTensorIRArtifact(const schema::TensorIRArtifact &payload) {
                                 std::to_string(payload.version()) +
                                 " is not supported");
   }
-  bool hasDeviceImage =
-      payload.device_module_type() != schema::DeviceModule::NONE;
-  if (payload.kernels()->size() != (hasDeviceImage ? 1u : 0u) ||
-      payload.entrypoints()->size() != 1) {
-    return Status::NotSupported(
-        "serialized TensorIRArtifact must have one entrypoint and one kernel "
-        "per device image");
-  }
-  std::optional<HostModule> hostModule;
-  if (const auto *host = payload.host_module()) {
-    hostModule = HostModule{llvm::SmallVector<char, 0>(host->bytes()->begin(),
-                                                       host->bytes()->end()),
-                            host->abi_version(), host->triple()->str()};
-  }
-  const schema::KernelMetadata *metadata =
-      hasDeviceImage ? payload.kernels()->Get(0) : nullptr;
-  const schema::Entrypoint *entrypoint = payload.entrypoints()->Get(0);
-  if (entrypoint->name()->size() == 0) {
+  const auto *host = payload.host_module();
+  if (!host) {
     return Status::InvalidArgument(
-        "serialized TensorIRArtifact has an empty entrypoint name");
+        "serialized TensorIRArtifact requires a host module");
   }
-  KernelMetadataBuilder builder;
-  if (const auto *args = metadata ? metadata->args() : entrypoint->args()) {
-    const auto *argTypes =
-        metadata ? metadata->args_type() : entrypoint->args_type();
-    builder.args.reserve(args->size());
-    for (::flatbuffers::uoffset_t i = 0; i < args->size(); ++i) {
-      TIR_ASSIGN_OR_RETURN(ArgDesc desc,
-                           decodeArgDesc(argTypes->Get(i), args->Get(i)));
-      builder.args.push_back(std::move(desc));
+  HostModule hostModule{
+      llvm::SmallVector<char, 0>(host->bytes()->begin(), host->bytes()->end()),
+      host->triple()->str()};
+  std::vector<Kernel> kernels;
+  for (const schema::Kernel *metadata : *payload.kernels()) {
+    std::optional<std::array<int32_t, 3>> staticGrid;
+    if (const schema::GridDimensions *grid = metadata->static_grid()) {
+      staticGrid = {grid->x(), grid->y(), grid->z()};
     }
+    kernels.push_back(
+        Kernel{metadata->name()->str(), metadata->uses_pdl(), staticGrid});
   }
-  builder.numInputs =
-      metadata ? metadata->num_inputs() : entrypoint->num_inputs();
-  if (metadata) {
-    if (const auto *tileSizes = metadata->tile_sizes()) {
-      builder.tileSizes.assign(tileSizes->begin(), tileSizes->end());
-    }
-    builder.gridShapeTensorIdx = metadata->grid_shape_tensor_idx();
-    if (const auto *gridShape = metadata->grid_shape()) {
-      builder.gridShape.assign(gridShape->begin(), gridShape->end());
-    }
-    if (const auto *dimMapping = metadata->grid_shape_dim_mapping()) {
-      builder.gridShapeDimMapping.assign(dimMapping->begin(),
-                                         dimMapping->end());
-    }
-    TIR_ASSIGN_OR_RETURN(builder.persistence,
-                         fromSchema(metadata->persistence()));
-    builder.smCount = metadata->sm_count();
-    builder.occupancy = metadata->occupancy();
-  }
-  TIR_ASSIGN_OR_RETURN(KernelMetadata argLayout,
-                       KernelMetadata::create(std::move(builder)));
-
-  if (metadata) {
-    // The current runtime passes entrypoint arguments directly to the kernel.
-    if (entrypoint->num_inputs() != argLayout.numInputs ||
-        (entrypoint->args() ? entrypoint->args()->size() : 0) !=
-            argLayout.args.size()) {
-      return Status::InvalidArgument("serialized TensorIRArtifact entrypoint "
-                                     "and kernel signatures differ");
-    }
-    for (::flatbuffers::uoffset_t i = 0; i < argLayout.args.size(); ++i) {
-      TIR_ASSIGN_OR_RETURN(ArgDesc desc,
-                           decodeArgDesc(entrypoint->args_type()->Get(i),
-                                         entrypoint->args()->Get(i)));
-      if (!(desc == argLayout.args[i])) {
-        return Status::InvalidArgument("serialized TensorIRArtifact entrypoint "
-                                       "and kernel signatures differ");
+  std::vector<Entrypoint> entrypoints;
+  for (const schema::Entrypoint *entrypoint : *payload.entrypoints()) {
+    std::vector<ArgDesc> args;
+    if (const auto *values = entrypoint->args()) {
+      for (::flatbuffers::uoffset_t index = 0; index < values->size();
+           ++index) {
+        TIR_ASSIGN_OR_RETURN(ArgDesc desc,
+                             decodeArgDesc(entrypoint->args_type()->Get(index),
+                                           values->Get(index)));
+        args.push_back(std::move(desc));
       }
     }
-  }
-
-  std::optional<std::array<int32_t, 3>> staticGrid;
-  if (const schema::GridDimensions *grid =
-          metadata ? metadata->static_grid() : nullptr) {
-    staticGrid = {grid->x(), grid->y(), grid->z()};
+    entrypoints.push_back(
+        Entrypoint{entrypoint->name()->str(), std::move(args)});
   }
 
   const schema::SmTarget *archStruct = payload.arch();
@@ -493,20 +404,13 @@ decodeTensorIRArtifact(const schema::TensorIRArtifact &payload) {
         "serialized TensorIRArtifact has an invalid compute target");
   }
 
-  std::optional<DeviceImage> deviceImage;
-  if (hasDeviceImage || payload.device_module()) {
-    TIR_ASSIGN_OR_RETURN(deviceImage,
-                         decodeDeviceImage(payload.device_module_type(),
-                                           payload.device_module()));
-  }
-
-  std::string funcName = metadata ? metadata->name()->str() : std::string();
-  std::string kernelName = payload.module_name()->str();
+  TIR_ASSIGN_OR_RETURN(
+      DeviceImage binary,
+      decodeDeviceImage(payload.device_module_type(), payload.device_module()));
 
   return TensorIRArtifact::create(
-      std::move(kernelName), std::move(funcName), std::move(deviceImage), *arch,
-      std::move(argLayout), staticGrid, metadata && metadata->uses_pdl(),
-      std::move(hostModule), entrypoint->name()->str(),
+      payload.module_name()->str(), std::move(binary), *arch,
+      std::move(kernels), std::move(entrypoints), std::move(hostModule),
       payload.remarks_yaml() ? payload.remarks_yaml()->str() : std::string());
 }
 
@@ -554,44 +458,6 @@ serializeArtifact(const TensorIRArtifact &artifact) {
   schema::FinishTensorIRArtifactBuffer(builder, payload);
   return std::unique_ptr<llvm::MemoryBuffer>(
       std::make_unique<FlatBufferMemoryBuffer>(builder.Release()));
-}
-
-Status saveArtifact(const TensorIRArtifact &artifact, llvm::raw_ostream &os) {
-  StatusOr<std::unique_ptr<llvm::MemoryBuffer>> bytes =
-      serializeArtifact(artifact);
-  TIR_RETURN_IF_ERROR(bytes.status());
-  os << (*bytes)->getBuffer();
-  return Status::Ok();
-}
-
-Status saveArtifact(const TensorIRArtifact &artifact, llvm::StringRef path) {
-  std::error_code ec;
-  llvm::raw_fd_ostream out(path, ec, llvm::sys::fs::OF_None);
-  if (ec) {
-    return Status::InvalidArgument("failed to open '" + path.str() +
-                                   "' for writing: " + ec.message());
-  }
-  TIR_RETURN_IF_ERROR(saveArtifact(artifact, out));
-  out.flush();
-  if (out.has_error()) {
-    // raw_fd_ostream's destructor treats an unacknowledged error as fatal;
-    // clear it now that we've captured it in the returned Status.
-    out.clear_error();
-    return Status::InvalidArgument("failed to write to '" + path.str() + "'");
-  }
-  return Status::Ok();
-}
-
-StatusOr<std::unique_ptr<TensorIRArtifact>> loadArtifact(llvm::StringRef path) {
-  // getFileOrSTDIN (not getFile): matches saveArtifact's path overload,
-  // where raw_fd_ostream already treats "-" as stdout.
-  auto bufferOrErr = llvm::MemoryBuffer::getFileOrSTDIN(path);
-  if (!bufferOrErr) {
-    return Status::InvalidArgument(
-        "failed to open '" + path.str() +
-        "' for reading: " + bufferOrErr.getError().message());
-  }
-  return deserializeArtifact((*bufferOrErr)->getMemBufferRef());
 }
 
 } // namespace tensor_ir::rt

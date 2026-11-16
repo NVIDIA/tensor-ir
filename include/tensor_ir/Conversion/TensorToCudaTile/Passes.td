@@ -13,44 +13,37 @@ def TensorToCudaTileConversionPass : Pass<"convert-tensor-to-cuda-tile", "mlir::
   let description = [{
     Lower TensorIR programs to the `cuda_tile` dialect.
 
-    Two codegen strategies (controlled by `codegen-strategy`):
-      - `layout_propagation` (default): lowers destination-passing
-        `func.func` operations marked `gpu.kernel` inside `gpu.module`
-        operations. Run grid formation, strip-mining, and outlining before this
-        pass. Retained host wrappers and their staging `gpu.launch_func`
-        operations are consumed before kernel conversion; the emptied GPU
-        modules and `gpu.container_module` attribute are then removed. Analysis
-        attributes and `nv_tensor_ir.graph` are consumed or rejected at this
-        boundary.
-      - `affine_map`: uses affine maps per op; `tile-size` is interpreted
-        directly from the pass option.
+    The input selects the codegen strategy:
+      - A module without `nv_tensor_ir.graph` operations holds a tiled program
+        that layout propagation formed: destination-passing `func.func`
+        operations marked `gpu.kernel` inside `gpu.module` operations. Run grid
+        formation, strip-mining, and outlining before this pass. Retained host
+        wrappers and their staging `gpu.launch_func` operations become
+        `nv_tensor_ir.launch` operations referencing CUDA Tile entries; the GPU
+        modules and `gpu.container_module` attribute are removed. Analysis
+        attributes are rejected at this boundary.
+      - `nv_tensor_ir.graph` operations lower with affine maps per op;
+        `tile-size` is interpreted directly from the pass option. Native host
+        dispatch is emitted from the same resolved iteration-space dimensions
+        as the device code.
 
     Option groups by strategy:
       - Always read: `num-ctas`, `occupancy`, `num-warps`, `target-bytecode-version`.
-      - `affine_map`-only: `tile-size`, `persistence`, and `sm-count`.
+      - Graphs only: `tile-size`, `persistence`, and `sm-count`.
       - Tiling, reduction strip-mining, and layout-path persistence are owned by
         the preceding formation passes.
   }];
   let dependentDialects = [
     "mlir::cuda_tile::CudaTileDialect",
+    "mlir::nv_tensor_ir::TensorIRDialect",
+    "mlir::arith::ArithDialect",
+    "mlir::func::FuncDialect",
+    "mlir::memref::MemRefDialect",
   ];
   let options = [
     Option<"targetBytecodeVersion", "target-bytecode-version", "std::string",
            /*default=*/"\"default\"",
            "CUDA Tile bytecode target: default, current, compatibility, or a dotted version.">,
-    Option<"codegen_strategy", "codegen-strategy",
-           "mlir::nv_tensor_ir::CudaTileCodegenStrategy",
-           /*default=*/"mlir::nv_tensor_ir::CudaTileCodegenStrategy::LayoutPropagation",
-           "Which codegen strategy to use.",
-           [{llvm::cl::values(
-               clEnumValN(mlir::nv_tensor_ir::CudaTileCodegenStrategy::AffineMap,
-                          "affine_map",
-                          "Per-op affine-map codegen."),
-               clEnumValN(mlir::nv_tensor_ir::CudaTileCodegenStrategy::LayoutPropagation,
-                          "layout_propagation",
-                          "Lower an explicitly formed and outlined TensorIR "
-                          "tiled program (default).")
-           )}]>,
     Option<"num_ctas", "num-ctas", "int32_t", /*default=*/"1",
            "Number of CTAs per cluster (CGA). Used to set num_cta_in_cga in "
            "cuda_tile.entry optimization_hints.">,

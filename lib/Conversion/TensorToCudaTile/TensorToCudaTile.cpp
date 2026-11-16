@@ -7,8 +7,10 @@
 #include "tensor_ir/Options/BytecodeVersionOptions.h"
 #include "tensor_ir/Options/Options.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 
 #include "llvm/Support/Debug.h"
@@ -60,11 +62,7 @@ public:
                    << static_cast<int>(
                           static_cast<PersistenceMode>(persistence))
                    << "\n"
-                   << "  sm_count: " << sm_count << "\n"
-                   << "  codegen_strategy: "
-                   << static_cast<int>(static_cast<CudaTileCodegenStrategy>(
-                          codegen_strategy))
-                   << "\n";
+                   << "  sm_count: " << sm_count << "\n";
     });
 
     // Verify the pass options and the IR state.
@@ -85,17 +83,9 @@ public:
     bool enableExperimentalCudaTileOps = false;
     int32_t minCTAsPerSM = 1;
 
-    const bool useLayoutPropagation =
-        codegen_strategy == CudaTileCodegenStrategy::LayoutPropagation;
-    if (useLayoutPropagation) {
-      if (!getOperation().getOps<GraphOp>().empty()) {
-        getOperation()->emitError(
-            "layout-propagation conversion requires the outlined gpu.kernel "
-            "form; run tir-bufferize, tir-form-grid, "
-            "tir-tile-reductions, and outline-tensor-ir-kernel "
-            "first");
-        return signalPassFailure();
-      }
+    // Graphs lower with the affine-map strategy. Without graphs, the module
+    // holds a tiled program that layout propagation formed and outlined.
+    if (getOperation().getOps<GraphOp>().empty()) {
       if (failed(rejectLayoutAnalysisAttributes())) {
         return signalPassFailure();
       }
@@ -154,14 +144,11 @@ public:
     cudaTileOptions.occupancy = occupancy;
     cudaTileOptions.smCount = sm_count;
     cudaTileOptions.persistenceMode = persistence;
-    cudaTileOptions.codegenStrategy = codegen_strategy;
+    cudaTileOptions.codegenStrategy = CudaTileCodegenStrategy::AffineMap;
     std::unique_ptr<tensor_to_cuda_tile::AffineMapConversionState> state =
         tensor_to_cuda_tile::createAffineMapConversionState(ctx, codegenOptions,
                                                             cudaTileOptions);
 
-    // Preserve the affine path's automatically resolved tile for backends that
-    // run analysis and conversion as a single pipeline.
-    SmallVector<int32_t> resolvedTileSize;
     // Convert all graph operations.
     auto result = getOperation()->walk([&](GraphOp graphOp) {
       LLVM_DEBUG(llvm::dbgs() << "Converting graph operation: "
@@ -169,23 +156,10 @@ public:
       if (failed(state->start(graphOp))) {
         return WalkResult::interrupt();
       }
-      if (resolvedTileSize.empty()) {
-        ArrayRef<int64_t> resolved = state->getResolvedTileSize();
-        resolvedTileSize.reserve(resolved.size());
-        for (int64_t tile : resolved) {
-          resolvedTileSize.push_back(static_cast<int32_t>(tile));
-        }
-      }
       return WalkResult::advance();
     });
     if (result.wasInterrupted()) {
       return signalPassFailure();
-    }
-
-    if (!resolvedTileSize.empty()) {
-      getOperation()->setAttr(
-          mlir::nv_tensor_ir::kResolvedTileSizeAttrName,
-          DenseI32ArrayAttr::get(&getContext(), resolvedTileSize));
     }
 
     // Create the CUDA Tile module and move converted functions into it.
@@ -210,13 +184,8 @@ private:
   /// boundary. Grid formation consumes these attributes and replaces them with
   /// verified TensorIR view types and SSA coordinates.
   LogicalResult rejectLayoutAnalysisAttributes() {
-    SmallVector<StringRef> names{
-        TensorIRDialect::getIterSpaceMapAttrName(),
-        TensorIRDialect::getIterSpaceIdAttrName(),
-        TensorIRDialect::getIterSpaceIdsAttrName(),
-        TensorIRDialect::getIterSpaceDimDomainsAttrName(),
-        TensorIRDialect::getTileSizeAttrName(),
-        TensorIRDialect::getTileCandidatesAttrName()};
+    SmallVector<StringRef> names{TensorIRDialect::getTileSizeAttrName(),
+                                 TensorIRDialect::getTileCandidatesAttrName()};
     WalkResult result =
         getOperation().walk([&](Operation *op) {
           for (StringRef name : names) {
@@ -254,8 +223,8 @@ private:
     if (num_warps < 1) {
       return emitError(loc) << "num_warps must be >= 1, got " << num_warps;
     }
-    if (codegen_strategy == CudaTileCodegenStrategy::AffineMap &&
-        persistence == PersistenceMode::Static) {
+    if (persistence == PersistenceMode::Static &&
+        !getOperation().getOps<GraphOp>().empty()) {
       if (num_ctas > 1) {
         return emitError(loc)
                << "Static persistent kernels are incompatible with CGA "
@@ -336,17 +305,11 @@ private:
   cuda_tile::ModuleOp createModuleOp() {
     mlir::ModuleOp op = getOperation();
 
-    // Derive the new module name from the built-in module name.
-    auto tensorModuleName = op.getName();
-    std::string cudaTileModuleName =
-        tensorModuleName.has_value() ? "cuda_tile_" + tensorModuleName->str()
-                                     : "cuda_tile_module";
-
     // Insert the new module at the end of the built-in module.
     IRRewriter rewriter(&getContext());
     rewriter.setInsertionPointToEnd(&op.getBodyRegion().front());
-    return cuda_tile::ModuleOp::create(rewriter, op.getLoc(),
-                                       cudaTileModuleName);
+    return cuda_tile::ModuleOp::create(
+        rewriter, op.getLoc(), tensor_to_cuda_tile::getCudaTileModuleName(op));
   }
 };
 

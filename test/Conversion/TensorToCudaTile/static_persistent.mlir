@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt -discover-iteration-space-info -convert-tensor-to-cuda-tile="codegen-strategy=affine_map persistence=static sm-count=148 occupancy=2" %s | FileCheck %s
+// RUN: tensor_ir-opt -discover-iteration-space-info -convert-tensor-to-cuda-tile="persistence=static sm-count=148 occupancy=2" %s | FileCheck %s
 // Testing static persistent kernels in TensorToCudaTile conversion
 // Static persistence generates a cuda_tile.for loop when gridSize < totalTiles
 // With smCount=148 and occupancy=2, gridSize = 148 * 2 = 296

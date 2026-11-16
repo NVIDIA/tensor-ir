@@ -29,7 +29,8 @@ static nv_tensor_ir::Status buildTensorToCudaTileConversionPassPipeline(
   TIR_ASSIGN_OR_RETURN(auto options, opts.getCompilerInvocation());
   options.cudaTile.codegenStrategy =
       nv_tensor_ir::CudaTileCodegenStrategy::LayoutPropagation;
-  return nv_tensor_ir::buildTensorToCudaTileConversionPipeline(pm, options);
+  nv_tensor_ir::buildTensorToCudaTileConversionPipeline(pm, options);
+  return nv_tensor_ir::Status::Ok();
 }
 
 template <typename Options>

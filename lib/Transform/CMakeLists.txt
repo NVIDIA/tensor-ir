@@ -16,6 +16,7 @@ add_tensor_ir_library(NVTensorIRTransform
   HostToLLVM.cpp
   Bufferize.cpp
   CudaTileInsertGdcWait.cpp
+  CudaTileToBinary.cpp
   DisableUnalignedTmaStores.cpp
   DiscoverIterationSpaceInfo.cpp
   EraseShapeAssumptions.cpp
@@ -35,6 +36,8 @@ add_tensor_ir_library(NVTensorIRTransform
   LINK_COMPONENTS CodeGen Object ${host_codegen_components}
 
   LINK_LIBS PUBLIC
+  MLIRAffineDialect
+  MLIRAffineToStandard
   MLIRArithDialect
   MLIRArithToLLVM
   MLIRArithTransforms
@@ -51,20 +54,25 @@ add_tensor_ir_library(NVTensorIRTransform
   MLIRLLVMDialect
   MLIRMemRefDialect
   MLIRMemRefToLLVM
+  MLIRMemRefTransforms
   MLIRPass
   MLIRPtrDialect
   MLIRPtrToLLVM
   MLIRSCFDialect
+  MLIRSCFUtils
   MLIRSupport
   MLIRTransforms
   MLIRUBDialect
   MLIRUBToLLVM
   CudaTileDialect
+  CudaTileBytecodeWriter
+  NVTensorIRTileIRAssembly
+  NVTensorIR::CompilerOptions
   MLIRTargetLLVMIRExport
   NVTensorIR::Analysis
   NVTensorIR::CompilerOptions
   NVTensorIR::Dialect
   NVTensorIR::ToCudaTileConversion
   NVTensorIR::Utils
-  NVTensorIR::CompilerOptions
+
 )

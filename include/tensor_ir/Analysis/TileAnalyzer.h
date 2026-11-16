@@ -136,54 +136,6 @@ FailureOr<llvm::SmallVector<DimSize>>
 analyzeTileSizeForGraph(TileAnalyzer &tile_analyzer,
                         mlir::nv_tensor_ir::GraphOp graph_op);
 
-/// Determines the needed grid size based on the tile size for a graph
-///
-/// The grid size defines how many tiles have to be calculated in each
-/// dimension.
-///
-/// \returns The grid size, or failure if the graph signature cannot be analyzed
-/// (non-tensor argument, no argument/result, or a non-static shape) or if \p
-/// tileSize is invalid for the graph's tensor shape. A diagnostic is emitted on
-/// the graph for every failure case.
-
-FailureOr<llvm::SmallVector<DimSize>>
-calculateGridSizeForGraph(const TileAnalyzer &tileAnalyzer,
-                          llvm::ArrayRef<DimSize> tileSize,
-                          mlir::nv_tensor_ir::GraphOp graphOp);
-
-/// Calculates the one-dimensional grid for a persistent kernel
-///
-/// For static persistent kernels, the grid size is determined by the hardware
-/// configuration rather than the problem size. Specifically, we launch `smCount
-/// * occupancy` CTAs that persist across the entire computation, with each CTA
-/// processing multiple tiles in a loop.
-///
-/// \param persistentCtaCount Positive maximum number of persistent CTAs to
-/// launch
-/// \param [out] totalTiles Optional output parameter - returns the total number of
-/// tiles to process. For static persistent kernels, the grid size may be smaller
-/// than totalTiles (grid = smCount * occupancy, but totalTiles = full problem
-/// size / tileSize)
-///
-/// \returns The persistent grid size, clamped to the number of work tiles, or
-/// failure (with a diagnostic emitted on the graph) if the base grid-size
-/// computation fails.
-FailureOr<llvm::SmallVector<DimSize>> calculatePersistentGridSizeForGraph(
-    const TileAnalyzer &tileAnalyzer, llvm::ArrayRef<DimSize> tileSize,
-    mlir::nv_tensor_ir::GraphOp graphOp, int64_t persistentCtaCount,
-    int64_t *totalTiles = nullptr);
-
-/// Determines whether grid computation uses output tensor shape
-/// instead of input tensor shape.
-///
-/// This function encapsulates the logic shared between compile-time analysis
-/// (calculateGridSizeForGraph) and runtime grid computation (KernelMetadata).
-/// Both must use the same logic to ensure alignment.
-///
-/// Returns true if output tensor shape is used (for BroadcastOp or MatmulOp),
-/// false otherwise (default to input tensor shape).
-bool useOutputTensorShapeForGrid(mlir::nv_tensor_ir::GraphOp graphOp);
-
 } // namespace nv_tensor_ir
 } // namespace mlir
 

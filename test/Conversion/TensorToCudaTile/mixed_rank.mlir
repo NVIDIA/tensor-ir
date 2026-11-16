@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt -convert-tensor-to-cuda-tile="codegen-strategy=affine_map" -split-input-file %s | FileCheck %s
+// RUN: tensor_ir-opt -convert-tensor-to-cuda-tile -split-input-file %s | FileCheck %s
 
 // ============================================================================
 // Test 1: Mixed-rank tensors trigger getMaxRank().
@@ -12,7 +12,7 @@
 // CHECK-LABEL: entry @mixed_rank_getmaxrank
 // CHECK-SAME:  (%[[A:.+]]: tile<ptr<f32>>, %[[B:.+]]: tile<ptr<f32>>, %[[OUT:.+]]: tile<ptr<f32>>)
 // CHECK:       %[[VA:.+]] = make_tensor_view %[[A]]{{.*}} shape = [64, 128, 32]
-// CHECK:       %[[VB:.+]] = make_tensor_view %[[B]]{{.*}} shape = [64, 128]
+// CHECK-NOT: make_tensor_view %[[B]]
 // CHECK:       %[[VOUT:.+]] = make_tensor_view %[[OUT]]{{.*}} shape = [64, 128, 32]
 // CHECK:       %[[RELU:.+]] = maxf {{.*}} propagate_nan
 // CHECK:       store_view_tko weak %[[RELU]]
@@ -44,7 +44,7 @@ module {
 // CHECK-LABEL: entry @mixed_rank_unused_2d
 // CHECK-SAME:  (%[[A:.+]]: tile<ptr<f32>>, %[[B:.+]]: tile<ptr<f32>>, %[[OUT:.+]]: tile<ptr<f32>>)
 // CHECK:       %[[VA:.+]] = make_tensor_view %[[A]]{{.*}} shape = [32, 64, 16]
-// CHECK:       %[[VB:.+]] = make_tensor_view %[[B]]{{.*}} shape = [32, 64]
+// CHECK-NOT: make_tensor_view %[[B]]
 // CHECK:       %[[VOUT:.+]] = make_tensor_view %[[OUT]]{{.*}} shape = [32, 64, 16]
 // CHECK:       %[[RELU:.+]] = maxf {{.*}} propagate_nan
 // CHECK:       store_view_tko weak %[[RELU]]

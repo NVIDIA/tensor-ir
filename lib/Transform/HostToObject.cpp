@@ -111,8 +111,10 @@ assembleDetachedLLVMModule(IRRewriter &b, ModuleOp module, bool dropHostIR,
     if (function.getBody().empty()) {
       continue;
     }
-    if (!entries ||
-        !llvm::is_contained(entries, b.getStringAttr(function.getName()))) {
+    if (!entries || !llvm::any_of(entries, [&](Attribute attr) {
+          auto entry = dyn_cast<EntrypointMetadataAttr>(attr);
+          return entry && entry.getName() == function.getName();
+        })) {
       function.setLinkage(LLVM::Linkage::Internal);
     }
     function.setNoUnwind(true);

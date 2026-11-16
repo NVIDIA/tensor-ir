@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt %s --split-input-file -convert-tensor-to-cuda-tile="codegen-strategy=layout_propagation" -canonicalize -cse | FileCheck %s
+// RUN: tensor_ir-opt %s --split-input-file -convert-tensor-to-cuda-tile -canonicalize -cse | FileCheck %s
 
 // An internal view applies its static offset exactly once.
 module @static_offset {

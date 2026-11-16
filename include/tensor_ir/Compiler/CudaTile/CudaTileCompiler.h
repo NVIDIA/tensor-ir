@@ -7,18 +7,13 @@
 #define TENSOR_IR_COMPILER_CUDATILECOMPILER_H
 
 #include "tensor_ir/Compiler/Compiler.h"
-#include "tensor_ir/Options/BytecodeVersionOptions.h"
 #include "tensor_ir/Options/Options.h"
 #include "tensor_ir/Support/Status.h"
 #include "tensor_ir/Support/TileIRAssembly.h"
 
 #include "mlir/IR/BuiltinOps.h"
 
-#include "llvm/ADT/SmallVector.h"
-
 #include <cstdint>
-#include <string>
-#include <utility>
 #include <vector>
 
 namespace tensor_ir {

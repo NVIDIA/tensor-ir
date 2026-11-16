@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt %s -convert-tensor-to-cuda-tile="codegen-strategy=layout_propagation" -split-input-file | FileCheck %s
+// RUN: tensor_ir-opt %s -convert-tensor-to-cuda-tile -split-input-file | FileCheck %s
 
 module @copy_module {
   gpu.module @kernels {
@@ -254,6 +254,75 @@ module @mixed_indices_module {
       // CHECK: store_view_tko weak %[[TILE]], {{.*}}[%[[BLOCK]], %[[THREE]]]
       nv_tensor_ir.store %tile, %buffer tile_indices [%block, 3], alignment 4
           : tensor<8x8xf32>, memref<64x128xf32>
+      return
+    }
+  }
+}
+
+// -----
+
+// Metadata and reinterpretation observe the original aligned base and offset.
+// CHECK-LABEL: entry @offset_metadata(
+//  CHECK-SAME: %[[BASE:[^:]+]]: tile<ptr<f32>>, %[[OFFSET:[^:]+]]: tile<i32>, %[[SIZE:[^:]+]]: tile<i32>, %[[STRIDE:[^:]+]]: tile<i32>, %[[OUT:[^:]+]]: tile<ptr<f32>>)
+//       CHECK: %[[SHIFTED:.*]] = offset %[[BASE]], %[[OFFSET]]
+//       CHECK: make_tensor_view %[[SHIFTED]], shape = [%[[SIZE]]], strides = [%[[STRIDE]]]
+//       CHECK: make_tensor_view %[[BASE]], shape = [4], strides = [1]
+//       CHECK: if
+//       CHECK: make_tensor_view %[[BASE]], shape = [4], strides = [1]
+module {
+  gpu.module @kernels {
+    func.func @offset_metadata(%input: memref<?xf32, strided<[?], offset: ?>>,
+                              %output: memref<4xf32>) attributes {gpu.kernel} {
+      %zero = arith.constant 0 : index
+      %base, %offset, %size, %stride = memref.extract_strided_metadata %input
+          : memref<?xf32, strided<[?], offset: ?>> -> memref<f32>, index, index, index
+      %tile = nv_tensor_ir.load %input tile_indices [%zero], alignment 4
+          : memref<?xf32, strided<[?], offset: ?>> to tensor<4xf32>
+      nv_tensor_ir.store %tile, %output tile_indices [%zero], alignment 4
+          : tensor<4xf32>, memref<4xf32>
+      %base_view = memref.reinterpret_cast %base to offset: [0], sizes: [4], strides: [1]
+          : memref<f32> to memref<4xf32>
+      %base_tile = nv_tensor_ir.load %base_view tile_indices [%zero], alignment 4
+          : memref<4xf32> to tensor<4xf32>
+      nv_tensor_ir.store %base_tile, %output tile_indices [%zero], alignment 4
+          : tensor<4xf32>, memref<4xf32>
+      %positive = arith.cmpi sgt, %offset, %zero : index
+      scf.if %positive {
+        %view = memref.reinterpret_cast %input to offset: [0], sizes: [4], strides: [1]
+            : memref<?xf32, strided<[?], offset: ?>> to memref<4xf32>
+        %original = nv_tensor_ir.load %view tile_indices [%zero], alignment 4
+            : memref<4xf32> to tensor<4xf32>
+        nv_tensor_ir.store %original, %output tile_indices [%zero], alignment 4
+            : tensor<4xf32>, memref<4xf32>
+      }
+      return
+    }
+  }
+}
+
+// -----
+
+// CHECK-LABEL: entry @scalar_memref(
+//  CHECK-SAME: tile<ptr<f32>>, {{.*}}tile<i32>)
+module {
+  gpu.module @kernels {
+    func.func @scalar_memref(%arg: memref<f32, strided<[], offset: ?>>) attributes {gpu.kernel} {
+      return
+    }
+  }
+}
+
+// -----
+
+// Signed offsets remain observable as metadata without an extra ABI field.
+// CHECK-LABEL: entry @negative_offset_metadata(
+//  CHECK-SAME: tile<ptr<f32>>)
+//       CHECK: constant <i32: -3>
+module {
+  gpu.module @kernels {
+    func.func @negative_offset_metadata(%arg: memref<f32, strided<[], offset: -3>>) attributes {gpu.kernel} {
+      %base, %offset = memref.extract_strided_metadata %arg
+          : memref<f32, strided<[], offset: -3>> -> memref<f32>, index
       return
     }
   }

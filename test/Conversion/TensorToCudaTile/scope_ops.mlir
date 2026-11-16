@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt -materialize-default-strides -discover-iteration-space-info -convert-tensor-to-cuda-tile="codegen-strategy=affine_map" -split-input-file %s | FileCheck %s
+// RUN: tensor_ir-opt -materialize-default-strides -discover-iteration-space-info -convert-tensor-to-cuda-tile -split-input-file %s | FileCheck %s
 
 // This file tests ops that create high-level compiler scopes, like modules and graphs.
 
@@ -9,12 +9,12 @@ module @moduloX {
 }
 
 // CHECK-LABEL: module @moduloX {
-//  CHECK-NEXT:   cuda_tile.module @cuda_tile_moduloX {
+//  CHECK:   cuda_tile.module @cuda_tile_moduloX {
 //  CHECK-NEXT:     entry @test_module_name()
 //  CHECK-SAME:     optimization_hints=<default = {
 //  CHECK-SAME:     num_cta_in_cga = 1, num_worker_warps_per_cta = 4, occupancy = 1}> {
 //  CHECK-NEXT:       return
-//  CHECK-NEXT:     }
+//  CHECK-NEXT:     } {{.*}}kernel_metadata{{.*}}
 //  CHECK-NEXT:   }
 //  CHECK-NEXT: }
 
@@ -32,7 +32,7 @@ module {
 //   CHECK-SAME:     optimization_hints=<default = {
 //   CHECK-SAME:     num_cta_in_cga = 1, num_worker_warps_per_cta = 4, occupancy = 1}> {
 //   CHECK-NEXT:       return
-//   CHECK-NEXT:     }
+//   CHECK-NEXT:     } {{.*}}kernel_metadata{{.*}}
 //   CHECK-NEXT:   }
 //   CHECK-NEXT: }
 

@@ -42,9 +42,6 @@ public:
 
   /// Get the tile shape for the current iteration space.
   virtual ArrayRef<int64_t> getTileShape() = 0;
-
-  /// Get the resolved tile size to synchronize runtime launch metadata.
-  virtual ArrayRef<int64_t> getResolvedTileSize() { return {}; }
 };
 
 /// Conversion pattern base class that provides access to the conversion state.

@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt -discover-iteration-space-info -convert-tensor-to-cuda-tile="codegen-strategy=affine_map" -split-input-file %s | FileCheck %s
+// RUN: tensor_ir-opt -discover-iteration-space-info -convert-tensor-to-cuda-tile -split-input-file %s | FileCheck %s
 // RUN: tensor_ir-opt -layout-propagation-pipeline -split-input-file %s | FileCheck %s
 
 // Verify type conversion lowering for all supported combinations of input and

@@ -32,34 +32,6 @@ namespace {
 
 constexpr llvm::StringLiteral kDispatchSuffix = "_dispatch";
 
-/// Returns the boundary memref type for a tensor. Descriptors without explicit
-/// strides use the identity (row-major) layout.
-static FailureOr<MemRefType>
-getMemRefType(Type type, const TensorDescriptor &descriptor, Location loc) {
-  auto tensorType = dyn_cast<RankedTensorType>(type);
-  if (!tensorType) {
-    return emitError(loc) << "expected a TensorIR tensor type, got " << type;
-  }
-
-  MemRefLayoutAttrInterface layout;
-  if (!descriptor.strides.empty()) {
-    if (descriptor.strides.size() !=
-        static_cast<size_t>(tensorType.getRank())) {
-      return emitError(loc)
-             << "expected " << tensorType.getRank()
-             << " descriptor strides, got " << descriptor.strides.size();
-    }
-    SmallVector<int64_t> strides;
-    llvm::transform(descriptor.strides, std::back_inserter(strides),
-                    [](const TensorDescriptor::StaticOrDynamic &stride) {
-                      return stride.staticValue;
-                    });
-    layout = StridedLayoutAttr::get(type.getContext(), /*offset=*/0, strides);
-  }
-  return MemRefType::get(tensorType.getShape(), tensorType.getElementType(),
-                         layout);
-}
-
 static void copySchedulingMetadata(GraphOp graph, func::FuncOp function) {
   function->setAttr(TensorIRDialect::getBufferizedProgramAttrName(),
                     UnitAttr::get(graph.getContext()));
@@ -82,28 +54,27 @@ static LogicalResult bufferizeGraph(GraphOp graph) {
       auto outputDescriptors,
       getTensorDescriptors(graph.getResultTypes(), graph.getAllResultAttrs()));
 
-  SmallVector<Type> functionInputs;
-  for (auto [type, descriptor] :
-       llvm::zip_equal(graph.getArgumentTypes(), inputDescriptors)) {
+  for (Type type : graph.getResultTypes()) {
     if (!isa<RankedTensorType>(type)) {
-      functionInputs.push_back(type);
-      continue;
+      return graph.emitError()
+             << "expected a TensorIR tensor type, got " << type;
     }
-    MLIR_ASSIGN_OR_RETURN(MemRefType memref,
-                          getMemRefType(type, descriptor, graph.getLoc()));
-    functionInputs.push_back(memref);
   }
-  for (auto [type, descriptor] :
-       llvm::zip_equal(graph.getResultTypes(), outputDescriptors)) {
-    MLIR_ASSIGN_OR_RETURN(MemRefType memref,
-                          getMemRefType(type, descriptor, graph.getLoc()));
-    functionInputs.push_back(memref);
-  }
+  FunctionType signature =
+      getLogicalSignature(graph, inputDescriptors, outputDescriptors);
+  SmallVector<Type> functionInputs(signature.getInputs());
+  llvm::append_range(functionInputs, signature.getResults());
 
   std::string functionName = (graph.getName() + kDispatchSuffix).str();
   if (SymbolTable::lookupSymbolIn(graph->getParentOp(), functionName)) {
     return graph.emitError() << "cannot create bufferized function @"
                              << functionName << "; symbol already exists";
+  }
+  auto metadata = EntrypointMetadataAttr::getChecked(
+      [&] { return graph.emitError(); }, graph.getContext(), graph.getName(),
+      signature);
+  if (!metadata) {
+    return failure();
   }
   auto functionType =
       FunctionType::get(graph.getContext(), functionInputs, TypeRange{});
@@ -111,6 +82,7 @@ static LogicalResult bufferizeGraph(GraphOp graph) {
       func::FuncOp::create(graph.getLoc(), functionName, functionType);
   graph->getBlock()->getOperations().insert(graph->getIterator(), function);
   copySchedulingMetadata(graph, function);
+  function->setAttr(TensorIRDialect::getEntrypointMetadataAttrName(), metadata);
   Block *entry = function.addEntryBlock();
   OpBuilder builder = OpBuilder::atBlockBegin(entry);
 

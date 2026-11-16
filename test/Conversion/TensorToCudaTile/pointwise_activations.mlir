@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt -tir-expand-ops -discover-iteration-space-info -convert-tensor-to-cuda-tile="codegen-strategy=affine_map" -split-input-file %s | FileCheck %s --check-prefixes=CHECK,AFFINE
+// RUN: tensor_ir-opt -tir-expand-ops -discover-iteration-space-info -convert-tensor-to-cuda-tile -split-input-file %s | FileCheck %s --check-prefixes=CHECK,AFFINE
 // RUN: tensor_ir-opt -layout-propagation-pipeline -split-input-file %s | FileCheck %s --check-prefixes=CHECK,LAYOUT
 
 // Verify lowering of activation functions for a floating point type (F32).

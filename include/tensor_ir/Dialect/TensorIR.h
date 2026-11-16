@@ -62,6 +62,14 @@ Type getComputeElementType(Type elementType);
 /// and shape casts, use the element type of their first operand.
 Type getEvaluationElementType(Operation *op);
 
+/// Device index arguments use the scalar 32-bit index representation.
+Type getKernelArgumentType(Type type);
+
+/// Expand a logical device argument into scalar CUDA Tile parameters. Memrefs
+/// expand to an aligned pointer, a dynamic offset, dynamic sizes, and explicit
+/// dynamic strides, in that order; static offsets must fit in signed i32.
+LogicalResult appendKernelABIType(Type type, SmallVectorImpl<Type> &parameters);
+
 /// Map native scan_slice input dimensions to carry axes. Non-unit dimensions
 /// must match a prefix of the non-unit carry dimensions, in order. Unit slice
 /// dimensions map to -1. No dimensions are split or merged.
@@ -110,12 +118,22 @@ SmallVector<OpFoldResult> getMixedResultSizes(OpBuilder &b, Operation *op,
 /// Converts the dimensions of `tensorType` to a flat tcutegen shape.
 tcutegen::Shape getShapeRef(RankedTensorType tensorType);
 
-/// Access typed module metadata produced during CUDA Tile compilation.
+/// Extracts TensorIR-specific information about a ModuleOp. This is
+/// an interface to access the typed information that is stored
+/// using `nv_tensor_ir.*` discardable attributes.
+///
+/// Prefer to use this API instead of `module->getAttrOfType<...>()` accesses.
 class ModuleInfo {
 public:
   explicit ModuleInfo(ModuleOp module) : module(module) {}
-  CudaTileCompilationAttr getCudaTileCompilation() const;
+
+  /// Returns the information about the native host object, if present.
+  DenseI8ResourceElementsAttr getNativeHostObject() const;
+  ArrayAttr getNativeEntrypoints() const;
   StringAttr getNativeTriple() const;
+
+  /// Returns the compiled CUDA Tile binary, kernel records, and remarks.
+  CudaTileCompilationAttr getCudaTileCompilation() const;
 
 private:
   ModuleOp module;

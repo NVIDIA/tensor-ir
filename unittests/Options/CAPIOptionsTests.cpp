@@ -52,36 +52,6 @@ protected:
   MlirTensorIRCompilerInvocation invocation;
 };
 
-TEST_F(CompilerInvocationCAPITest, ParsesE8M0AndFP4Spellings) {
-  MlirTensorIRElementType parsed = MlirTensorIRElementTypeBool;
-  std::string error;
-  EXPECT_TRUE(mlirLogicalResultIsSuccess(mlirTensorIRElementTypeFromSpelling(
-      mlirStringRefCreateFromCString("f8E8M0FNU"), &parsed, appendString,
-      &error)))
-      << error;
-  EXPECT_EQ(parsed, MlirTensorIRElementTypeF8E8M0FNU);
-
-  EXPECT_TRUE(mlirLogicalResultIsSuccess(mlirTensorIRElementTypeFromSpelling(
-      mlirStringRefCreateFromCString("f4E2M1FN"), &parsed, appendString,
-      &error)))
-      << error;
-  EXPECT_EQ(parsed, MlirTensorIRElementTypeF4E2M1FN);
-}
-
-TEST_F(CompilerInvocationCAPITest, AutomaticHostTarget) {
-  EXPECT_EQ(mlirTensorIRCompilerInvocationGetHostTarget(invocation),
-            MlirTensorIRCodegenHostTargetAuto);
-  for (auto target : {MlirTensorIRCodegenHostTargetNative,
-                      MlirTensorIRCodegenHostTargetInterpreter,
-                      MlirTensorIRCodegenHostTargetAuto}) {
-    mlirTensorIRCompilerInvocationSetHostTarget(invocation, target);
-    EXPECT_EQ(mlirTensorIRCompilerInvocationGetHostTarget(invocation), target);
-  }
-  ASSERT_TRUE(mlirLogicalResultIsSuccess(setFromString("host-target=auto")));
-  EXPECT_EQ(mlirTensorIRCompilerInvocationGetHostTarget(invocation),
-            MlirTensorIRCodegenHostTargetAuto);
-}
-
 TEST_F(CompilerInvocationCAPITest, RejectsUnknownOptions) {
   MlirStringRef options = mlirStringRefCreate("typo=1", 6);
 
@@ -185,12 +155,12 @@ TEST_F(CompilerInvocationCAPITest, CompileRejectsNullModule) {
   mlirTensorIRArtifactDestroy(artifact);
 }
 
-TEST_F(CompilerInvocationCAPITest, ArtifactWithoutDeviceImageReturnsNoBytes) {
-  auto metadata = tensor_ir::rt::KernelMetadata::create({});
-  ASSERT_TRUE(metadata.ok());
+TEST_F(CompilerInvocationCAPITest, ArtifactReturnsDeviceBytes) {
   auto source = tensor_ir::rt::TensorIRArtifact::create(
-      "noop", "", std::nullopt, mlir::nv_tensor_ir::SmTarget::sm100a(),
-      *metadata, std::nullopt);
+      "module", tensor_ir::rt::Cubin{{'c'}},
+      mlir::nv_tensor_ir::SmTarget::sm100a(), {{"kernel", false}},
+      {{"entry", {}}},
+      tensor_ir::rt::HostModule{{'h'}, "x86_64-unknown-linux-gnu"});
   ASSERT_TRUE(source.ok()) << source.status().message();
   auto serialized = tensor_ir::rt::serializeArtifact(**source);
   ASSERT_TRUE(serialized.ok()) << serialized.status().message();
@@ -206,9 +176,9 @@ TEST_F(CompilerInvocationCAPITest, ArtifactWithoutDeviceImageReturnsNoBytes) {
   };
   int byteCallbacks = 0;
   int errorCallbacks = 0;
-  EXPECT_TRUE(mlirLogicalResultIsFailure(mlirTensorIRArtifactGetBytecode(
+  EXPECT_TRUE(mlirLogicalResultIsSuccess(mlirTensorIRArtifactGetBytecode(
       artifact, countCalls, &byteCallbacks, countCalls, &errorCallbacks)));
-  EXPECT_EQ(byteCallbacks, 0);
+  EXPECT_EQ(byteCallbacks, 1);
   EXPECT_EQ(errorCallbacks, 0);
   mlirTensorIRArtifactDestroy(artifact);
 }

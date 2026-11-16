@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt %s --tir-expand-ops --discover-iteration-space-info --convert-tensor-to-cuda-tile="codegen-strategy=affine_map" --split-input-file | FileCheck %s
+// RUN: tensor_ir-opt %s --tir-expand-ops --discover-iteration-space-info --convert-tensor-to-cuda-tile --split-input-file | FileCheck %s
 // RUN: tensor_ir-opt %s --layout-propagation-pipeline --split-input-file | FileCheck %s
 
 // The same input with different accuracy policies must remain distinct after

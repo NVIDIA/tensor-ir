@@ -1,28 +1,26 @@
 // RUN: split-file %s %t
 // RUN: tensor_ir-opt %t/descriptors.mlir -split-input-file \
 // RUN:   -discover-iteration-space-info \
-// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map" \
+// RUN:   -convert-tensor-to-cuda-tile \
 // RUN:   | tensor_ir-opt -split-input-file | FileCheck %s --check-prefix=DESC
 // RUN: tensor_ir-opt %t/tile-rank.mlir -discover-iteration-space-info \
-// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map tile-size=4" \
+// RUN:   -convert-tensor-to-cuda-tile="tile-size=4" \
 // RUN:   | tensor_ir-opt | FileCheck %s --check-prefix=SHORT
 // RUN: tensor_ir-opt %t/tile-rank.mlir -discover-iteration-space-info \
-// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map \
-// RUN:     tile-size=4,8,16" | tensor_ir-opt | FileCheck %s --check-prefix=LONG
+// RUN:   -convert-tensor-to-cuda-tile="tile-size=4,8,16" | tensor_ir-opt | FileCheck %s --check-prefix=LONG
 // RUN: tensor_ir-opt %t/persistent-small.mlir -discover-iteration-space-info \
-// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map \
-// RUN:     persistence=static sm-count=148 tile-size=2,2" \
+// RUN:   -convert-tensor-to-cuda-tile="persistence=static sm-count=148 tile-size=2,2" \
 // RUN:   | tensor_ir-opt | FileCheck %s --check-prefix=SMALL \
 // RUN:     --implicit-check-not='for %'
 // RUN: tensor_ir-opt %t/capped-reduction.mlir -discover-iteration-space-info \
-// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map tile-size=3,2" \
+// RUN:   -convert-tensor-to-cuda-tile="tile-size=3,2" \
 // RUN:   | FileCheck %s --check-prefix=CAPPED
 // RUN: tensor_ir-opt %t/capped-reduction.mlir -discover-iteration-space-info \
-// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map tile-size=2,2" \
+// RUN:   -convert-tensor-to-cuda-tile="tile-size=2,2" \
 // RUN:   | FileCheck %s --check-prefix=CAPPED
 
 // RUN: tensor_ir-opt %t/fp4-broadcast.mlir -discover-iteration-space-info \
-// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map tile-size=16,8" \
+// RUN:   -convert-tensor-to-cuda-tile="tile-size=16,8" \
 // RUN:   | FileCheck %s --check-prefix=FP4 --implicit-check-not=unrealized_conversion_cast
 // RUN: tensor_ir-opt %t/fp4-broadcast.mlir \
 // RUN:   -layout-propagation-pipeline="tile-size=16,8" \
@@ -151,8 +149,6 @@ nv_tensor_ir.graph @folded_static_identity(%a: tensor<8xf32>)
 //--- tile-rank.mlir
 
 // A short tile list fills missing dimensions with 2; a long list is truncated.
-// SHORT: tensor_ir.resolved_tile_size = array<i32: 4, 2>
-// LONG: tensor_ir.resolved_tile_size = array<i32: 4, 8>
 // SHORT-LABEL: entry @tile_rank
 // SHORT: %[[TILE:.+]], %{{.+}} = load_view_tko {{.*}} -> tile<4x2xf32>, token
 // SHORT: %[[ABS:.+]] = absf %[[TILE]] : tile<4x2xf32>

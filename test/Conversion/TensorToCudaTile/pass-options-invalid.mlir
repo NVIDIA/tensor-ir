@@ -10,28 +10,24 @@
 // RUN: tensor_ir-opt %t/num-warps.mlir \
 // RUN:   -convert-tensor-to-cuda-tile="num-warps=0" -verify-diagnostics
 // RUN: tensor_ir-opt %t/static-persistence-cga.mlir \
-// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map \
-// RUN:     persistence=static num-ctas=2 sm-count=80" -verify-diagnostics
+// RUN:   -convert-tensor-to-cuda-tile="persistence=static num-ctas=2 sm-count=80" -verify-diagnostics
 // RUN: tensor_ir-opt %t/static-persistence-sm-count.mlir \
-// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map \
-// RUN:     persistence=static sm-count=0" -verify-diagnostics
+// RUN:   -convert-tensor-to-cuda-tile="persistence=static sm-count=0" -verify-diagnostics
 // RUN: tensor_ir-opt %t/outlined-static-persistence-cga.mlir \
-// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=layout_propagation \
-// RUN:     num-ctas=2" -verify-diagnostics
+// RUN:   -convert-tensor-to-cuda-tile="num-ctas=2" -verify-diagnostics
 // RUN: tensor_ir-opt %t/target-bytecode-version.mlir \
 // RUN:   -convert-tensor-to-cuda-tile="target-bytecode-version=invalid" \
 // RUN:   -verify-diagnostics
 // RUN: tensor_ir-opt %t/already-converted.mlir \
 // RUN:   -convert-tensor-to-cuda-tile -verify-diagnostics
 // RUN: tensor_ir-opt %t/outlined-affine-input.mlir \
-// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map" \
+// RUN:   -convert-tensor-to-cuda-tile \
 // RUN:   -verify-diagnostics
 // RUN: tensor_ir-opt %t/valid-boundaries.mlir \
 // RUN:   -convert-tensor-to-cuda-tile="num-ctas=8 occupancy=1 num-warps=1" \
 // RUN:   -verify-diagnostics
 // RUN: tensor_ir-opt %t/valid-static-persistence.mlir \
-// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map \
-// RUN:     persistence=static num-ctas=1 sm-count=1" -verify-diagnostics
+// RUN:   -convert-tensor-to-cuda-tile="persistence=static num-ctas=1 sm-count=1" -verify-diagnostics
 
 // Verify each pass-level guard through its public option or input surface.
 // split-file keeps every failure isolated so -verify-diagnostics proves the
@@ -65,12 +61,20 @@ module {}
 //--- static-persistence-cga.mlir
 
 // expected-error @unknown {{Static persistent kernels are incompatible}}
-module {}
+module {
+  nv_tensor_ir.graph @copy(%a: tensor<4xf32>) -> tensor<4xf32> {
+    results %a : tensor<4xf32>
+  }
+}
 
 //--- static-persistence-sm-count.mlir
 
 // expected-error @unknown {{Static persistent kernels require sm_count >= 1}}
-module {}
+module {
+  nv_tensor_ir.graph @copy(%a: tensor<4xf32>) -> tensor<4xf32> {
+    results %a : tensor<4xf32>
+  }
+}
 
 //--- outlined-static-persistence-cga.mlir
 
@@ -105,6 +109,9 @@ module {
 
 // expected-error @+1 {{affine-map conversion does not accept outlined}}
 module {
+  nv_tensor_ir.graph @copy(%a: tensor<4xf32>) -> tensor<4xf32> {
+    results %a : tensor<4xf32>
+  }
   gpu.module @kernels {
     func.func @outlined() attributes {gpu.kernel} {
       return

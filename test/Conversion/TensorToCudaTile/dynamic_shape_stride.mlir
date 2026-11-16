@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt -materialize-default-strides -discover-iteration-space-info -convert-tensor-to-cuda-tile="codegen-strategy=affine_map" -split-input-file %s | FileCheck %s --implicit-check-not=unrealized_conversion_cast
+// RUN: tensor_ir-opt -materialize-default-strides -discover-iteration-space-info -convert-tensor-to-cuda-tile -split-input-file %s | FileCheck %s --implicit-check-not=unrealized_conversion_cast
 
 // ============================================================================
 // Tests for mixed dynamic shapes and strides.

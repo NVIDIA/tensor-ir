@@ -14,6 +14,9 @@
 #include "tensor_ir/Options/BytecodeVersionOptions.h"
 #include "tensor_ir/Utils/Utils.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/Utils/IndexingUtils.h"
 #include "mlir/IR/AffineExpr.h"
 #include "mlir/IR/AffineMap.h"
@@ -22,6 +25,7 @@
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/Debug.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include "cuda_tile/Dialect/CudaTile/IR/Attributes.h"
@@ -1118,7 +1122,7 @@ TensorToCudaTileConversionState::computeCudaTileInOutTensorDescriptors(
     }
 
     auto tensorTy = dyn_cast<RankedTensorType>(argType);
-    if (!tensorTy) {
+    if (!tensorTy || tensorIRArgs[tensorIdx].use_empty()) {
       continue;
     }
 
@@ -2430,42 +2434,38 @@ static bool hasUniformTensors(nv_tensor_ir::GraphOp graphOp,
   return !walkResult.wasInterrupted();
 }
 
+/// Returns the ranked tensor types of the graph's used arguments. Unused
+/// arguments have no tensor descriptors and do not shape the iteration space.
+static SmallVector<RankedTensorType>
+getUsedTensorArgumentTypes(nv_tensor_ir::GraphOp graphOp) {
+  SmallVector<RankedTensorType> types;
+  for (BlockArgument argument : graphOp.getArguments()) {
+    if (auto tensorType = dyn_cast<RankedTensorType>(argument.getType());
+        tensorType && !argument.use_empty()) {
+      types.push_back(tensorType);
+    }
+  }
+  return types;
+}
+
 /// Check if the graph has tensors with different ranks.
 ///
 /// TileAnalyzer assumes all tensors have the same rank, so we need to detect
 /// mixed ranks and use conservative tile sizes in that case.
 static bool hasMixedRanks(nv_tensor_ir::GraphOp graphOp) {
-  if (graphOp.getArgumentTypes().empty()) {
+  SmallVector<RankedTensorType> inputTypes =
+      getUsedTensorArgumentTypes(graphOp);
+  if (inputTypes.empty()) {
     return false; // No tensors to compare
   }
 
-  size_t expectedRank = 0;
-  bool firstTensor = true;
-
-  // Check input arguments
-  for (Type argType : graphOp.getArgumentTypes()) {
-    if (auto tensorType = dyn_cast<RankedTensorType>(argType)) {
-      size_t currentRank = tensorType.getRank();
-      if (firstTensor) {
-        expectedRank = currentRank;
-        firstTensor = false;
-      } else if (currentRank != expectedRank) {
-        return true; // Found different rank
-      }
-    }
-  }
-
-  // Check result types
-  for (Type resType : graphOp.getFunctionType().getResults()) {
-    if (auto tensorType = dyn_cast<RankedTensorType>(resType)) {
-      size_t currentRank = tensorType.getRank();
-      if (currentRank != expectedRank) {
-        return true; // Found different rank
-      }
-    }
-  }
-
-  return false; // All tensors have the same rank
+  int64_t expectedRank = inputTypes.front().getRank();
+  auto hasOtherRank = [&](Type type) {
+    auto tensorType = dyn_cast<RankedTensorType>(type);
+    return tensorType && tensorType.getRank() != expectedRank;
+  };
+  return llvm::any_of(inputTypes, hasOtherRank) ||
+         llvm::any_of(graphOp.getFunctionType().getResults(), hasOtherRank);
 }
 
 /// Get the maximum rank among all tensors in the graph.
@@ -2473,10 +2473,8 @@ static size_t getMaxRank(nv_tensor_ir::GraphOp graphOp) {
   size_t maxRank = 2; // Conservative fallback
 
   // Check input arguments
-  for (Type argType : graphOp.getArgumentTypes()) {
-    if (auto tensorType = dyn_cast<RankedTensorType>(argType)) {
-      maxRank = std::max(maxRank, static_cast<size_t>(tensorType.getRank()));
-    }
+  for (RankedTensorType tensorType : getUsedTensorArgumentTypes(graphOp)) {
+    maxRank = std::max(maxRank, static_cast<size_t>(tensorType.getRank()));
   }
 
   // Check result types
@@ -2491,22 +2489,21 @@ static size_t getMaxRank(nv_tensor_ir::GraphOp graphOp) {
 
 static bool hasAnyDynamicInputs(nv_tensor_ir::GraphOp graphOp) {
   // Check input tensors only - outputs are derived from inputs
-  for (Type type : graphOp.getArgumentTypes()) {
-    if (auto tensorType = dyn_cast<RankedTensorType>(type)) {
-      if (!tensorType.hasStaticShape()) {
-        return true; // Found a dynamic input tensor
-      }
-    }
-  }
-  return false; // All input tensors are static
+  return llvm::any_of(
+      getUsedTensorArgumentTypes(graphOp),
+      [](RankedTensorType type) { return !type.hasStaticShape(); });
 }
 
 /// Tries to retrieve the iteration space rank from the graph. Returns 0 if no
 /// iteration space was found (e.g., empty graph).
 static int64_t retrieveIterationSpaceRank(nv_tensor_ir::GraphOp graphOp) {
   int64_t iterSpaceRank = 0;
-  // First, try to retrieve an iteration space map from the arguments.
+  // Unused arguments have no tensor descriptors and do not define the
+  // iteration space.
   for (unsigned i = 0, numArgs = graphOp.getNumArguments(); i < numArgs; ++i) {
+    if (graphOp.getArgument(i).use_empty()) {
+      continue;
+    }
     auto iterSpaceAttr = dyn_cast_or_null<AffineMapAttr>(
         graphOp.getArgAttr(i, TensorIRDialect::getIterSpaceMapAttrName()));
     if (iterSpaceAttr) {
@@ -2620,19 +2617,12 @@ static LogicalResult computeKernelInfoAndTileSizes(
     size_t maxRank = getMaxRank(graphOp);
     kernelInfo.tileSizes = SmallVector<int32_t>(maxRank, kDefaultTileSize);
   } else {
-    bool hasInputTensors = !graphOp.getArgumentTypes().empty();
+    bool hasInputTensors = !getUsedTensorArgumentTypes(graphOp).empty();
     bool hasDynamicInputs = hasAnyDynamicInputs(graphOp);
 
     if (hasDynamicInputs) {
-      auto tensorType =
-          dyn_cast<RankedTensorType>(graphOp.getArgumentTypes()[0]);
-      if (tensorType) {
-        size_t rank = tensorType.getRank();
-        kernelInfo.tileSizes = SmallVector<int32_t>(rank, kDefaultTileSize);
-      } else {
-        kernelInfo.tileSizes =
-            SmallVector<int32_t>(iterSpaceRank, kDefaultTileSize);
-      }
+      size_t rank = getUsedTensorArgumentTypes(graphOp).front().getRank();
+      kernelInfo.tileSizes = SmallVector<int32_t>(rank, kDefaultTileSize);
     } else if (hasInputTensors) {
       TileAnalyzer tileAnalyzer{GpuArchitecture{}};
       MLIR_ASSIGN_OR_RETURN(auto analyzedTileSizes,
@@ -2665,31 +2655,6 @@ static LogicalResult computeKernelInfoAndTileSizes(
     });
   }
 
-  // Persistence grid: runs for ALL tile-source branches (fixes the bug where
-  // user-provided tiles skipped this via early return).
-  if (conversionState.persistence == PersistenceMode::Static) {
-    TileAnalyzer tileAnalyzer{GpuArchitecture{}};
-    SmallVector<int64_t> tileSizeI64(kernelInfo.tileSizes.begin(),
-                                     kernelInfo.tileSizes.end());
-
-    int64_t persistentCtaCount =
-        static_cast<int64_t>(conversionState.smCount) *
-        static_cast<int64_t>(conversionState.occupancy);
-
-    int64_t totalTiles = 0;
-    MLIR_ASSIGN_OR_RETURN(auto gridSize, calculatePersistentGridSizeForGraph(
-                                             tileAnalyzer, tileSizeI64, graphOp,
-                                             persistentCtaCount, &totalTiles));
-
-    conversionState.gridSizeX = gridSize.empty() ? 0 : gridSize[0];
-    conversionState.totalTiles = totalTiles;
-
-    LLVM_DEBUG({
-      llvm::dbgs() << "Static persistence enabled:\n";
-      llvm::dbgs() << "  gridSizeX: " << conversionState.gridSizeX << "\n";
-      llvm::dbgs() << "  totalTiles: " << conversionState.totalTiles << "\n";
-    });
-  }
   return success();
 }
 
@@ -3022,6 +2987,19 @@ public:
         cast<FunctionType>(convFuncType),
         /*argAttrs=*/ArrayAttr{}, /*resAttrs=*/ArrayAttr{}, entryOpHint);
 
+    MLIR_ASSIGN_OR_RETURN(auto logicalSignature, getLogicalSignature(graphOp));
+    SmallVector<Type> arguments(logicalSignature.getInputs());
+    llvm::append_range(arguments, logicalSignature.getResults());
+    auto kernelSignature = FunctionType::get(ctx, arguments, {});
+    auto kernelMetadata = KernelMetadataAttr::getChecked(
+        [&] { return graphOp.emitError(); }, ctx, entryOp.getSymName(),
+        kernelSignature, false, DenseI32ArrayAttr());
+    if (!kernelMetadata) {
+      return failure();
+    }
+    entryOp->setAttr(TensorIRDialect::getKernelMetadataAttrName(),
+                     kernelMetadata);
+
     SmallVector<Value> sourceArguments(graphOp.getArguments());
 
     // Move the graph region into the entry function.
@@ -3057,6 +3035,37 @@ public:
     // of the CUDA Tile tensor views.
     if (failed(locateIterationSpaceDimSizes(conversionState, entryOp))) {
       return failure();
+    }
+
+    if (conversionState.persistence == PersistenceMode::Static &&
+        conversionState.kernelInfo.getIterationSpaceRank()) {
+      auto outputs = conversionState.getOutputTensorDescriptors();
+      int32_t space = outputs.empty()
+                          ? conversionState.getIterSpaceIds().front()
+                          : outputs.front().getIterSpaceId();
+      auto &info = conversionState.getIterSpaceDimInfo(space);
+      int64_t total = 1;
+      for (auto [dim, tile] :
+           llvm::enumerate(conversionState.kernelInfo.tileSizes)) {
+        if (conversionState.threadToIterSpaceMapping.dimNeedsTiling(dim)) {
+          continue;
+        }
+        auto [view, sourceDim] = info.iterSpaceDimLocations[dim];
+        auto &descriptor = conversionState.getTensorViewDescriptor(view);
+        int64_t extent = descriptor.getStaticSizes()[sourceDim];
+        if (ShapedType::isDynamic(extent)) {
+          return entryOp.emitError("affine static persistence requires "
+                                   "statically known grid extents");
+        }
+        int64_t count = extent / tile + (extent % tile != 0);
+        if (llvm::MulOverflow(total, count, total)) {
+          return entryOp.emitError("persistent tile count overflows int64");
+        }
+      }
+      conversionState.totalTiles = total;
+      int64_t budget =
+          int64_t(conversionState.smCount) * conversionState.occupancy;
+      conversionState.gridSizeX = std::min(total, budget);
     }
 
     // Create persistence strategy based on persistence mode.
@@ -3595,6 +3604,9 @@ validateAffineTileShapes(GraphOp graphOp,
   }
   for (auto [argument, descriptor] :
        llvm::zip_equal(graphOp.getArguments(), state.argumentDescriptors)) {
+    if (argument.use_empty()) {
+      continue;
+    }
     if (failed(
             validatePartitions(argument,
                                graphOp.getArgAttrOfType<AffineMapAttr>(
@@ -3627,6 +3639,91 @@ validateAffineTileShapes(GraphOp graphOp,
       return failure();
     }
   }
+  return success();
+}
+
+static LogicalResult emitAffineHost(cuda_tile::EntryOp entry,
+                                    FunctionType signature,
+                                    TensorToCudaTileConversionState &state) {
+  auto module = entry->getParentOfType<ModuleOp>();
+  IRRewriter b(entry.getContext());
+  b.setInsertionPoint(entry);
+  Location loc = entry.getLoc();
+  SmallVector<Type> arguments(signature.getInputs());
+  llvm::append_range(arguments, signature.getResults());
+  std::string name = entry.getSymName().str() + "_dispatch";
+  if (SymbolTable::lookupSymbolIn(module, name)) {
+    return entry.emitError("host dispatch symbol already exists: ") << name;
+  }
+  auto metadata = EntrypointMetadataAttr::getChecked(
+      [&] { return entry.emitError(); }, b.getContext(), entry.getSymName(),
+      signature);
+  if (!metadata) {
+    return failure();
+  }
+  auto host =
+      func::FuncOp::create(b, loc, name, b.getFunctionType(arguments, {}));
+  host->setAttr(TensorIRDialect::getEntrypointMetadataAttrName(), metadata);
+  Block *body = b.createBlock(&host.getBody(), {}, arguments,
+                              SmallVector<Location>(arguments.size(), loc));
+  b.setInsertionPointToStart(body);
+  DenseMap<unsigned, Value> hostArguments;
+  unsigned parameter = 0;
+  for (auto [index, type] : llvm::enumerate(arguments)) {
+    hostArguments[parameter] = body->getArgument(index);
+    SmallVector<Type> expanded;
+    if (failed(appendKernelABIType(type, expanded))) {
+      return failure();
+    }
+    parameter += expanded.size();
+  }
+  Value one = arith::ConstantIndexOp::create(b, loc, 1);
+  Value grid = one;
+  if (state.kernelInfo.getIterationSpaceRank()) {
+    auto outputs = state.getOutputTensorDescriptors();
+    int32_t space = outputs.empty() ? state.getIterSpaceIds().front()
+                                    : outputs.front().getIterSpaceId();
+    auto &info = state.getIterSpaceDimInfo(space);
+    Value limit = arith::ConstantIndexOp::create(b, loc, int64_t{1} << 32);
+    Value zero = arith::ConstantIndexOp::create(b, loc, 0);
+    for (auto [dim, tile] : llvm::enumerate(state.kernelInfo.tileSizes)) {
+      if (state.threadToIterSpaceMapping.dimNeedsTiling(dim)) {
+        continue;
+      }
+      auto [view, sourceDim] = info.iterSpaceDimLocations[dim];
+      auto &descriptor = state.getTensorViewDescriptor(view);
+      Value argument =
+          hostArguments.lookup(descriptor.getCudaTilePtr().getArgNumber());
+      if (!argument) {
+        return entry.emitError("missing host argument for launch dimension");
+      }
+      Value extent = memref::DimOp::create(b, loc, argument, sourceDim);
+      Value tileValue = arith::ConstantIndexOp::create(b, loc, tile);
+      Value quotient = arith::DivUIOp::create(b, loc, extent, tileValue);
+      Value remainder = arith::RemUIOp::create(b, loc, extent, tileValue);
+      Value hasTail = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ne,
+                                            remainder, zero);
+      Value tail = arith::SelectOp::create(b, loc, hasTail, one, zero);
+      Value count = arith::AddIOp::create(b, loc, quotient, tail);
+      count = arith::MinUIOp::create(b, loc, count, limit);
+      Value divisor = arith::MaxUIOp::create(b, loc, count, one);
+      Value maxGrid = arith::DivUIOp::create(b, loc, limit, divisor);
+      Value overflow = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ugt,
+                                             grid, maxGrid);
+      Value product = arith::MulIOp::create(b, loc, grid, count);
+      grid = arith::SelectOp::create(b, loc, overflow, limit, product);
+    }
+    if (state.persistenceStrategy->isPersistenceActive()) {
+      grid = arith::ConstantIndexOp::create(b, loc, state.gridSizeX);
+    }
+  }
+  Value smem = arith::ConstantIntOp::create(b, loc, 0, 32);
+  auto kernel = SymbolRefAttr::get(
+      b.getContext(), getCudaTileModuleName(module),
+      {FlatSymbolRefAttr::get(b.getContext(), entry.getSymName())});
+  LaunchOp::create(b, loc, kernel, grid, one, one, one, one, one, smem,
+                   body->getArguments(), Value{}, Value{}, Value{}, Value{});
+  func::ReturnOp::create(b, loc);
   return success();
 }
 
@@ -3663,19 +3760,20 @@ public:
       return failure();
     }
 
+    MLIR_ASSIGN_OR_RETURN(auto signature, getLogicalSignature(graphOp));
+    auto module = graphOp->getParentOfType<ModuleOp>();
+    std::string name = graphOp.getSymName().str();
     ConversionTarget target(*context);
     target.addLegalDialect<cuda_tile::CudaTileDialect>();
-    LogicalResult result = applyFullConversion(graphOp, target, patterns);
-    if (failed(result)) {
-      return result;
+    if (failed(applyFullConversion(graphOp, target, patterns))) {
+      return failure();
     }
-
-    resolvedTileSize.clear();
-    resolvedTileSize.reserve(conversionState.kernelInfo.tileSizes.size());
-    for (int32_t tile : conversionState.kernelInfo.tileSizes) {
-      resolvedTileSize.push_back(tile);
+    auto entry = dyn_cast_or_null<cuda_tile::EntryOp>(
+        SymbolTable::lookupSymbolIn(module, name));
+    if (!entry) {
+      return module.emitError("missing converted affine entry");
     }
-    return success();
+    return emitAffineHost(entry, signature, conversionState);
   }
 
   LogicalResult update(ConversionPatternRewriter &rewriter,
@@ -3697,8 +3795,6 @@ public:
 
   ArrayRef<int64_t> getTileShape() override { return tileShape; }
 
-  ArrayRef<int64_t> getResolvedTileSize() override { return resolvedTileSize; }
-
 private:
   MLIRContext *context;
   TensorToCudaTileConversionState conversionState;
@@ -3707,7 +3803,6 @@ private:
   FrozenRewritePatternSet patterns;
 
   SmallVector<int64_t> tileShape;
-  SmallVector<int64_t> resolvedTileSize;
 
   RewritePatternSet registerPatterns() {
     RewritePatternSet patterns(context);

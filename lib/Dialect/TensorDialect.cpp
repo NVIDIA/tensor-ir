@@ -49,6 +49,15 @@ LogicalResult TensorIRDialect::verifyOperationAttribute(Operation *op,
     }
     return success();
   }
+  if (name == getNativeEntrypointsAttrName()) {
+    auto entries = dyn_cast<ArrayAttr>(attr.getValue());
+    if (!isa<ModuleOp>(op) || !entries ||
+        !llvm::all_of(entries, llvm::IsaPred<EntrypointMetadataAttr>)) {
+      return op->emitOpError(
+          "expects host_entrypoints to contain entrypoint metadata records");
+    }
+    return success();
+  }
   if (name == getKernelMetadataAttrName()) {
     if (isa<GraphOp>(op) || !isa<FunctionOpInterface>(op) ||
         !isa<KernelMetadataAttr>(attr.getValue())) {
@@ -61,20 +70,6 @@ LogicalResult TensorIRDialect::verifyOperationAttribute(Operation *op,
       return op->emitOpError(
           "expects cuda_tile_compilation to be a CUDA Tile compilation "
           "attribute on a module");
-    }
-    return success();
-  }
-  if (name == getKernelOrdinalAttrName()) {
-    bool isDeviceFunction = isa<FunctionOpInterface>(op);
-    if (!isa<gpu::LaunchFuncOp>(op) && !isDeviceFunction) {
-      return op->emitOpError(
-          "\"" + getKernelOrdinalAttrName() +
-          "\" attribute is only supported on function-like operations");
-    }
-    auto ordinal = dyn_cast<IntegerAttr>(attr.getValue());
-    if (!ordinal || !ordinal.getType().isSignlessInteger(32) ||
-        ordinal.getInt() < 0) {
-      return op->emitOpError("expects kernel_ordinal to be a nonnegative i32");
     }
     return success();
   }
@@ -283,6 +278,16 @@ LogicalResult TensorIRDialect::verifyRegionResultAttribute(
   return verifyTensorSignatureAttribute(op,
                                         function.getResultTypes()[resultIndex],
                                         resultAttr, /*isInput=*/false);
+}
+
+DenseI8ResourceElementsAttr ModuleInfo::getNativeHostObject() const {
+  return module->getAttrOfType<DenseI8ResourceElementsAttr>(
+      TensorIRDialect::getNativeObjectAttrName());
+}
+
+ArrayAttr ModuleInfo::getNativeEntrypoints() const {
+  return module->getAttrOfType<ArrayAttr>(
+      TensorIRDialect::getNativeEntrypointsAttrName());
 }
 
 StringAttr ModuleInfo::getNativeTriple() const {

@@ -16,7 +16,6 @@ CodegenStrategy = _tensor_ir_module.CodegenStrategy
 BytecodeVersion = _tensor_ir_module.BytecodeVersion
 CudaTileArtifactKind = _tensor_ir_module.CudaTileArtifactKind
 RemarkCategory = _tensor_ir_module.RemarkCategory
-HostTarget = _tensor_ir_module.HostTarget
 HostArch = _tensor_ir_module.HostArch
 HostOS = _tensor_ir_module.HostOS
 
@@ -32,7 +31,6 @@ __all__ = [
     "CudaTileArtifactKind",
     "RemarkCategory",
     "analyze_module",
-    "HostTarget",
     "HostArch",
     "HostOS",
     "can_compile",
@@ -51,27 +49,6 @@ def _detect_compute_capability() -> int:
     except ImportError:
         pass
     return 100
-
-
-def _make_workspace(size: int):
-    """Allocate default CUDA workspace using PyTorch."""
-    if size == 0:
-        return None
-    try:
-        import torch
-    except ImportError as exc:
-        raise RuntimeError(
-            "TensorIR launch requires workspace= when PyTorch is not available; "
-            "the default workspace allocator uses a torch CUDA tensor"
-        ) from exc
-    if not torch.cuda.is_available():
-        raise RuntimeError(
-            "TensorIR launch requires workspace= when CUDA is not available "
-            "through PyTorch; the default workspace allocator uses a torch CUDA "
-            "tensor"
-        )
-
-    return torch.empty((size,), device="cuda", dtype=torch.uint8)
 
 
 class _OwnedObject:
@@ -107,11 +84,12 @@ class Artifact(_OwnedObject):
     """Immutable compiled code and metadata, with no loaded runtime state.
 
     Compilation and deserialization do not load host or device code. Use
-    :meth:`load` to create an independently owned executable kernel.
+    :meth:`create_kernel` or :meth:`load` to create an independently owned
+    executable kernel.
     """
 
-    def get_bytecode(self) -> bytes | None:
-        """Return TileIR or cubin bytes, or None when no device kernel is needed."""
+    def get_bytecode(self) -> bytes:
+        """Return the device image's TileIR or cubin bytes."""
         return self._require_native().get_bytecode()
 
     def get_remarks(self) -> str:
@@ -127,16 +105,34 @@ class Artifact(_OwnedObject):
         """Restore an artifact without loading host or device code."""
         return Artifact(_tensor_ir_module._Artifact.deserialize(data))
 
-    def load(self) -> "RuntimeKernel":
-        """Initialize runtime state and return a ready-to-launch kernel.
+    def create_kernel(self, entrypoint: str | None = None) -> "RuntimeKernel":
+        """Return a kernel with only its host code loaded.
 
-        With a device image, the caller must make the target device's CUDA
-        context current. Artifacts without an image do not access CUDA devices.
-        Loading can fail for an incompatible device. Each call creates
-        an independent kernel that remains usable after this artifact is
-        destroyed. Device bytecode may be compiled during loading.
+        ``entrypoint`` names the entrypoint, such as a graph name. It may be
+        omitted only for an artifact with a single entrypoint; otherwise this
+        fails with the available names. No CUDA device or context is needed:
+        :meth:`RuntimeKernel.check_support` works immediately, and
+        :meth:`RuntimeKernel.load` loads the device code that launches need.
+        Each call creates an independent kernel that remains usable after this
+        artifact is destroyed.
         """
-        return RuntimeKernel(self._require_native().load())
+        return RuntimeKernel(self._require_native().create_kernel(entrypoint))
+
+    def load(self, entrypoint: str | None = None) -> "RuntimeKernel":
+        """Return a ready-to-launch kernel: :meth:`create_kernel` followed by
+        :meth:`RuntimeKernel.load`.
+
+        The caller must make the target device's CUDA context current. Loading
+        can fail for an incompatible device. Device bytecode may be compiled
+        during loading.
+        """
+        kernel = self.create_kernel(entrypoint)
+        try:
+            kernel.load()
+        except BaseException:
+            kernel.destroy()
+            raise
+        return kernel
 
 
 @dataclass(frozen=True)
@@ -154,7 +150,8 @@ class SupportResult:
 
 
 class RuntimeKernel(_OwnedObject):
-    """Loaded executable state created by :meth:`Artifact.load`.
+    """Executable state created by :meth:`Artifact.create_kernel` or
+    :meth:`Artifact.load`.
 
     Use as a context manager or call :meth:`destroy` to unload the kernel.
     Launches are asynchronous: keep the kernel alive until the work it
@@ -180,26 +177,27 @@ class RuntimeKernel(_OwnedObject):
         if native is not None:
             native.unload()
 
+    def load(self) -> None:
+        """Load the device code for the current CUDA context's device.
+
+        Launches require it. Fails for an incompatible device or a kernel whose
+        device code is already loaded.
+        """
+        self._require_native().load()
+
     def check_support(self, *args) -> SupportResult:
-        """Check runtime arguments; tensors must support DLPack."""
+        """Check runtime arguments; tensors must support DLPack. Needs no
+        device code."""
         supported, reason = self._require_native().check_support(args)
         return SupportResult(supported, reason)
 
-    def query_workspace_size(self, *args) -> int:
-        """Return required workspace bytes for these runtime arguments."""
-        return self._require_native().query_workspace_size(args)
-
-    def launch(self, *args, workspace=None, stream=None) -> None:
+    def launch(self, *args, stream=None) -> None:
         """Enqueue the kernel with inputs followed by output tensors.
 
-        Tensors and an optional workspace must support DLPack. If workspace
-        is omitted, allocate the required size as a torch CUDA tensor. Stream
-        may be a CUDA stream object or an integer stream pointer.
+        Tensors must support DLPack. Stream may be a CUDA stream object or an
+        integer stream pointer.
         """
-        native = self._require_native()
-        if workspace is None:
-            workspace = _make_workspace(self.query_workspace_size(*args))
-        native.launch(args, workspace, stream)
+        self._require_native().launch(args, stream)
 
 
 _REMARK_OPTION_NAMES = (
@@ -217,7 +215,6 @@ _COMPILE_OPTION_NAMES = frozenset(
         "cta_count",
         "warp_count",
         "tile_sizes",
-        "host_target",
         "host_arch",
         "host_os",
         "codegen_strategy",
@@ -241,11 +238,6 @@ _ENUM_OPTIONS_BY_NAME = {
         _REMARK_OPTION_NAMES,
         {category.name.lower(): category for category in RemarkCategory},
     ),
-    "host_target": {
-        "auto": HostTarget.Auto,
-        "native": HostTarget.Native,
-        "interpreter": HostTarget.Interpreter,
-    },
     "host_arch": {
         "native": HostArch.Native,
         "x86_64": HostArch.X86_64,

@@ -92,15 +92,12 @@ def CodegenOptions : ComponentOptions<"Codegen"> {
   let invocationMember = "codegen";
   let options = [
       CompilerBackendOpt,
-      EnumOption<"hostTarget", "host-target", HostTargetEnum, "Auto",
-                 "Host execution target: auto uses native on supported pipelines, "
-                 "interpreter otherwise">,
       EnumOption<"hostArch", "host-arch", HostArchEnum, "Native",
                  "Host architecture">,
       EnumOption<"hostOS", "host-os", HostOSEnum, "Linux",
                  "Host operating system. Ignored if 'host-arch=native'.">,
       Option<"ctaCount", "cta-count", "int32_t", "1",
-              "Number of cooperative thread arrays", 1, [PositiveTrait<>]>,
+              "Number of cooperative thread arrays", 1, [RangeTrait<1, 8>]>,
       TileShapeOption<"tileSize", "tile-size", "int32_t",
                        "Per-dimension kernel tile sizes ('x' or ',' separated)">,
       StringOption<"cudaToolkitPath", "cuda-toolkit-path",
@@ -138,6 +135,11 @@ def CudaTileOptions : ComponentOptions<"CudaTile"> {
               "SM count of the target device, for persistent kernels", 1,
               [RangeTrait<0, 2147483647>]>,
        AutoGdcInsertionOpt,
+       FlagOption<"captureAllFunctionArguments",
+              "capture-all-function-arguments",
+              "Make each layout-propagation kernel take exactly its "
+              "entrypoint's arguments, in order, so it can be launched "
+              "without the native host code">,
        CudaTileCodegenStrategyOpt, CudaTileArtifactKindOpt, PersistenceModeOpt];
 }
 

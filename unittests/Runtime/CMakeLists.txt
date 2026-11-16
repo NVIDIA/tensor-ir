@@ -1,10 +1,5 @@
-set(_TIR_RUNTIME_TEST_SOURCES
-  NativeHostModuleTests.cpp
-  RuntimeOperandAccessorTests.cpp
-)
-
 add_tensor_ir_ut(TensorIRRuntimeTests
-  SRCS ${_TIR_RUNTIME_TEST_SOURCES}
+  SRCS NativeHostModuleTests.cpp
   LINK_LIBS
   NVTensorIR::Runtime
   NVTensorIR::Compiler

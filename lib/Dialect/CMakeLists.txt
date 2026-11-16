@@ -14,6 +14,7 @@ add_tensor_ir_dialect_library(NVTensorIRDialect
   TensorIROpsCanonicalizationIncGen
 
   LINK_LIBS PUBLIC
+  CudaTileDialect
   NVTensorIR::CompilerOptionsEnums
   NVTensorIR::Support
   MLIRBufferizationDialect

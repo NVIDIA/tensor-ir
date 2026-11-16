@@ -34,8 +34,8 @@ module {
 // CHECK-SAME: %[[OUT:[^,]*]]: tile<ptr<f32>>, %[[MR:[^,]*]]: tile<i32>, %[[NR:[^,]*]]: tile<i32>, %[[KR:[^,]*]]: tile<i32>
 // CHECK-DAG: %[[C8:.*]] = constant <i32: 8>
 // CHECK: %[[BLOCK:.*]], %{{.*}}, %{{.*}} = get_tile_block_id : tile<i32>
-// CHECK: %[[COUNT2:.*]] = divi %[[KR]], %[[C8]] unsigned rounding<positive_inf>
-// CHECK: %[[COUNT1:.*]] = divi %[[NR]], %[[C8]] unsigned rounding<positive_inf>
+// CHECK-DAG: %[[COUNT2:.*]] = divi %[[KR]], %[[C8]] unsigned rounding<positive_inf>
+// CHECK-DAG: %[[COUNT1:.*]] = divi %[[NR]], %[[C8]] unsigned rounding<positive_inf>
 // CHECK: %[[IDX2:.*]] = remi %[[BLOCK]], %[[COUNT2]] unsigned
 // CHECK: %[[TEMP:.*]] = divi %[[BLOCK]], %[[COUNT2]] unsigned
 // CHECK: %[[IDX1:.*]] = remi %[[TEMP]], %[[COUNT1]] unsigned
@@ -153,8 +153,8 @@ module {
 // The multiplications by the constant 1 may or may not be folded away depending
 // on the build, so the strides are captured at their use rather than their def.
 // CHECK: %[[BLOCK:.*]], %{{.*}}, %{{.*}} = get_tile_block_id : tile<i32>
-// CHECK: %[[COUNT2:.*]] = divi %[[KR]], %[[C8]] unsigned rounding<positive_inf>
-// CHECK: %[[COUNT1:.*]] = divi %[[NR]], %[[C8]] unsigned rounding<positive_inf>
+// CHECK-DAG: %[[COUNT2:.*]] = divi %[[KR]], %[[C8]] unsigned rounding<positive_inf>
+// CHECK-DAG: %[[COUNT1:.*]] = divi %[[NR]], %[[C8]] unsigned rounding<positive_inf>
 // CHECK: %[[IDX2:.*]] = remi %[[BLOCK]], %[[COUNT2]] unsigned
 // CHECK: %[[TEMP:.*]] = divi %[[BLOCK]], %[[COUNT2]] unsigned
 // CHECK: %[[IDX1:.*]] = remi %[[TEMP]], %[[COUNT1]] unsigned
@@ -214,8 +214,8 @@ module {
 // CHECK-SAME: %[[OUT:[^,]*]]: tile<ptr<f32>>, %[[MR:[^,]*]]: tile<i32>, %[[NR:[^,]*]]: tile<i32>, %[[KR:[^,]*]]: tile<i32>, %[[SR:[^,]*]]: tile<i32>, %[[TR:[^,]*]]: tile<i32>, %[[UR:[^,]*]]: tile<i32>
 // CHECK-DAG: %[[C8:.*]] = constant <i32: 8>
 // CHECK: %[[BLOCK:.*]], %{{.*}}, %{{.*}} = get_tile_block_id : tile<i32>
-// CHECK: %[[COUNT2:.*]] = divi %[[KR]], %[[C8]] unsigned rounding<positive_inf>
-// CHECK: %[[COUNT1:.*]] = divi %[[NR]], %[[C8]] unsigned rounding<positive_inf>
+// CHECK-DAG: %[[COUNT2:.*]] = divi %[[KR]], %[[C8]] unsigned rounding<positive_inf>
+// CHECK-DAG: %[[COUNT1:.*]] = divi %[[NR]], %[[C8]] unsigned rounding<positive_inf>
 // CHECK: %[[IDX2:.*]] = remi %[[BLOCK]], %[[COUNT2]] unsigned
 // CHECK: %[[TEMP:.*]] = divi %[[BLOCK]], %[[COUNT2]] unsigned
 // CHECK: %[[IDX1:.*]] = remi %[[TEMP]], %[[COUNT1]] unsigned
@@ -248,7 +248,7 @@ module {
 // CHECK-DAG: %[[C4:.*]] = constant <i32: 4>
 // CHECK-DAG: %[[C8:.*]] = constant <i32: 8>
 // CHECK: %[[BLOCK:.*]], %{{.*}}, %{{.*}} = get_tile_block_id : tile<i32>
-// CHECK: %[[COUNT1:.*]] = divi %[[NR]], %[[C8]] unsigned rounding<positive_inf>
+// CHECK-DAG: %[[COUNT1:.*]] = divi %[[NR]], %[[C8]] unsigned rounding<positive_inf>
 // CHECK: %[[IDX2:.*]] = remi %[[BLOCK]], %[[C4]] unsigned
 // CHECK: %[[TEMP:.*]] = divi %[[BLOCK]], %[[C4]] unsigned
 // CHECK: %[[IDX1:.*]] = remi %[[TEMP]], %[[COUNT1]] unsigned

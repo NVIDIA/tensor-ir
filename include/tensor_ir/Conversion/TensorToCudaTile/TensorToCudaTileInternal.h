@@ -26,6 +26,10 @@ namespace tensor_to_cuda_tile {
 
 /// ----- Implemented in `KernelConversion.cpp` --------------------------------
 
+/// Name of the CUDA Tile module created inside `module`: `cuda_tile_<name>`
+/// for a named module, `cuda_tile_module` otherwise.
+std::string getCudaTileModuleName(ModuleOp module);
+
 /// Convert destination-passing functions marked `gpu.kernel` and nested in
 /// `gpu.module` operations from the staged tiled-program contract to CUDA Tile
 /// entries. Memref arguments are expanded to pointer/size/stride ABI arguments;

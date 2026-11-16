@@ -943,55 +943,6 @@ nv_tensor_ir.graph @iotaExtentTooLargeUnsigned() -> (tensor<70000xui16>) {
 
 // -----
 
-// expected-error @below {{'builtin.module' op "nv_tensor_ir.kernel_ordinal" attribute is only supported on function-like operations}}
-module attributes {nv_tensor_ir.kernel_ordinal = 0 : i32} {  
-}
-
-// -----
-
-module attributes {gpu.container_module} {
-  func.func @dispatch() {
-    %one = arith.constant 1 : index
-    // expected-error @below {{expects kernel_ordinal to be a nonnegative i32}}
-    gpu.launch_func @kernels::@kernel blocks in (%one, %one, %one)
-        threads in (%one, %one, %one)
-        {nv_tensor_ir.kernel_ordinal = "zero"}
-    return
-  }
-  gpu.module @kernels {
-    func.func @kernel() attributes {gpu.kernel} { return }
-  }
-}
-
-// -----
-
-gpu.module @kernels {
-  // expected-error @below {{expects kernel_ordinal to be a nonnegative i32}}
-  func.func @kernel() attributes {gpu.kernel, nv_tensor_ir.kernel_ordinal = 0 : i64} {
-    return
-  }
-}
-
-// -----
-
-gpu.module @kernels {
-  // expected-error @below {{expects kernel_ordinal to be a nonnegative i32}}
-  func.func @kernel() attributes {gpu.kernel, nv_tensor_ir.kernel_ordinal = 0 : si32} {
-    return
-  }
-}
-
-// -----
-
-gpu.module @kernels {
-  // expected-error @below {{expects kernel_ordinal to be a nonnegative i32}}
-  func.func @kernel() attributes {gpu.kernel, nv_tensor_ir.kernel_ordinal = -1 : i32} {
-    return
-  }
-}
-
-// -----
-
 nv_tensor_ir.graph @unsigned_overflow(%x: tensor<4xui32>) -> tensor<4xui32> {
   // expected-error @below {{'no_unsigned_wrap' overflow flag is not supported}}
   %r = negi %x overflow <no_unsigned_wrap> : tensor<4xui32>
@@ -1044,13 +995,23 @@ module attributes {test.binary = #nv_tensor_ir.cuda_tile_binary<data = dense_res
 
 // -----
 
-// expected-error @below {{logical memref layout must have static zero offset}}
-module attributes {test.metadata = #nv_tensor_ir.kernel_metadata<kernel_name = "kernel", signature = (memref<8xf32, strided<[1], offset: ?>>) -> (), uses_pdl = false>} {}
+// expected-error @below {{logical kernel memref offset must fit in signed i32}}
+module attributes {test.metadata = #nv_tensor_ir.kernel_metadata<kernel_name = "kernel", signature = (memref<8xf32, strided<[1], offset: 2147483648>>) -> (), uses_pdl = false>} {}
 
 // -----
 
 // expected-error @below {{logical memref layout must be identity or strided}}
 module attributes {test.metadata = #nv_tensor_ir.kernel_metadata<kernel_name = "kernel", signature = (memref<8xf32, affine_map<(d0) -> (d0 * 2)>>) -> (), uses_pdl = false>} {}
+
+// -----
+
+// expected-error @below {{static grid must have three dimensions of at least one}}
+module attributes {test.metadata = #nv_tensor_ir.kernel_metadata<kernel_name = "kernel", signature = () -> (), uses_pdl = false, static_grid = [4, 1]>} {}
+
+// -----
+
+// expected-error @below {{static grid must have three dimensions of at least one}}
+module attributes {test.metadata = #nv_tensor_ir.kernel_metadata<kernel_name = "kernel", signature = () -> (), uses_pdl = false, static_grid = [4, 0, 1]>} {}
 
 
 // -----
@@ -1094,7 +1055,7 @@ module attributes {nv_tensor_ir.cuda_tile_compilation = #nv_tensor_ir.cuda_tile_
 
 // -----
 
-#metadata = #nv_tensor_ir.entrypoint_metadata<signature = (memref<8xf32>) -> memref<8xf32>>
+#metadata = #nv_tensor_ir.entrypoint_metadata<name = "entry", signature = (memref<8xf32>) -> memref<8xf32>>
 // expected-error @below {{expects entrypoint_metadata on a host function}}
 module attributes {nv_tensor_ir.entrypoint_metadata = #metadata} {}
 
@@ -1106,22 +1067,17 @@ func.func private @wrong_metadata() attributes {nv_tensor_ir.entrypoint_metadata
 // -----
 
 // expected-error @below {{logical signature requires supported scalar or memref element types}}
-func.func private @tensor_signature() attributes {nv_tensor_ir.entrypoint_metadata = #nv_tensor_ir.entrypoint_metadata<signature = () -> tensor<8xf32>>}
+func.func private @tensor_signature() attributes {nv_tensor_ir.entrypoint_metadata = #nv_tensor_ir.entrypoint_metadata<name = "entry", signature = () -> tensor<8xf32>>}
 
 // -----
 
-// expected-error @below {{duplicate or unknown struct parameter name: name}}
-func.func private @named_metadata() attributes {nv_tensor_ir.entrypoint_metadata = #nv_tensor_ir.entrypoint_metadata<name = "entry", signature = () -> ()>}
-
-// -----
-
-// expected-error @below {{exported entrypoint name must be nonempty}}
-module attributes {test.entry = #nv_tensor_ir.exported_entrypoint<name = "", signature = () -> ()>} {}
+// expected-error @below {{entrypoint name must be nonempty}}
+func.func private @unnamed_metadata() attributes {nv_tensor_ir.entrypoint_metadata = #nv_tensor_ir.entrypoint_metadata<name = "", signature = () -> ()>}
 
 // -----
 
 // expected-error @below {{logical memref layout must have static zero offset}}
-module attributes {test.entry = #nv_tensor_ir.exported_entrypoint<name = "entry", signature = () -> memref<8xf32, strided<[1], offset: ?>>>} {}
+module attributes {test.entry = #nv_tensor_ir.entrypoint_metadata<name = "entry", signature = () -> memref<8xf32, strided<[1], offset: ?>>>} {}
 
 // -----
 
@@ -1185,4 +1141,120 @@ nv_tensor_ir.graph @softplus_underflowing_beta(%input: tensor<8xf16>) -> tensor<
   // expected-error @below {{'nv_tensor_ir.softplus_fwd' op requires a beta that is nonzero in the compute type}}
   %result = softplus_fwd<beta = 1.0e-50 : f64> %input : tensor<8xf16>
   results %result : tensor<8xf16>
+}
+
+// -----
+
+module {
+  func.func @missing() {
+    %one = arith.constant 1 : index
+    %zero = arith.constant 0 : i32
+    // expected-error @below {{requires a TensorIR graph or CUDA Tile entry symbol}}
+    nv_tensor_ir.launch @device::@missing blocks in (%one, %one, %one)
+      threads in (%one, %one, %one) shared %zero
+    return
+  }
+}
+
+// -----
+
+module {
+  func.func @mismatch(%input: i32) {
+    %one = arith.constant 1 : index
+    %zero = arith.constant 0 : i32
+    // expected-error @below {{arguments must match the logical device signature}}
+    nv_tensor_ir.launch @device::@kernel blocks in (%one, %one, %one)
+      threads in (%one, %one, %one) shared %zero args(%input : i32)
+    return
+  }
+  cuda_tile.module @device {
+    entry @kernel(%input: tile<f32>) { return }
+      {nv_tensor_ir.kernel_metadata = #nv_tensor_ir.kernel_metadata<kernel_name = "kernel", signature = (f32) -> (), uses_pdl = false>}
+  }
+}
+
+// -----
+
+module {
+  func.func @device_mismatch(%input: memref<?xf32>) {
+    %one = arith.constant 1 : index
+    %zero = arith.constant 0 : i32
+    // expected-error @below {{expanded arguments must match the CUDA Tile signature}}
+    nv_tensor_ir.launch @device::@kernel blocks in (%one, %one, %one)
+      threads in (%one, %one, %one) shared %zero args(%input : memref<?xf32>)
+    return
+  }
+  cuda_tile.module @device {
+    entry @kernel(%input: tile<ptr<f32>>) { return }
+      {nv_tensor_ir.kernel_metadata = #nv_tensor_ir.kernel_metadata<kernel_name = "kernel", signature = (memref<?xf32>) -> (), uses_pdl = false>}
+  }
+}
+
+// -----
+
+// expected-error @below {{expects host_entrypoints to contain entrypoint metadata records}}
+module attributes {nv_tensor_ir.host_entrypoints = ["entry"]} {}
+
+// -----
+
+module {
+  func.func @static_grid_mismatch() {
+    %one = arith.constant 1 : index
+    %zero = arith.constant 0 : i32
+    // expected-error @below {{grid must match the kernel's static grid}}
+    nv_tensor_ir.launch @device::@kernel blocks in (%one, %one, %one)
+      threads in (%one, %one, %one) shared %zero
+    return
+  }
+  cuda_tile.module @device {
+    entry @kernel() { return }
+      {nv_tensor_ir.kernel_metadata = #nv_tensor_ir.kernel_metadata<kernel_name = "kernel", signature = () -> (), uses_pdl = false, static_grid = [4, 1, 1]>}
+  }
+}
+
+// -----
+
+module {
+  func.func @clustered_tile() {
+    %one = arith.constant 1 : index
+    %zero = arith.constant 0 : i32
+    // expected-error @below {{CUDA Tile launches do not support clusters or an explicit stream}}
+    nv_tensor_ir.launch @device::@kernel clusters in (%one, %one, %one)
+      blocks in (%one, %one, %one) threads in (%one, %one, %one) shared %zero
+    return
+  }
+  cuda_tile.module @device {
+    entry @kernel() { return }
+      {nv_tensor_ir.kernel_metadata = #nv_tensor_ir.kernel_metadata<kernel_name = "kernel", signature = () -> (), uses_pdl = false>}
+  }
+}
+
+// -----
+
+module {
+  func.func @tile_stream(%stream: !llvm.ptr) {
+    %one = arith.constant 1 : index
+    %zero = arith.constant 0 : i32
+    // expected-error @below {{CUDA Tile launches do not support clusters or an explicit stream}}
+    nv_tensor_ir.launch @device::@kernel
+      blocks in (%one, %one, %one) threads in (%one, %one, %one) shared %zero
+      stream %stream : !llvm.ptr
+    return
+  }
+  cuda_tile.module @device {
+    entry @kernel() { return }
+      {nv_tensor_ir.kernel_metadata = #nv_tensor_ir.kernel_metadata<kernel_name = "kernel", signature = () -> (), uses_pdl = false>}
+  }
+}
+
+// -----
+
+func.func @partial_cluster() {
+  %one = arith.constant 1 : index
+  %zero = arith.constant 0 : i32
+  // expected-error @below {{requires all three cluster dimensions or none}}
+  "nv_tensor_ir.launch"(%one, %one, %one, %one, %one, %one, %zero, %one)
+    <{kernel = @missing, operandSegmentSizes = array<i32: 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0>}>
+    : (index, index, index, index, index, index, i32, index) -> ()
+  return
 }

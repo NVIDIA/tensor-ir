@@ -2,7 +2,7 @@
 
 // Fully dynamic shape: both dims unknown at compile time.
 // Tests that the OSS compiler correctly extracts KernelArgLayout with
-// dynamic sizes and strides, wires FlatArgPacker + TileBasedGridComputer,
+// dynamic sizes and strides, wires FlatArgPacker + computeGrid,
 // and that the test harness resolves both dynamic dims and dynamic strides.
 module {
   nv_tensor_ir.graph @add_dynamic_shape(

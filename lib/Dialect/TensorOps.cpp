@@ -20,6 +20,7 @@
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/ErrorHandling.h"
 
+#include "cuda_tile/Dialect/CudaTile/IR/Ops.h"
 #include <cstdint>
 #include <limits>
 #include <type_traits>
@@ -30,6 +31,103 @@
 using namespace mlir;
 using namespace mlir::nv_tensor_ir;
 namespace tcg = mlir::nv_tensor_ir::tcutegen;
+
+/// Device index arguments use the scalar 32-bit index representation.
+Type mlir::nv_tensor_ir::getKernelArgumentType(Type type) {
+  return type.isIndex() ? IntegerType::get(type.getContext(), 32) : type;
+}
+
+/// Expand a logical device argument into scalar CUDA Tile parameters. Memrefs
+/// expand to an aligned pointer, a dynamic offset, dynamic sizes, and explicit
+/// dynamic strides, in that order; static offsets must fit in signed i32.
+LogicalResult
+mlir::nv_tensor_ir::appendKernelABIType(Type type,
+                                        SmallVectorImpl<Type> &parameters) {
+  MLIRContext *context = type.getContext();
+  auto scalar = [&](Type element) {
+    if (auto integer = dyn_cast<IntegerType>(element)) {
+      element = IntegerType::get(context, integer.getWidth());
+    }
+    if (element.isIndex()) {
+      element = IntegerType::get(context, 32);
+    }
+    return cuda_tile::TileType::get(ArrayRef<int64_t>{}, element);
+  };
+  if (auto memref = dyn_cast<MemRefType>(type)) {
+    SmallVector<int64_t> strides;
+    int64_t offset;
+    if (memref.getMemorySpace() ||
+        failed(memref.getStridesAndOffset(strides, offset)) ||
+        (!ShapedType::isDynamic(offset) &&
+         (offset < INT32_MIN || offset > INT32_MAX))) {
+      return failure();
+    }
+    Type element = scalar(memref.getElementType()).getElementType();
+    parameters.push_back(scalar(cuda_tile::PointerType::get(element)));
+    unsigned count = ShapedType::isDynamic(offset) + memref.getNumDynamicDims();
+    if (!memref.getLayout().isIdentity()) {
+      count += llvm::count_if(strides, ShapedType::isDynamic);
+    }
+    parameters.append(count, scalar(IntegerType::get(context, 32)));
+    return success();
+  }
+  if (!type.isIndex() && !type.isIntOrFloat()) {
+    return failure();
+  }
+  parameters.push_back(scalar(type));
+  return success();
+}
+
+LogicalResult LaunchOp::verify() {
+  if (bool(getClusterSizeX()) != bool(getClusterSizeY()) ||
+      bool(getClusterSizeX()) != bool(getClusterSizeZ())) {
+    return emitOpError("requires all three cluster dimensions or none");
+  }
+  return success();
+}
+
+LogicalResult LaunchOp::verifySymbolUses(SymbolTableCollection &symbols) {
+  Operation *target = symbols.lookupNearestSymbolFrom(*this, getKernelAttr());
+  if (isa_and_nonnull<GraphOp>(target)) {
+    return success();
+  }
+  auto entry = dyn_cast_or_null<cuda_tile::EntryOp>(target);
+  if (!entry) {
+    return emitOpError("requires a TensorIR graph or CUDA Tile entry symbol");
+  }
+  if (getClusterSizeX() || getStream()) {
+    return emitOpError(
+        "CUDA Tile launches do not support clusters or an explicit stream");
+  }
+  auto metadata = entry->getAttrOfType<KernelMetadataAttr>(
+      TensorIRDialect::getKernelMetadataAttrName());
+  if (!metadata || metadata.getSignature().getNumResults() ||
+      !llvm::equal(metadata.getSignature().getInputs(),
+                   llvm::map_range(getKernelOperands().getTypes(),
+                                   getKernelArgumentType))) {
+    return emitOpError("arguments must match the logical device signature");
+  }
+  if (DenseI32ArrayAttr staticGrid = metadata.getStaticGrid()) {
+    for (auto [size, expected] : llvm::zip_equal(
+             ValueRange{getGridSizeX(), getGridSizeY(), getGridSizeZ()},
+             staticGrid.asArrayRef())) {
+      std::optional<int64_t> constant = getConstantIntValue(size);
+      if (constant && *constant != expected) {
+        return emitOpError("grid must match the kernel's static grid");
+      }
+    }
+  }
+  SmallVector<Type> parameters;
+  for (Type type : getKernelOperands().getTypes()) {
+    if (failed(appendKernelABIType(type, parameters))) {
+      return emitOpError("unsupported device argument type ") << type;
+    }
+  }
+  if (!llvm::equal(parameters, entry.getArgumentTypes())) {
+    return emitOpError("expanded arguments must match the CUDA Tile signature");
+  }
+  return success();
+}
 
 FailureOr<SmallVector<int64_t>>
 mlir::nv_tensor_ir::getScanSliceInputAxes(ArrayRef<int64_t> carryShape,
@@ -336,10 +434,6 @@ SmallVector<OpFoldResult> mlir::nv_tensor_ir::detail::getMixedResultSizes(
   }
   return sizes;
 }
-
-//===----------------------------------------------------------------------===//
-// Layout transformation helpers
-//===----------------------------------------------------------------------===//
 
 static ParseResult parseContractionDomainMaps(OpAsmParser &parser,
                                               ArrayAttr &domainMaps) {

@@ -1,6 +1,6 @@
-// RUN: tensor_ir-opt %s -discover-iteration-space-info -convert-tensor-to-cuda-tile="codegen-strategy=affine_map target-bytecode-version=13.1" -split-input-file -verify-diagnostics
+// RUN: tensor_ir-opt %s -discover-iteration-space-info -convert-tensor-to-cuda-tile="target-bytecode-version=13.1" -split-input-file -verify-diagnostics
 // RUN: tensor_ir-opt %s -layout-propagation-pipeline="bytecode-version=13.1" -split-input-file -verify-diagnostics
-// RUN: tensor_ir-opt %s -discover-iteration-space-info -convert-tensor-to-cuda-tile="codegen-strategy=affine_map target-bytecode-version=13.3" -split-input-file | FileCheck %s --check-prefix=V13_3 --implicit-check-not=unrealized_conversion_cast
+// RUN: tensor_ir-opt %s -discover-iteration-space-info -convert-tensor-to-cuda-tile="target-bytecode-version=13.3" -split-input-file | FileCheck %s --check-prefix=V13_3 --implicit-check-not=unrealized_conversion_cast
 // RUN: tensor_ir-opt %s -layout-propagation-pipeline="bytecode-version=13.3" -split-input-file | FileCheck %s --check-prefix=V13_3 --implicit-check-not=unrealized_conversion_cast
 
 // V13_3-LABEL: entry @atan2_version

@@ -15,12 +15,6 @@ namespace mlir::nv_tensor_ir {
 #define GEN_PASS_REGISTRATION
 #include "tensor_ir/Conversion/TensorToCudaTile/Passes.h.inc"
 
-/// Temporary module-level attribute used to surface tile sizes resolved by the
-/// `affine_map` strategy of TensorToCudaTileConversionPass after it erases the
-/// GraphOp.
-inline constexpr const char *kResolvedTileSizeAttrName =
-    "tensor_ir.resolved_tile_size";
-
 /// Returns the element type that CUDA Tile conversion requires for the
 /// elementwise or built-in reduction `op`: `getEvaluationElementType`, widened
 /// to f32 for f16 and bf16 erf and approximate exp, which CUDA Tile supports

@@ -302,7 +302,7 @@ nv_tensor_ir.graph @fused_concatenate(
 // viewed).
 // ============================================================================
 // CHECK-LABEL: entry @pruned_concatenate
-// CHECK-SAME:  (%[[IN0:.+]]: tile<ptr<f32>>, %[[IN1:.+]]: tile<ptr<f32>>, %[[IN2:.+]]: tile<ptr<f32>>, %[[OUT:.+]]: tile<ptr<f32>>)
+// CHECK-SAME:  (%[[IN1:.+]]: tile<ptr<f32>>, %[[IN2:.+]]: tile<ptr<f32>>, %[[OUT:.+]]: tile<ptr<f32>>)
 // CHECK-DAG:   %[[ZERO:.*]] = constant <i32: 0> : tile<i32>
 // CHECK-DAG:   %[[C2:.*]] = constant <i32: 2> : tile<i32>
 // CHECK:       %[[BLOCK:.*]], %{{.*}}, %{{.*}} = get_tile_block_id : tile<i32>
@@ -385,6 +385,42 @@ nv_tensor_ir.graph @self_ref_pruned_concatenate(
     : (tensor<8x2xf32>,
        tensor<8x8xf32>,
        tensor<8x2xf32>) -> tensor<8x12xf32>
+  %out = slice %concat starts = [0, 2] limits = [8, 12] strides = [1, 1] : tensor<8x12xf32> -> tensor<8x10xf32>
+  results %out : tensor<8x10xf32>
+}
+
+// -----
+
+// Concatenates whose operands are graph inputs, repeated, or pruned by a
+// slice map each kept operand to its own iteration space.
+// CHECK-LABEL: entry @fused_concatenate
+nv_tensor_ir.graph @fused_concatenate(%arg0: tensor<20xf32>) -> tensor<22xf32> {
+  %s0 = slice %arg0 starts = [19] limits = [20] strides = [1] : tensor<20xf32> -> tensor<1xf32>
+  %c0 = nv_tensor_ir.constant dense<-0.59> : tensor<1xf32>
+  %a0 = add %s0, %c0 : tensor<1xf32>
+  %s1 = slice %arg0 starts = [0] limits = [1] strides = [1] : tensor<20xf32> -> tensor<1xf32>
+  %c1 = nv_tensor_ir.constant dense<0.59> : tensor<1xf32>
+  %a1 = add %s1, %c1 : tensor<1xf32>
+  %0 = concatenate %arg0, %a0, %a1 dimension = 0 : (tensor<20xf32>, tensor<1xf32>, tensor<1xf32>) -> tensor<22xf32>
+  results %0 : tensor<22xf32>
+}
+
+// -----
+
+// CHECK-LABEL: entry @pruned_concatenate
+nv_tensor_ir.graph @pruned_concatenate(%in0: tensor<8x2xf32>, %in1: tensor<8x4xf32>, %in2: tensor<8x8xf32>) -> tensor<8x10xf32> {
+  %concat = concatenate %in0, %in1, %in2 dimension = 1 : (tensor<8x2xf32>, tensor<8x4xf32>, tensor<8x8xf32>) -> tensor<8x14xf32>
+  %out = slice %concat starts = [0, 2] limits = [8, 12] strides = [1, 1] : tensor<8x14xf32> -> tensor<8x10xf32>
+  results %out : tensor<8x10xf32>
+}
+
+// -----
+
+// CHECK-LABEL: entry @self_ref_pruned_concatenate
+nv_tensor_ir.graph @self_ref_pruned_concatenate(%arg0: tensor<8x2xf32>, %arg1: tensor<8x8xf32>) -> tensor<8x10xf32> {
+  %c = nv_tensor_ir.constant dense<0.5> : tensor<8x2xf32>
+  %v = add %arg0, %c : tensor<8x2xf32>
+  %concat = concatenate %v, %arg1, %v dimension = 1 : (tensor<8x2xf32>, tensor<8x8xf32>, tensor<8x2xf32>) -> tensor<8x12xf32>
   %out = slice %concat starts = [0, 2] limits = [8, 12] strides = [1, 1] : tensor<8x12xf32> -> tensor<8x10xf32>
   results %out : tensor<8x10xf32>
 }

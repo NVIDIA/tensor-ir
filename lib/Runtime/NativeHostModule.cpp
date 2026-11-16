@@ -7,54 +7,15 @@
 #include "llvm/ExecutionEngine/Orc/ObjectLinkingLayer.h"
 #include "llvm/ExecutionEngine/Orc/SelfExecutorProcessControl.h"
 #include "llvm/Object/ObjectFile.h"
+#include "llvm/Support/Endian.h"
 #include "llvm/TargetParser/Host.h"
 
 #include <atomic>
+#include <cassert>
 #include <cstddef>
-#include <limits>
-#include <type_traits>
+#include <cstring>
 
 namespace tensor_ir::rt {
-
-// A mismatch is an ABI break: bump TENSOR_IR_ARG_LAYOUT_VERSION_1 with it.
-static_assert(std::is_standard_layout_v<Any>);
-static_assert(std::is_standard_layout_v<TensorView>);
-static_assert(sizeof(Any) == sizeof(TensorIRArgLayoutV1));
-static_assert(alignof(Any) == alignof(TensorIRArgLayoutV1));
-static_assert(offsetof(Any, typeIndex) ==
-              offsetof(TensorIRArgLayoutV1, typeIndex));
-static_assert(offsetof(Any, ptr) == offsetof(TensorIRArgLayoutV1, value));
-static_assert(offsetof(Any, tensorView) ==
-              offsetof(TensorIRArgLayoutV1, value));
-static_assert(offsetof(Any, scalar) == offsetof(TensorIRArgLayoutV1, value));
-static_assert(sizeof(TypeIndex) == sizeof(TensorIRArgLayoutV1::typeIndex));
-static_assert(sizeof(ElementType) ==
-              sizeof(TensorIRTensorViewLayoutV1::elementType));
-static_assert(sizeof(ElementType) == sizeof(TensorIRScalarValueLayoutV1::type));
-static_assert(sizeof(TensorView) == sizeof(TensorIRTensorViewLayoutV1));
-static_assert(offsetof(TensorView, data) ==
-              offsetof(TensorIRTensorViewLayoutV1, data));
-static_assert(offsetof(TensorView, ndim) ==
-              offsetof(TensorIRTensorViewLayoutV1, ndim));
-static_assert(offsetof(TensorView, shape) ==
-              offsetof(TensorIRTensorViewLayoutV1, shape));
-static_assert(offsetof(TensorView, stride) ==
-              offsetof(TensorIRTensorViewLayoutV1, stride));
-static_assert(offsetof(TensorView, elementType) ==
-              offsetof(TensorIRTensorViewLayoutV1, elementType));
-static_assert(static_cast<int32_t>(TypeIndex::kNone) ==
-              TENSOR_IR_ARG_KIND_NONE);
-static_assert(static_cast<int32_t>(TypeIndex::kPointer) ==
-              TENSOR_IR_ARG_KIND_POINTER);
-static_assert(static_cast<int32_t>(TypeIndex::kTensor) ==
-              TENSOR_IR_ARG_KIND_TENSOR);
-static_assert(static_cast<int32_t>(TypeIndex::kScalar) ==
-              TENSOR_IR_ARG_KIND_SCALAR);
-static_assert(sizeof(ScalarValue) == sizeof(TensorIRScalarValueLayoutV1));
-static_assert(offsetof(ScalarValue, type) ==
-              offsetof(TensorIRScalarValueLayoutV1, type));
-static_assert(offsetof(ScalarValue, bits) ==
-              offsetof(TensorIRScalarValueLayoutV1, bits));
 
 /// Shared by all modules, with no platform plugins or process-symbol search.
 /// Our objects have no imports and never unwind across the host ABI.
@@ -90,6 +51,65 @@ public:
   std::string error;
 };
 
+static StatusOr<uint64_t>
+findLaunchStorageSize(const llvm::object::ObjectFile &object) {
+  for (const llvm::object::SymbolRef &symbol : object.symbols()) {
+    llvm::Expected<llvm::StringRef> name = symbol.getName();
+    if (!name) {
+      return Status::InvalidArgument(llvm::toString(name.takeError()));
+    }
+    if (*name != TENSOR_IR_LAUNCH_STORAGE_SIZE_SYMBOL) {
+      continue;
+    }
+    llvm::Expected<llvm::object::section_iterator> section =
+        symbol.getSection();
+    if (!section) {
+      return Status::InvalidArgument(llvm::toString(section.takeError()));
+    }
+    llvm::Expected<uint64_t> address = symbol.getAddress();
+    if (!address) {
+      return Status::InvalidArgument(llvm::toString(address.takeError()));
+    }
+    if (*section == object.section_end()) {
+      return Status::InvalidArgument(
+          "Native host launch storage size is not defined in a section");
+    }
+    if ((*section)->isBSS()) {
+      return 0;
+    }
+    llvm::Expected<llvm::StringRef> contents = (*section)->getContents();
+    if (!contents) {
+      return Status::InvalidArgument(llvm::toString(contents.takeError()));
+    }
+    uint64_t sectionAddress = (*section)->getAddress();
+    uint64_t offset = *address - sectionAddress;
+    if (*address < sectionAddress || offset > contents->size() ||
+        contents->size() - offset < sizeof(uint64_t)) {
+      return Status::InvalidArgument(
+          "Native host launch storage size lies outside its section");
+    }
+    return llvm::support::endian::read64(contents->data() + offset,
+                                         object.isLittleEndian()
+                                             ? llvm::endianness::little
+                                             : llvm::endianness::big);
+  }
+  return Status::NotFound("Cannot resolve native host launch storage size: "
+                          "symbol " TENSOR_IR_LAUNCH_STORAGE_SIZE_SYMBOL
+                          " is not defined");
+}
+
+StatusOr<uint64_t>
+NativeHostModule::readLaunchStorageSize(const HostModule &host) {
+  auto object =
+      llvm::object::ObjectFile::createObjectFile(llvm::MemoryBufferRef(
+          llvm::StringRef(host.bytes.data(), host.bytes.size()), "host"));
+  if (!object) {
+    return Status::InvalidArgument("Invalid native host object: " +
+                                   llvm::toString(object.takeError()));
+  }
+  return findLaunchStorageSize(**object);
+}
+
 NativeHostModule::NativeHostModule(std::shared_ptr<NativeHostLoader> loader,
                                    llvm::orc::JITDylib &dylib)
     : loader_(std::move(loader)), dylib_(dylib),
@@ -104,10 +124,7 @@ NativeHostModule::~NativeHostModule() {
 }
 
 StatusOr<std::unique_ptr<NativeHostModule>>
-NativeHostModule::load(const HostModule &host, llvm::StringRef entrySymbol) {
-  if (host.abiVersion != TENSOR_IR_HOST_ABI_VERSION_1) {
-    return Status::NotSupported("Unsupported native host ABI version");
-  }
+NativeHostModule::load(const HostModule &host, llvm::StringRef entrypoint) {
   llvm::Triple process(llvm::sys::getProcessTriple());
   llvm::Triple target(host.triple);
   // ELF does not encode the calling convention's OS. Check persisted metadata
@@ -120,6 +137,9 @@ NativeHostModule::load(const HostModule &host, llvm::StringRef entrySymbol) {
     return Status::NotSupported(
         "Native host target triple is incompatible with this process");
   }
+  std::string entrySymbol = (llvm::Twine(TENSOR_IR_HOST_ENTRY_PREFIX) +
+                             entrypoint + TENSOR_IR_ENTRY_SUFFIX)
+                                .str();
   auto buffer = llvm::MemoryBuffer::getMemBufferCopy(
       llvm::StringRef(host.bytes.data(), host.bytes.size()), entrySymbol);
   auto object =
@@ -144,6 +164,8 @@ NativeHostModule::load(const HostModule &host, llvm::StringRef entrySymbol) {
       return Status::NotSupported("Native host object has unsupported imports");
     }
   }
+  TIR_ASSIGN_OR_RETURN(uint64_t launchStorageSize,
+                       findLaunchStorageSize(**object));
   static auto loader = std::make_shared<NativeHostLoader>();
   if (!loader->error.empty()) {
     return Status::NotSupported("Cannot create native host loader: " +
@@ -164,19 +186,36 @@ NativeHostModule::load(const HostModule &host, llvm::StringRef entrySymbol) {
   }
   result->entry_ = entry->getAddress().toPtr<TensorIRHostEntryV1>();
 
-  llvm::StringRef graphName = entrySymbol;
-  if (graphName.consume_front(TENSOR_IR_HOST_ENTRY_PREFIX) &&
-      graphName.consume_back(TENSOR_IR_ENTRY_SUFFIX)) {
-    std::string checkSymbol = (llvm::Twine(TENSOR_IR_CHECK_ENTRY_PREFIX) +
-                               graphName + TENSOR_IR_ENTRY_SUFFIX)
-                                  .str();
-    if (auto check = loader->session->lookup({&dylib}, checkSymbol)) {
-      result->checkEntry_ = check->getAddress().toPtr<TensorIRCheckEntryV1>();
-    } else {
-      llvm::consumeError(check.takeError());
-    }
+  std::string checkSymbol = (llvm::Twine(TENSOR_IR_CHECK_ENTRY_PREFIX) +
+                             entrypoint + TENSOR_IR_ENTRY_SUFFIX)
+                                .str();
+  auto check = loader->session->lookup({&dylib}, checkSymbol);
+  if (!check) {
+    return Status::NotFound("Cannot resolve native host check entry: " +
+                            llvm::toString(check.takeError()));
   }
+  result->checkEntry_ = check->getAddress().toPtr<TensorIRCheckEntryV1>();
+  result->launchStorageSize_ = launchStorageSize;
   return result;
+}
+
+int32_t NativeHostModule::invoke(void *userData, TensorIRLaunchFnV1 launch,
+                                 PackedArgs args, LaunchStorage storage) const {
+  assert(storage.size >= launchStorageSize_ &&
+         (launchStorageSize_ == 0 ||
+          (storage.ptr && reinterpret_cast<uintptr_t>(storage.ptr) %
+                                  LaunchStorage::kAlignment ==
+                              0)) &&
+         "launch storage is too small or misaligned");
+  // Compiled host code is not instrumented; zero-filling the storage lets
+  // MemorySanitizer accept the launch arguments that it writes there.
+  if (launchStorageSize_ != 0) {
+    std::memset(storage.ptr, 0, launchStorageSize_);
+  }
+  TensorIRHostRuntimeV1 runtime{sizeof(TensorIRHostRuntimeV1),
+                                TENSOR_IR_HOST_ABI_VERSION_1, userData, launch,
+                                storage.ptr};
+  return entry_(&runtime, args.data(), args.size());
 }
 
 } // namespace tensor_ir::rt

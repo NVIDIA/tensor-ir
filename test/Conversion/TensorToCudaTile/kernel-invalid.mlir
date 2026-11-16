@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt %s -convert-tensor-to-cuda-tile="codegen-strategy=layout_propagation" --verify-diagnostics -split-input-file
+// RUN: tensor_ir-opt %s -convert-tensor-to-cuda-tile --verify-diagnostics -split-input-file
 
 module {
   gpu.module @kernels {
@@ -124,7 +124,7 @@ module {
 
 module {
   gpu.module @kernels {
-  // expected-error @+1 {{outlined TensorIR kernel arguments must be scalars or strided memrefs, but got 'tensor<4xf32>'}}
+  // expected-error @+1 {{logical signature requires supported scalar or memref element types}}
   func.func @tensor_argument(%arg: tensor<4xf32>) attributes {gpu.kernel} {
     return
   }
@@ -135,19 +135,8 @@ module {
 
 module {
   gpu.module @kernels {
-    // expected-error @below {{outlined TensorIR kernel memref arguments must have a statically zero offset}}
-    func.func @static_offset(%arg: memref<16xf32, strided<[1], offset: 3>>) attributes {gpu.kernel} {
-      return
-    }
-  }
-}
-
-// -----
-
-module {
-  gpu.module @kernels {
-    // expected-error @below {{outlined TensorIR kernel memref arguments must have a statically zero offset}}
-    func.func @dynamic_offset(%arg: memref<16xf32, strided<[1], offset: ?>>) attributes {gpu.kernel} {
+    // expected-error @+1 {{logical memref strides must be non-negative or dynamic}}
+    func.func @negative_stride(%arg: memref<4xf32, strided<[-1]>>) attributes {gpu.kernel} {
       return
     }
   }
@@ -166,15 +155,6 @@ module {
         : (tensor<16x32xf32>, tensor<32x8xf32>) -> tensor<16x8xf16>
     return
   }
-  }
-}
-
-// -----
-
-// expected-error @+1 {{layout-propagation conversion requires the outlined gpu.kernel form; run tir-bufferize, tir-form-grid, tir-tile-reductions, and outline-tensor-ir-kernel first}}
-module {
-  nv_tensor_ir.graph @unformed(%arg: tensor<4xf32>) -> tensor<4xf32> {
-    results %arg : tensor<4xf32>
   }
 }
 

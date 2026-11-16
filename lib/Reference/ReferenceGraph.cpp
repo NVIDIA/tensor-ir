@@ -60,6 +60,7 @@ void ReferenceGraph::clear() {
   nodes.clear();
   tensors.clear();
   valueToName.clear();
+  graphName.clear();
   inputTensors.clear();
   outputTensors.clear();
   tensorNameCounter = 0;
@@ -195,9 +196,11 @@ Status ReferenceGraph::buildIOTensorsFromMLIR(mlir::ModuleOp module) {
 Status ReferenceGraph::createIOTensor(mlir::ModuleOp module) {
   GraphOp graph;
   ResultsOp results;
+  unsigned numGraphs = 0;
   module.walk([&](Operation *op) {
     if (auto typed = dyn_cast<GraphOp>(op)) {
       graph = typed;
+      ++numGraphs;
     } else if (auto typed = dyn_cast<ResultsOp>(op)) {
       results = typed;
     }
@@ -205,6 +208,11 @@ Status ReferenceGraph::createIOTensor(mlir::ModuleOp module) {
   if (!graph) {
     return Status::InvalidArgument("No nv_tensor_ir.graph operation found");
   }
+  if (numGraphs > 1) {
+    return Status::InvalidArgument(
+        "Reference graph requires exactly one nv_tensor_ir.graph operation");
+  }
+  graphName = graph.getName().str();
   auto collect =
       [&](ValueRange values, ArrayRef<Type> types, ArrayAttr attrs,
           std::vector<std::shared_ptr<SimplifiedTensor>> &destination,

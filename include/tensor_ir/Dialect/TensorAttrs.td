@@ -68,20 +68,17 @@ def CudaTileBinaryAttr : TensorIRAttr<"CudaTileBinary", "cuda_tile_binary"> {
 }
 
 def EntrypointMetadataAttr : TensorIRAttr<"EntrypointMetadata", "entrypoint_metadata"> {
-  let summary = "Host entrypoint logical input/result signature";
+  let summary = "Host entrypoint name and logical input/result signature";
   let description = [{
-    Preserves the logical input/result signature on a host function as
-    `nv_tensor_ir.entrypoint_metadata`. Result destinations remain results in
-    this signature even when bufferization appends them to the function's
-    arguments. The function symbol identifies the entrypoint.
-  }];
-  let parameters = (ins "FunctionType":$signature);
-  let genVerifyDecl = 1;
-  let assemblyFormat = "`<` struct(params) `>`";
-}
+    Preserves the logical entrypoint of a host function as
+    `nv_tensor_ir.entrypoint_metadata`. `name` is the entrypoint name runtimes
+    select it by, such as the source graph name, and names its exported host
+    symbols. Result destinations remain results in `signature` even when
+    bufferization appends them to the function's arguments.
 
-def ExportedEntrypointAttr : TensorIRAttr<"ExportedEntrypoint", "exported_entrypoint"> {
-  let summary = "Exported host entrypoint symbol and logical input/result signature";
+    Each record in a module's `nv_tensor_ir.host_entrypoints` list names an
+    exported host symbol instead, with the signature of its entrypoint.
+  }];
   let parameters = (ins StringRefParameter<"">:$name, "FunctionType":$signature);
   let genVerifyDecl = 1;
   let assemblyFormat = "`<` struct(params) `>`";
@@ -95,16 +92,21 @@ def KernelMetadataAttr : TensorIRAttr<"KernelMetadata", "kernel_metadata"> {
     module's `CudaTileCompilationAttr` in kernel ordinal order. `kernel_name`
     identifies the device kernel symbol. `signature` describes inputs and
     result destinations as scalar types or memrefs. Identity layouts denote
-    implicit contiguous strides; explicit strided layouts have static zero
-    offsets.
+    implicit contiguous strides. Explicit strided layouts may describe host
+    views: their offsets are dynamic or fit in signed i32.
 
     `uses_pdl` records whether the device entrypoint waits on a grid dependency
     and supports programmatic dependent launch.
+
+    `static_grid`, when present, holds the x, y, and z launch grid dimensions,
+    each at least one, that every launch of the kernel uses. It is absent when
+    only the host code can compute the grid.
   }];
   let parameters = (ins
       StringRefParameter<"">:$kernel_name,
       "FunctionType":$signature,
-      "bool":$uses_pdl);
+      "bool":$uses_pdl,
+      OptionalParameter<"DenseI32ArrayAttr">:$static_grid);
   let assemblyFormat = "`<` struct(params) `>`";
   let genVerifyDecl = 1;
 }

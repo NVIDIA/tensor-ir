@@ -9,6 +9,14 @@ using namespace mlir;
 
 std::optional<::tensor_ir::rt::ElementType>
 nv_tensor_ir::toRuntimeElementType(Type type) {
+  if (isa<IndexType>(type)) {
+    return ::tensor_ir::rt::ElementType::SI64;
+  }
+  if (auto integer = dyn_cast<IntegerType>(type);
+      integer && integer.isSignless() && integer.getWidth() != 1) {
+    type = IntegerType::get(type.getContext(), integer.getWidth(),
+                            IntegerType::Signed);
+  }
   if (type.isSignlessInteger(1)) {
     return ::tensor_ir::rt::ElementType::Bool;
   }

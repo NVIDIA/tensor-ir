@@ -68,13 +68,6 @@ def TensorIR_Dialect : Dialect {
       return "nv_tensor_ir.cuda_tile_compilation";
     }
 
-    /// Nonnegative i32 ordinal assigned to each kernel entrypoint.
-    /// At runtime, the oridinal is used to select the correct loaded
-    /// entrypoint function if the program contains multiple kernels.
-    static StringRef getKernelOrdinalAttrName() {
-      return "nv_tensor_ir.kernel_ordinal";
-    }
-
     /// UnitAttr name for argument which contains the runtime context
     /// pointer.
     static StringRef getRuntimeContextAttrName() {
@@ -92,7 +85,7 @@ def TensorIR_Dialect : Dialect {
       return "nv_tensor_ir.host_triple";
     }
 
-    /// ArrayAttr of exported native host entry symbol names.
+    /// ArrayAttr of EntrypointMetadataAttr records naming exported host symbols.
     static StringRef getNativeEntrypointsAttrName() {
       return "nv_tensor_ir.host_entrypoints";
     }

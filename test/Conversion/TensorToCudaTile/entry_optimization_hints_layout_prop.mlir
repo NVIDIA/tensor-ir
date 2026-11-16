@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt -convert-tensor-to-cuda-tile="codegen-strategy=layout_propagation num-ctas=2 occupancy=3 num-warps=8" %s | FileCheck %s
+// RUN: tensor_ir-opt -convert-tensor-to-cuda-tile="num-ctas=2 occupancy=3 num-warps=8" %s | FileCheck %s
 
 gpu.module @kernels {
   func.func @entry_optimization_hints() attributes {gpu.kernel} {

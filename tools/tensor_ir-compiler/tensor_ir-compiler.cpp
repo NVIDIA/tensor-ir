@@ -5,7 +5,7 @@
 #include "tensor_ir/Reference/ReferenceGraph.h"
 #include "tensor_ir/Reference/TensorMemory.h"
 #include "tensor_ir/Registration/Registration.h"
-#include "tensor_ir/Runtime/CudaTile/CudaTileRuntimeKernel.h"
+#include "tensor_ir/Runtime/RuntimeExecutable.h"
 #include "tensor_ir/Support/CudaApi.h"
 #include "tensor_ir/Support/Status.h"
 #include "tensor_ir/Support/TIROverrideOptions.h"
@@ -20,6 +20,7 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Format.h"
 #include "llvm/Support/InitLLVM.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -54,20 +55,14 @@ using mlir::nv_tensor_ir::reference::SimplifiedTensor;
 
 using OutputResults = std::vector<std::vector<std::byte>>;
 
-using TileSize = llvm::SmallVector<int32_t>;
-
 constexpr int kWarmupIterations = 5;
 
 struct ParsedModule {
-  ParsedModule(std::unique_ptr<mlir::MLIRContext> context,
-               mlir::OwningOpRef<mlir::ModuleOp> module)
-      : context(std::move(context)), module(std::move(module)) {}
-
   std::unique_ptr<mlir::MLIRContext> context;
   mlir::OwningOpRef<mlir::ModuleOp> module;
 };
 
-StatusOr<std::unique_ptr<ParsedModule>> parseModule(llvm::StringRef inputFile) {
+StatusOr<ParsedModule> parseModule(llvm::StringRef inputFile) {
   llvm::outs() << "Processing: " << inputFile << "\n";
 
   auto bufferOrErr = llvm::MemoryBuffer::getFile(inputFile);
@@ -90,16 +85,7 @@ StatusOr<std::unique_ptr<ParsedModule>> parseModule(llvm::StringRef inputFile) {
   }
 
   llvm::outs() << "  Parsed MLIR successfully\n";
-  return std::make_unique<ParsedModule>(std::move(context), std::move(module));
-}
-
-StatusOr<std::shared_ptr<const TensorIRArtifact>>
-compileModule(ICompiler &compiler, mlir::ModuleOp module,
-              const ToolInvocation &invocation) {
-  llvm::outs() << "  Compiling...\n";
-  TIR_ASSIGN_OR_RETURN(auto artifact,
-                       compiler.compile(module, invocation.invocation));
-  return std::shared_ptr<const TensorIRArtifact>(std::move(artifact));
+  return ParsedModule{std::move(context), std::move(module)};
 }
 
 Status dumpArtifact(const TensorIRArtifact &artifact,
@@ -109,8 +95,7 @@ Status dumpArtifact(const TensorIRArtifact &artifact,
   }
 
   std::error_code error;
-  const auto &image = artifact.getDeviceImage();
-  if (image) {
+  {
     llvm::raw_fd_ostream artifactOut(
         invocation.toolDebugOptions.dumpArtifactPath, error,
         llvm::sys::fs::OF_None);
@@ -131,25 +116,25 @@ Status dumpArtifact(const TensorIRArtifact &artifact,
     return Status::InvalidArgument("Failed to open artifact metadata path " +
                                    metadataPath + ": " + error.message());
   }
-  metadataOut << "has_device_image=" << (image ? "true" : "false") << "\n";
-  if (image) {
-    metadataOut << "format="
-                << (std::holds_alternative<TileIRBytecode>(*image)
-                        ? "cuda_tile_bytecode"
-                        : "cubin")
-                << "\n";
+  metadataOut << "format="
+              << (std::holds_alternative<TileIRBytecode>(
+                      artifact.getDeviceImage())
+                      ? "cuda_tile_bytecode"
+                      : "cubin")
+              << "\n";
+  metadataOut << "module_name=" << artifact.getModuleName() << "\n";
+  for (const auto &kernel : artifact.getKernels()) {
+    metadataOut << "kernel_name=" << kernel.name << "\n";
+    if (kernel.staticGrid) {
+      metadataOut << "kernel_static_grid=" << (*kernel.staticGrid)[0] << ","
+                  << (*kernel.staticGrid)[1] << "," << (*kernel.staticGrid)[2]
+                  << "\n";
+    }
   }
-  metadataOut << "runtime_kernel_name=" << artifact.getKernelName() << "\n";
-  metadataOut << "kernel_name=" << artifact.getFuncName() << "\n";
-  llvm::StringRef runtimeApi =
-      image ? "cuLibraryLoadData,cuLibraryGetKernel,cuLaunchKernelEx" : "";
-  metadataOut << "runtime_api=" << runtimeApi << "\n";
   metadataOut.close();
 
-  if (image) {
-    llvm::outs() << "  Wrote CudaTile artifact: "
-                 << invocation.toolDebugOptions.dumpArtifactPath << "\n";
-  }
+  llvm::outs() << "  Wrote CudaTile artifact: "
+               << invocation.toolDebugOptions.dumpArtifactPath << "\n";
   llvm::outs() << "  Wrote CudaTile artifact metadata: " << metadataPath
                << "\n";
   return Status::Ok();
@@ -255,20 +240,20 @@ Status runOnHost(ReferenceGraph &graph, const ToolInvocation &invocation) {
   return Status::Ok();
 }
 
-Status runWarmups(IRuntimeKernel &runtimeKernel, PackedArgs args) {
-  for (int iteration = 0; iteration < kWarmupIterations; ++iteration) {
-    TIR_RETURN_IF_ERROR(runtimeKernel.launch(args, Workspace(), Stream()));
-  }
-  return cuda::runtime::synchronizeDevice();
-}
-
 struct BenchmarkResults {
   float gpuTotalMs;
   double wallTotalUs;
 };
 
-StatusOr<BenchmarkResults> benchmark(IRuntimeKernel &runtimeKernel,
-                                     PackedArgs args, int iterations) {
+StatusOr<BenchmarkResults> benchmark(RuntimeExecutable &runtimeKernel,
+                                     PackedArgs args,
+                                     LaunchStorage launchStorage,
+                                     int iterations) {
+  for (int iteration = 0; iteration < kWarmupIterations; ++iteration) {
+    TIR_RETURN_IF_ERROR(runtimeKernel.launch(args, launchStorage, Stream()));
+  }
+  TIR_RETURN_IF_ERROR(cuda::runtime::synchronizeDevice());
+
   TIR_ASSIGN_OR_RETURN(auto startEvent, cuda::runtime::createEvent());
   TIR_ASSIGN_OR_RETURN(auto stopEvent, cuda::runtime::createEvent());
   auto cleanup = llvm::scope_exit([&] {
@@ -280,7 +265,7 @@ StatusOr<BenchmarkResults> benchmark(IRuntimeKernel &runtimeKernel,
   TIR_RETURN_IF_ERROR(cuda::runtime::recordEvent(startEvent));
 
   for (int iteration = 0; iteration < iterations; ++iteration) {
-    TIR_RETURN_IF_ERROR(runtimeKernel.launch(args, Workspace(), Stream()));
+    TIR_RETURN_IF_ERROR(runtimeKernel.launch(args, launchStorage, Stream()));
   }
 
   TIR_RETURN_IF_ERROR(cuda::runtime::recordEvent(stopEvent));
@@ -327,12 +312,17 @@ runOnDevice(std::shared_ptr<const TensorIRArtifact> artifact,
   llvm::ArrayRef<Any> args = deviceRun.args();
   PackedArgs packedArgs(args.data(), args.size());
 
-  TIR_ASSIGN_OR_RETURN(std::unique_ptr<CudaTileRuntimeKernel> loaded,
-                       CudaTileRuntimeKernel::load(std::move(artifact)));
-  IRuntimeKernel &runtimeKernel = *loaded;
-  TIR_RETURN_IF_ERROR(runWarmups(runtimeKernel, packedArgs));
+  TIR_ASSIGN_OR_RETURN(
+      std::unique_ptr<RuntimeExecutable> loaded,
+      RuntimeExecutable::create(std::move(artifact), graph.getGraphName()));
+  TIR_RETURN_IF_ERROR(loaded->load());
+  RuntimeExecutable &runtimeKernel = *loaded;
+  std::vector<int64_t> launchStorageBuffer(
+      llvm::divideCeil(runtimeKernel.launchStorageSize(), sizeof(int64_t)));
+  LaunchStorage launchStorage{launchStorageBuffer.data(),
+                              runtimeKernel.launchStorageSize()};
   TIR_ASSIGN_OR_RETURN(auto benchmarkResults,
-                       benchmark(runtimeKernel, packedArgs,
+                       benchmark(runtimeKernel, packedArgs, launchStorage,
                                  invocation.toolTestOptions.iterations));
 
   OutputResults outputResults;
@@ -348,7 +338,7 @@ runOnDevice(std::shared_ptr<const TensorIRArtifact> artifact,
       outputTensors[i]->printData(llvm::outs(), outputResults[i].data());
     }
   }
-  TIR_RETURN_IF_ERROR(CudaTileRuntimeKernel::unload(std::move(loaded)));
+  TIR_RETURN_IF_ERROR(RuntimeExecutable::unload(std::move(loaded)));
 
   printBenchmarkResults(benchmarkResults, invocation);
   return outputResults;
@@ -396,10 +386,11 @@ Status compareResults(const ReferenceGraph &graph,
 
 Status processInputFile(llvm::StringRef inputFile,
                         const ToolInvocation &invocation, ICompiler &compiler) {
-  TIR_ASSIGN_OR_RETURN(auto parsedModule, parseModule(inputFile));
+  TIR_ASSIGN_OR_RETURN(ParsedModule parsedModule, parseModule(inputFile));
+  llvm::outs() << "  Compiling...\n";
   TIR_ASSIGN_OR_RETURN(
-      auto artifact,
-      compileModule(compiler, *parsedModule->module, invocation));
+      std::shared_ptr<const TensorIRArtifact> artifact,
+      compiler.compile(*parsedModule.module, invocation.invocation));
   TIR_RETURN_IF_ERROR(dumpArtifact(*artifact, invocation));
 
   llvm::outs() << "  Compiled successfully\n";
@@ -411,7 +402,7 @@ Status processInputFile(llvm::StringRef inputFile,
 
   ReferenceGraph graph;
   TIR_RETURN_IF_ERROR(
-      buildReferenceGraph(*parsedModule->module, invocation, graph));
+      buildReferenceGraph(*parsedModule.module, invocation, graph));
 
   llvm::outs() << "  Initializing inputs...\n";
   TIR_RETURN_IF_ERROR(initializeInputs(graph, invocation));

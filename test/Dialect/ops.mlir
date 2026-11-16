@@ -1199,24 +1199,37 @@ module @compiled_cubin attributes {nv_tensor_ir.cuda_tile_compilation = #nv_tens
 // -----
 
 // CHECK-LABEL: module @signature_layouts
-// CHECK-SAME: signature = (memref<?x?xf32>, memref<?x?xf32, strided<[?, 1]>>, memref<f32>) -> memref<?x?xf32>
+// CHECK-SAME: signature = (memref<?x?xf32>, memref<?x?xf32, strided<[?, 1]>>, memref<f32>, memref<4xf32, strided<[1], offset: ?>>, memref<4xf32, strided<[1], offset: 3>>) -> memref<?x?xf32>, uses_pdl = false, static_grid = [4, 1, 1]>
 module @signature_layouts attributes {
-  test.metadata = #nv_tensor_ir.kernel_metadata<kernel_name = "kernel", signature = (memref<?x?xf32>, memref<?x?xf32, strided<[?, 1]>>, memref<f32>) -> memref<?x?xf32>, uses_pdl = false>
+  test.metadata = #nv_tensor_ir.kernel_metadata<kernel_name = "kernel", signature = (memref<?x?xf32>, memref<?x?xf32, strided<[?, 1]>>, memref<f32>, memref<4xf32, strided<[1], offset: ?>>, memref<4xf32, strided<[1], offset: 3>>) -> memref<?x?xf32>, uses_pdl = false, static_grid = [4, 1, 1]>
 } {}
 
 
 // -----
 
 // CHECK-LABEL: func.func private @host_signature
-// CHECK-SAME: nv_tensor_ir.entrypoint_metadata = #nv_tensor_ir.entrypoint_metadata<signature = (memref<8xf32>) -> memref<8xf32>>
+// CHECK-SAME: nv_tensor_ir.entrypoint_metadata = #nv_tensor_ir.entrypoint_metadata<name = "entry", signature = (memref<8xf32>) -> memref<8xf32>>
 func.func private @host_signature(memref<8xf32>, memref<8xf32>) attributes {
-  nv_tensor_ir.entrypoint_metadata = #nv_tensor_ir.entrypoint_metadata<signature = (memref<8xf32>) -> memref<8xf32>>
+  nv_tensor_ir.entrypoint_metadata = #nv_tensor_ir.entrypoint_metadata<name = "entry", signature = (memref<8xf32>) -> memref<8xf32>>
 }
 
 // -----
 
-// CHECK-LABEL: module @host_export
-// CHECK-SAME: test.entry = #nv_tensor_ir.exported_entrypoint<name = "tensor_ir_host_entry_dispatch_v1", signature = (memref<8xf32>) -> memref<8xf32>>
-module @host_export attributes {
-  test.entry = #nv_tensor_ir.exported_entrypoint<name = "tensor_ir_host_entry_dispatch_v1", signature = (memref<8xf32>) -> memref<8xf32>>
-} {}
+// CHECK-LABEL: func.func @dispatch(
+// CHECK: nv_tensor_ir.launch @device::@kernel
+// CHECK: args(%{{.*}}, %{{.*}} : memref<?x4xf32, strided<[?, 1]>>, f32)
+module {
+  func.func @dispatch(%input: memref<?x4xf32, strided<[?, 1]>>, %scale: f32) {
+    %one = arith.constant 1 : index
+    %zero = arith.constant 0 : i32
+    nv_tensor_ir.launch @device::@kernel blocks in (%one, %one, %one)
+      threads in (%one, %one, %one) shared %zero
+      args(%input, %scale : memref<?x4xf32, strided<[?, 1]>>, f32)
+    return
+  }
+  cuda_tile.module @device {
+    entry @kernel(%ptr: tile<ptr<f32>>, %size: tile<i32>, %stride: tile<i32>, %scale: tile<f32>) {
+      return
+    } {nv_tensor_ir.kernel_metadata = #nv_tensor_ir.kernel_metadata<kernel_name = "kernel", signature = (memref<?x4xf32, strided<[?, 1]>>, f32) -> (), uses_pdl = false>}
+  }
+}

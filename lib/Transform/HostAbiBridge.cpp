@@ -23,6 +23,7 @@
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSet.h"
 
 #include <limits>
 
@@ -213,7 +214,28 @@ static SmallVector<func::FuncOp> collectHostEntrypoints(ModuleOp module) {
   return entrypoints;
 }
 
-/// Build `tensor_ir_host_entry_<func>_v1` for each public host entrypoint.
+/// Returns the entrypoint name recorded before bufferization, or the function
+/// symbol when none was recorded. It names the exported host symbols.
+static StringRef getEntrypointName(func::FuncOp entrypoint) {
+  if (auto metadata = entrypoint->getAttrOfType<EntrypointMetadataAttr>(
+          TensorIRDialect::getEntrypointMetadataAttrName())) {
+    return metadata.getName();
+  }
+  return entrypoint.getName();
+}
+
+/// Returns the descriptor-level signature recorded before bufferization, or
+/// the operand types after the runtime context when none was recorded.
+static FunctionType getLogicalSignature(OpBuilder &b, func::FuncOp entrypoint) {
+  if (auto metadata = entrypoint->getAttrOfType<EntrypointMetadataAttr>(
+          TensorIRDialect::getEntrypointMetadataAttrName())) {
+    return metadata.getSignature();
+  }
+  return b.getFunctionType(entrypoint.getArgumentTypes().drop_front(), {});
+}
+
+/// Build `tensor_ir_host_entry_<entrypoint>_v1` for each public host
+/// entrypoint.
 static LogicalResult emitTensorIRDispatchCIfaceWrappers(
     RewriterBase &b, ModuleOp module, ArrayRef<func::FuncOp> entrypoints,
     const HostLLVMTypeConverter &converter, const DataLayout &layout,
@@ -233,8 +255,10 @@ static LogicalResult emitTensorIRDispatchCIfaceWrappers(
     auto ptr = LLVM::LLVMPointerType::get(b.getContext());
     auto i32 = b.getI32Type();
     std::string name = TENSOR_IR_HOST_ENTRY_PREFIX +
-                       entrypoint.getName().str() + TENSOR_IR_ENTRY_SUFFIX;
-    entrySymbols.push_back(b.getStringAttr(name));
+                       getEntrypointName(entrypoint).str() +
+                       TENSOR_IR_ENTRY_SUFFIX;
+    entrySymbols.push_back(EntrypointMetadataAttr::get(
+        b.getContext(), name, getLogicalSignature(b, entrypoint)));
     auto entry = func::FuncOp::create(
         b, loc, name, b.getFunctionType({ptr, ptr, i32}, {i32}));
     Block *start = entry.addEntryBlock();
@@ -625,15 +649,17 @@ static void emitOperandCriteria(CheckEntryEmitter &emitter,
   }
 }
 
-/// Build `tensor_ir_check_support_<func>_v1` beside each launch entry.
-static SmallVector<Attribute>
+/// Build `tensor_ir_check_support_<entrypoint>_v1` beside each launch entry.
+static FailureOr<SmallVector<Attribute>>
 emitTensorIRCheckSupportEntries(RewriterBase &b, ModuleOp module,
                                 ArrayRef<func::FuncOp> entrypoints,
                                 const DataLayout &layout) {
   SmallVector<Attribute> checkSymbols;
   for (func::FuncOp entrypoint : entrypoints) {
     if (!canStateCriteria(entrypoint)) {
-      continue;
+      return entrypoint.emitOpError(
+          "check entry requires a runtime element type and a strided layout "
+          "for every argument");
     }
     b.setInsertionPointToEnd(module.getBody());
     Location loc = entrypoint->getLoc();
@@ -641,7 +667,8 @@ emitTensorIRCheckSupportEntries(RewriterBase &b, ModuleOp module,
     auto i32 = b.getI32Type();
 
     std::string name = TENSOR_IR_CHECK_ENTRY_PREFIX +
-                       entrypoint.getName().str() + TENSOR_IR_ENTRY_SUFFIX;
+                       getEntrypointName(entrypoint).str() +
+                       TENSOR_IR_ENTRY_SUFFIX;
     auto entry = func::FuncOp::create(
         b, loc, name, b.getFunctionType({i32, ptr, i32}, {ptr}));
     Block *start = entry.addEntryBlock();
@@ -674,7 +701,8 @@ emitTensorIRCheckSupportEntries(RewriterBase &b, ModuleOp module,
                           alignment ? alignment.getInt() : 1);
     }
     cf::BranchOp::create(b, loc, supported);
-    checkSymbols.push_back(b.getStringAttr(name));
+    checkSymbols.push_back(EntrypointMetadataAttr::get(
+        b.getContext(), name, getLogicalSignature(b, entrypoint)));
   }
   return checkSymbols;
 }
@@ -799,6 +827,19 @@ LogicalResult RuntimeContextThreading::process() {
 }
 
 LogicalResult RuntimeContextThreading::verifyFunctionPreconditions() {
+  if (function.isPublic()) {
+    for (Type type : function.getArgumentTypes()) {
+      if (auto memref = dyn_cast<MemRefType>(type)) {
+        SmallVector<int64_t> strides;
+        int64_t offset;
+        if (failed(memref.getStridesAndOffset(strides, offset)) ||
+            offset != 0) {
+          return function.emitOpError("public host memref arguments must have "
+                                      "a statically zero offset");
+        }
+      }
+    }
+  }
   if (function.isPublic() && function.getNumResults() != 0) {
     return function.emitOpError(
         "expects a public host function to return nothing");
@@ -973,12 +1014,30 @@ struct HostAbiBridgePass
     HostLLVMTypeConverter converter(b.getContext(), dataLayoutAnalysis);
 
     SmallVector<func::FuncOp> entrypoints = collectHostEntrypoints(module);
-    SmallVector<Attribute> checkSymbols = emitTensorIRCheckSupportEntries(
-        b, module, entrypoints, dataLayoutAnalysis.getAtOrAbove(module));
+    llvm::StringSet<> entrypointNames;
+    for (func::FuncOp entrypoint : entrypoints) {
+      StringRef name = getEntrypointName(entrypoint);
+      if (failed(EntrypointMetadataAttr::verify(
+              [&] { return entrypoint.emitOpError(); }, name,
+              getLogicalSignature(b, entrypoint)))) {
+        return signalPassFailure();
+      }
+      if (!entrypointNames.insert(name).second) {
+        entrypoint.emitOpError("duplicates the host entrypoint name '")
+            << name << "'";
+        return signalPassFailure();
+      }
+    }
+    FailureOr<SmallVector<Attribute>> checkSymbols =
+        emitTensorIRCheckSupportEntries(
+            b, module, entrypoints, dataLayoutAnalysis.getAtOrAbove(module));
+    if (failed(checkSymbols)) {
+      return signalPassFailure();
+    }
 
     if (failed(emitTensorIRDispatchCIfaceWrappers(
             b, module, entrypoints, converter,
-            dataLayoutAnalysis.getAtOrAbove(module), checkSymbols))) {
+            dataLayoutAnalysis.getAtOrAbove(module), *checkSymbols))) {
       return signalPassFailure();
     }
   }

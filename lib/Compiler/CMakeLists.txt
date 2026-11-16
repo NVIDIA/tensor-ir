@@ -42,8 +42,6 @@ add_tensor_ir_library(NVTensorIRCudaTilePipelines
 add_tensor_ir_library(NVTensorIRCompiler STATIC
   Compiler.cpp
   CudaTile/CudaTileCompiler.cpp
-  CudaTile/CudaTileFrontend.cpp
-  CudaTile/KernelMetadataExtraction.cpp
   PARTIAL_SOURCES_INTENDED
 
   LINK_LIBS PUBLIC
@@ -56,5 +54,5 @@ add_tensor_ir_library(NVTensorIRCompiler STATIC
     MLIRPass
     NVTensorIR::Artifact
     NVTensorIR::CompilerOptions
-    NVTensorIRTileIRAssembly
+    NVTensorIR::Transform
 )

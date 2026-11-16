@@ -9,7 +9,7 @@
 #include "tensor_ir/Dialect/TensorIR.h"
 #include "tensor_ir/Options/BytecodeVersionOptions.h"
 #include "tensor_ir/Registration/Registration.h"
-#include "tensor_ir/Runtime/CudaTile/CudaTileRuntimeKernel.h"
+#include "tensor_ir/Runtime/RuntimeExecutable.h"
 #include "tensor_ir/Runtime/Types.h"
 
 #include "mlir/CAPI/IR.h"
@@ -18,7 +18,6 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
-#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/MemoryBuffer.h"
 
@@ -39,12 +38,11 @@ using mlir::nv_tensor_ir::Status;
 using mlir::nv_tensor_ir::StatusCode;
 using mlir::nv_tensor_ir::StatusOr;
 using tensor_ir::rt::Any;
-using tensor_ir::rt::CudaTileRuntimeKernel;
 using tensor_ir::rt::ElementType;
+using tensor_ir::rt::LaunchStorage;
 using tensor_ir::rt::PackedArgs;
+using tensor_ir::rt::RuntimeExecutable;
 using tensor_ir::rt::Stream;
-using tensor_ir::rt::TensorView;
-using tensor_ir::rt::Workspace;
 
 static_assert(MlirTensorIRElementTypeBool == 0);
 static_assert(MlirTensorIRElementTypeF16 == 1);
@@ -134,7 +132,8 @@ unwrapPackedArgs(MlirTensorIRPackedArgs args) {
       unpacked.emplace_back();
       break;
     case MlirTensorIRArgumentKindPointer:
-      unpacked.emplace_back(argument.value.pointerValue);
+      unpacked.push_back(
+          tensor_ir::rt::makePointerArg(argument.value.pointerValue));
       break;
     case MlirTensorIRArgumentKindTensor: {
       StatusOr<ElementType> type =
@@ -142,9 +141,9 @@ unwrapPackedArgs(MlirTensorIRPackedArgs args) {
       if (!type.ok()) {
         return type.status();
       }
-      unpacked.emplace_back(TensorView{
+      unpacked.push_back(tensor_ir::rt::makeTensorArg(
           argument.value.tensor.data, argument.value.tensor.rank,
-          argument.value.tensor.shape, argument.value.tensor.strides, *type});
+          argument.value.tensor.shape, argument.value.tensor.strides, *type));
       break;
     }
     case MlirTensorIRArgumentKindScalar: {
@@ -159,7 +158,7 @@ unwrapPackedArgs(MlirTensorIRPackedArgs args) {
             "tensor");
       }
       unpacked.push_back(
-          Any::makeScalarAny(*type, &argument.value.scalar.bits));
+          tensor_ir::rt::makeScalarArg(*type, &argument.value.scalar.bits));
       break;
     }
     default:
@@ -241,49 +240,16 @@ static SharedArtifact *unwrapArtifact(MlirTensorIRArtifact artifact) {
   return static_cast<SharedArtifact *>(artifact.ptr);
 }
 
-/// Runtime kernel handles own a CudaTileRuntimeKernel.
-static CudaTileRuntimeKernel *
+/// Runtime kernel handles own a RuntimeExecutable.
+static RuntimeExecutable *
 unwrapRuntimeKernel(MlirTensorIRRuntimeKernel kernel) {
-  return static_cast<CudaTileRuntimeKernel *>(kernel.ptr);
+  return static_cast<RuntimeExecutable *>(kernel.ptr);
 }
 
 void mlirTensorIRRegisterAllPasses() { mlir::nv_tensor_ir::registerPasses(); }
 
 void mlirTensorIRRegisterAllDialects(MlirDialectRegistry registry) {
   mlir::nv_tensor_ir::registerDialects(*unwrap(registry));
-}
-
-MlirLogicalResult mlirTensorIRElementTypeFromSpelling(
-    MlirStringRef spelling, MlirTensorIRElementType *result,
-    MlirStringCallback errorCallback, void *errorUserData) {
-  llvm::StringRef name(spelling.data, spelling.length);
-  auto match = llvm::StringSwitch<std::optional<MlirTensorIRElementType>>(name)
-                   .Case("i1", MlirTensorIRElementTypeBool)
-                   .Case("f16", MlirTensorIRElementTypeF16)
-                   .Case("bf16", MlirTensorIRElementTypeBF16)
-                   .Case("f32", MlirTensorIRElementTypeF32)
-                   .Case("f64", MlirTensorIRElementTypeF64)
-                   .Case("si8", MlirTensorIRElementTypeSI8)
-                   .Case("si16", MlirTensorIRElementTypeSI16)
-                   .Case("si32", MlirTensorIRElementTypeSI32)
-                   .Case("si64", MlirTensorIRElementTypeSI64)
-                   .Case("ui8", MlirTensorIRElementTypeUI8)
-                   .Case("ui16", MlirTensorIRElementTypeUI16)
-                   .Case("ui32", MlirTensorIRElementTypeUI32)
-                   .Case("ui64", MlirTensorIRElementTypeUI64)
-                   .Case("f8E4M3FN", MlirTensorIRElementTypeF8E4M3FN)
-                   .Case("f8E5M2", MlirTensorIRElementTypeF8E5M2)
-                   .Case("f8E8M0FNU", MlirTensorIRElementTypeF8E8M0FNU)
-                   .Case("f4E2M1FN", MlirTensorIRElementTypeF4E2M1FN)
-                   .Default(std::nullopt);
-  if (!match) {
-    return reportStatus(
-        mlir::nv_tensor_ir::Status::InvalidArgument(
-            "Unsupported TensorIR element type spelling: " + name.str()),
-        errorCallback, errorUserData);
-  }
-  *result = *match;
-  return mlirLogicalResultSuccess();
 }
 
 /// BytecodeVersion C API
@@ -472,9 +438,6 @@ MlirLogicalResult mlirTensorIRArtifactGetBytecode(
     return reportStatus(Status::InvalidArgument("TensorIR artifact is null"),
                         errorCallback, errorUserData);
   }
-  if (!(*unwrapArtifact(artifact))->getDeviceImage()) {
-    return mlirLogicalResultFailure();
-  }
   llvm::ArrayRef<char> bytes =
       (*unwrapArtifact(artifact))->getDeviceImageBytes();
   callback(mlirStringRefCreate(bytes.data(), bytes.size()), userData);
@@ -511,16 +474,16 @@ mlirTensorIRArtifactDeserialize(MlirStringRef bytes,
   return wrapArtifact(std::move(*artifact));
 }
 
-MlirTensorIRRuntimeKernel
-mlirTensorIRArtifactLoad(MlirTensorIRArtifact artifact,
-                         MlirStringCallback errorCallback,
-                         void *errorUserData) {
+MlirTensorIRRuntimeKernel mlirTensorIRArtifactCreateRuntimeKernel(
+    MlirTensorIRArtifact artifact, MlirStringRef entrypoint,
+    MlirStringCallback errorCallback, void *errorUserData) {
   if (!artifact.ptr) {
     reportStatus(Status::InvalidArgument("TensorIR artifact is null"),
                  errorCallback, errorUserData);
     return {nullptr};
   }
-  auto kernel = CudaTileRuntimeKernel::load(*unwrapArtifact(artifact));
+  auto kernel =
+      RuntimeExecutable::create(*unwrapArtifact(artifact), unwrap(entrypoint));
   if (!kernel.ok()) {
     reportStatus(kernel.status(), errorCallback, errorUserData);
     return {nullptr};
@@ -529,12 +492,25 @@ mlirTensorIRArtifactLoad(MlirTensorIRArtifact artifact,
 }
 
 MlirLogicalResult
+mlirTensorIRRuntimeKernelLoad(MlirTensorIRRuntimeKernel kernel,
+                              MlirStringCallback errorCallback,
+                              void *errorUserData) {
+  if (!kernel.ptr) {
+    return reportStatus(
+        Status::InvalidArgument("TensorIR runtime kernel is null"),
+        errorCallback, errorUserData);
+  }
+  return reportStatus(unwrapRuntimeKernel(kernel)->load(), errorCallback,
+                      errorUserData);
+}
+
+MlirLogicalResult
 mlirTensorIRRuntimeKernelDestroy(MlirTensorIRRuntimeKernel kernel,
                                  MlirStringCallback errorCallback,
                                  void *errorUserData) {
   return reportStatus(
-      CudaTileRuntimeKernel::unload(
-          std::unique_ptr<CudaTileRuntimeKernel>(unwrapRuntimeKernel(kernel))),
+      RuntimeExecutable::unload(
+          std::unique_ptr<RuntimeExecutable>(unwrapRuntimeKernel(kernel))),
       errorCallback, errorUserData);
 }
 
@@ -565,27 +541,17 @@ MlirLogicalResult mlirTensorIRRuntimeKernelCheckSupport(
   return reportStatus(status, errorCallback, errorUserData);
 }
 
-MlirLogicalResult mlirTensorIRRuntimeKernelQueryWorkspaceSize(
-    MlirTensorIRRuntimeKernel kernel, MlirTensorIRPackedArgs args,
-    size_t *workspaceSize, MlirStringCallback errorCallback,
-    void *errorUserData) {
+size_t mlirTensorIRRuntimeKernelGetLaunchStorageSize(
+    MlirTensorIRRuntimeKernel kernel) {
   if (!kernel.ptr) {
-    return reportStatus(
-        Status::InvalidArgument("TensorIR runtime kernel is null"),
-        errorCallback, errorUserData);
+    return 0;
   }
-  StatusOr<llvm::SmallVector<Any, 8>> unpacked = unwrapPackedArgs(args);
-  if (!unpacked.ok()) {
-    return reportStatus(unpacked.status(), errorCallback, errorUserData);
-  }
-  *workspaceSize = unwrapRuntimeKernel(kernel)->queryWorkspaceSize(
-      makePackedArgs(*unpacked));
-  return mlirLogicalResultSuccess();
+  return unwrapRuntimeKernel(kernel)->launchStorageSize();
 }
 
 MlirLogicalResult mlirTensorIRRuntimeKernelLaunch(
     MlirTensorIRRuntimeKernel kernel, MlirTensorIRPackedArgs args,
-    void *workspaceData, size_t workspaceSize, void *stream,
+    void *launchStorageData, size_t launchStorageSize, void *stream,
     MlirStringCallback errorCallback, void *errorUserData) {
   if (!kernel.ptr) {
     return reportStatus(
@@ -598,7 +564,7 @@ MlirLogicalResult mlirTensorIRRuntimeKernelLaunch(
   }
   return reportStatus(unwrapRuntimeKernel(kernel)->launch(
                           makePackedArgs(*unpacked),
-                          Workspace{workspaceData, workspaceSize},
+                          LaunchStorage{launchStorageData, launchStorageSize},
                           reinterpret_cast<Stream>(stream)),
                       errorCallback, errorUserData);
 }

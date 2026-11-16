@@ -13,6 +13,7 @@
 #include "mlir/IR/Location.h"
 #include "mlir/IR/Value.h"
 
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <array>
@@ -194,6 +195,14 @@ getTensorDescriptors(ArrayRef<Type> types, ArrayAttr attributes);
 bool hasUnalignedTmaStride(ArrayRef<int64_t> sizes, ArrayRef<int64_t> strides,
                            ArrayRef<int64_t> tile, int64_t elementBytes);
 
+/// Preserve descriptor-derived logical argument types before boundary lowering.
+FailureOr<FunctionType> getLogicalSignature(GraphOp graph);
+
+/// Build a logical signature from descriptors already read from the graph.
+FunctionType getLogicalSignature(GraphOp graph,
+                                 ArrayRef<TensorDescriptor> inputDescriptors,
+                                 ArrayRef<TensorDescriptor> outputDescriptors);
+
 FailureOr<llvm::hash_code> getModuleHash(ModuleOp moduleOp);
 
 //===----------------------------------------------------------------------===//
@@ -223,16 +232,6 @@ FailureOr<llvm::SmallVector<int64_t>> toSmallVector(const T &attribute) {
 
 int64_t getDefaultAlignment(RankedTensorType tensorType);
 
-/// Maps the grid size to the 3D grid size needed for kernel launches.
-///
-/// \param loc Location used to emit diagnostics on failure
-///
-/// \returns The grid size mapped to 3D, or failure (with a diagnostic emitted at
-/// \p loc) if the grid is empty or its flattened size exceeds the representable
-/// 32-bit limit.
-FailureOr<std::array<int32_t, 3>>
-mapGridSizeTo3D(llvm::ArrayRef<DimSize> grid_size, Location loc);
-
 //===----------------------------------------------------------------------===//
 // Type conversions
 //===----------------------------------------------------------------------===//
@@ -248,33 +247,15 @@ Type toSignless(Type ty);
 // String formatting
 //===----------------------------------------------------------------------===//
 
-/// A variant of llvm::join that supports non-string element types via
-/// llvm::raw_string_ostream, including LLVM/MLIR types with operator<<.
-template <typename IteratorT>
-inline std::string joinToStr(IteratorT begin, IteratorT end,
-                             llvm::StringRef sep) {
-  std::string s;
-  llvm::raw_string_ostream os(s);
-  if (begin == end) {
-    return s;
-  }
-  os << *begin;
-  while (++begin != end) {
-    os << sep;
-    os << *begin;
-  }
-  return os.str();
-}
-
-template <typename Range>
-inline std::string joinToStr(Range &&R, llvm::StringRef sep) {
-  return joinToStr(R.begin(), R.end(), sep);
-}
-
 /// Converts a vector-like container to a "[a, b, c]" string.
 template <typename T>
 std::string vectorToString(const T &vec) {
-  return "[" + joinToStr(vec, ", ") + "]";
+  std::string s;
+  llvm::raw_string_ostream os(s);
+  os << "[";
+  llvm::interleaveComma(vec, os);
+  os << "]";
+  return s;
 }
 
 } // namespace mlir::nv_tensor_ir

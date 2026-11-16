@@ -28,12 +28,6 @@ def CompilerBackendEnum : CompilerOptionEnum<
     ]> {
 }
 
-def HostTargetEnum : CompilerOptionEnum<
-    "HostTarget", "Host execution target",
-    [CompilerOptionEnumCase<"Native", 0, "native">,
-     CompilerOptionEnumCase<"Interpreter", 1, "interpreter">,
-     CompilerOptionEnumCase<"Auto", 2, "auto">]>;
-
 def HostArchEnum : CompilerOptionEnum<
     "HostArch", "Host architecture",
     [CompilerOptionEnumCase<"Native", 0, "native", "current process architecture">,

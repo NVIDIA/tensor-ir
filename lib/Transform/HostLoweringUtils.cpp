@@ -99,42 +99,23 @@ void nv_tensor_ir::LaunchConfigV1Builder::setDynamicSharedMemoryBytes(
       ArrayRef<int64_t>{kDynamicSharedMemoryBytesPosInDescriptor});
 }
 
-/// Returns `!llvm.struct<(i32, i32, ptr, ptr)>` matching `TensorIRHostRuntimeV1`.
+/// Returns `!llvm.struct<(i32, i32, ptr, ptr, ptr)>` matching
+/// `TensorIRHostRuntimeV1`.
 LLVM::LLVMStructType nv_tensor_ir::RuntimeV1Builder::getType(OpBuilder &b) {
   auto ptrType = LLVM::LLVMPointerType::get(b.getContext());
   return LLVM::LLVMStructType::getLiteral(
-      b.getContext(), {b.getI32Type(), b.getI32Type(), ptrType, ptrType});
+      b.getContext(),
+      {b.getI32Type(), b.getI32Type(), ptrType, ptrType, ptrType});
 }
 
-Value RuntimeV1Builder::getSizeInBytes(OpBuilder &b, Location loc) {
-  auto ptr = LLVM::LLVMPointerType::get(b.getContext());
-  Value null = LLVM::ZeroOp::create(b, loc, ptr);
-  Value end = LLVM::GEPOp::create(b, loc, ptr, getType(b), null,
-                                  ArrayRef<LLVM::GEPArg>{1});
-  return LLVM::PtrToIntOp::create(b, loc, b.getI32Type(), end);
-}
-
-static Value loadRuntimeField(OpBuilder &b, Location loc, Value runtime,
-                              int32_t field) {
-  auto type = RuntimeV1Builder::getType(b);
-  Value ptr = LLVM::GEPOp::create(b, loc, runtime.getType(), type, runtime,
-                                  ArrayRef<LLVM::GEPArg>{0, field});
-  return LLVM::LoadOp::create(b, loc, type.getBody()[field], ptr);
-}
-
-Value RuntimeV1Builder::loadStructSize(OpBuilder &b, Location loc,
-                                       Value runtime) {
-  return loadRuntimeField(b, loc, runtime, kStructSizePosInDescriptor);
-}
-
-Value RuntimeV1Builder::loadAbiVersion(OpBuilder &b, Location loc,
-                                       Value runtime) {
-  return loadRuntimeField(b, loc, runtime, kAbiVersionPosInDescriptor);
-}
-
-Value RuntimeV1Builder::loadLaunchCallbackFn(OpBuilder &b, Location loc,
-                                             Value runtime) {
-  return loadRuntimeField(b, loc, runtime, kLaunchPosInDescriptor);
+Value RuntimeV1Builder::loadLaunchStorage(OpBuilder &b, Location loc,
+                                          Value runtime) {
+  auto type = getType(b);
+  Value ptr = LLVM::GEPOp::create(
+      b, loc, runtime.getType(), type, runtime,
+      ArrayRef<LLVM::GEPArg>{0, kLaunchStoragePosInDescriptor});
+  return LLVM::LoadOp::create(
+      b, loc, type.getBody()[kLaunchStoragePosInDescriptor], ptr);
 }
 
 /// Returns indirect callback signature:
@@ -146,33 +127,6 @@ nv_tensor_ir::RuntimeV1Builder::getLaunchCallbackFnType(OpBuilder &b) {
   auto ptrType = LLVM::LLVMPointerType::get(b.getContext());
   return LLVM::LLVMFunctionType::get(
       b.getI32Type(), {ptrType, ptrType, b.getI32Type(), ptrType, ptrType});
-}
-
-/// Construct a poison runtime struct.
-RuntimeV1Builder nv_tensor_ir::RuntimeV1Builder::poison(OpBuilder &b,
-                                                        Location loc) {
-  Value value = LLVM::PoisonOp::create(b, loc, getType(b));
-  return RuntimeV1Builder(value);
-}
-
-/// Extract the `launch` function pointer from the runtime struct.
-Value nv_tensor_ir::RuntimeV1Builder::getLaunchCallbackFn(OpBuilder &b,
-                                                          Location loc) const {
-  return LLVM::ExtractValueOp::create(
-      b, loc, value, ArrayRef<int64_t>{kLaunchPosInDescriptor});
-}
-
-/// Extract the `userData` pointer from the runtime struct.
-Value nv_tensor_ir::RuntimeV1Builder::getUserData(OpBuilder &b,
-                                                  Location loc) const {
-  return LLVM::ExtractValueOp::create(
-      b, loc, value, ArrayRef<int64_t>{kUserDataPosInDescriptor});
-}
-
-RuntimeV1Builder::RuntimeV1Builder(Value structValue)
-    : StructBuilder(structValue) {
-  OpBuilder b(structValue.getContext());
-  assert(structValue.getType() == getType(b) && "Expected runtime v1 type");
 }
 
 LLVM::LLVMStructType ArgLayoutV1Reader::getTensorViewType(OpBuilder &b) {

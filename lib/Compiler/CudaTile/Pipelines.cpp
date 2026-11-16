@@ -11,7 +11,6 @@
 #include "mlir/Conversion/SCFToControlFlow/SCFToControlFlow.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
-#include "mlir/Pass/PassRegistry.h"
 #include "mlir/Transforms/Passes.h"
 
 #include "cuda_tile/Dialect/CudaTile/IR/Ops.h"
@@ -19,13 +18,9 @@
 
 namespace mlir::nv_tensor_ir {
 
-Status buildGraphAnalysisPipeline(mlir::OpPassManager &pm,
-                                  const CompilerInvocation &opts) {
-  auto target = opts.getKernelSmTarget();
-  if (failed(target)) {
-    return Status::InvalidArgument("Invalid target SM '" +
-                                   opts.deviceTarget.kernelTarget + "'");
-  }
+void buildGraphAnalysisPipeline(mlir::OpPassManager &pm,
+                                const CompilerInvocation &opts) {
+  SmTarget target = *opts.getKernelSmTarget();
 
   pm.addNestedPass<nv_tensor_ir::GraphOp>(
       nv_tensor_ir::createMaterializeDefaultStridesPass());
@@ -41,7 +36,7 @@ Status buildGraphAnalysisPipeline(mlir::OpPassManager &pm,
     if (opts.codegen.tileSize.empty() && opts.cudaTile.maxTileCandidates > 0) {
       TileAnalyzerPassOptions tileOpts;
       tileOpts.max_candidates = opts.cudaTile.maxTileCandidates;
-      tileOpts.computeCapability = target->getComputeCapabilityVersion();
+      tileOpts.computeCapability = target.getComputeCapabilityVersion();
       tileOpts.sm_count = opts.cudaTile.smCount;
       pm.addNestedPass<nv_tensor_ir::GraphOp>(
           nv_tensor_ir::createTileAnalyzerPass(tileOpts));
@@ -50,7 +45,6 @@ Status buildGraphAnalysisPipeline(mlir::OpPassManager &pm,
     pm.addNestedPass<nv_tensor_ir::GraphOp>(
         nv_tensor_ir::createDiscoverIterationSpaceInfoPass());
   }
-  return Status::Ok();
 }
 
 void buildTileSelectionPipeline(mlir::OpPassManager &pm,
@@ -87,9 +81,10 @@ void buildTensorIRTiledProgramFormationPipeline(
     pm.addNestedPass<func::FuncOp>(
         nv_tensor_ir::createStaticPersistencePass(persistenceOptions));
   }
-  pm.addPass(nv_tensor_ir::createOutlineKernelPass());
-
-  buildHostToLLVMPipeline(pm, opts);
+  OutlineKernelPassOptions outliningOptions;
+  outliningOptions.captureAllFunctionArguments =
+      opts.cudaTile.captureAllFunctionArguments;
+  pm.addPass(nv_tensor_ir::createOutlineKernelPass(outliningOptions));
 }
 
 void buildHostToLLVMPipeline(OpPassManager &pm,
@@ -101,57 +96,17 @@ void buildHostToLLVMPipeline(OpPassManager &pm,
   pm.addNestedPass<LLVM::LLVMFuncOp>(createCanonicalizerPass());
   pm.addNestedPass<LLVM::LLVMFuncOp>(createCSEPass());
 
-  if (opts.getEffectiveHostTarget() == HostTarget::Native) {
+  {
     HostToObjectPassOptions options{};
+    options.dropHostIR = true;
     options.hostArch = opts.codegen.hostArch;
     options.hostOS = opts.codegen.hostOS;
     pm.addPass(createHostToObjectPass(options));
   }
 }
 
-namespace {
-struct HostToLLVMPassOptions
-    : public PassPipelineOptions<HostToLLVMPassOptions> {
-  Option<HostArch> hostArch{
-      *this, "host-arch", llvm::cl::init(HostArch::Native),
-      llvm::cl::values(
-          clEnumValN(HostArch::Native, "native", "Host architecture"),
-          clEnumValN(HostArch::X86_64, "x86_64", "X86_64"),
-          clEnumValN(HostArch::AArch64, "aarch64", "AArch64"))};
-  Option<HostOS> hostOS{
-      *this, "host-os", llvm::cl::init(HostOS::Linux),
-      llvm::cl::values(clEnumValN(HostOS::Linux, "linux", "Linux"),
-                       clEnumValN(HostOS::Windows, "windows", "Windows"))};
-};
-} // namespace
-
-void registerHostToLLVMPipeline() {
-  PassPipelineRegistration<HostToLLVMPassOptions> registration(
-      "tir-host-to-llvm-pipeline",
-      "Lower outlined host dispatch to LLVM, preserving GPU kernel bodies",
-      [](OpPassManager &pm, const HostToLLVMPassOptions &options) {
-        CompilerInvocation inv;
-        inv.codegen.hostTarget = HostTarget::Native;
-        inv.codegen.hostArch = options.hostArch;
-        inv.codegen.hostOS = options.hostOS;
-        buildHostToLLVMPipeline(pm, inv);
-      });
-}
-
-Status
-buildTensorToCudaTileConversionOnlyPipeline(mlir::OpPassManager &pm,
-                                            const CompilerInvocation &opts) {
-  AutoGdcInsertion autoGdc = opts.cudaTile.autoGdcInsertion;
-  if (autoGdc != AutoGdcInsertion::None &&
-      autoGdc != AutoGdcInsertion::Conservative) {
-    return Status::InvalidArgument(
-        "Only conservative automatic GDC insertion is supported");
-  }
-  auto target = opts.getKernelSmTarget();
-  if (failed(target)) {
-    return Status::InvalidArgument("Invalid target SM '" +
-                                   opts.deviceTarget.kernelTarget + "'");
-  }
+void buildTensorToCudaTileConversionOnlyPipeline(
+    mlir::OpPassManager &pm, const CompilerInvocation &opts) {
 
   TensorToCudaTileConversionPassOptions options;
   // AffineMap reads tile_size directly from the pass option. The staged
@@ -160,7 +115,6 @@ buildTensorToCudaTileConversionOnlyPipeline(mlir::OpPassManager &pm,
   options.num_ctas = opts.codegen.ctaCount;
   options.occupancy = opts.cudaTile.occupancy;
   options.num_warps = opts.cudaTile.warpCount;
-  options.codegen_strategy = opts.cudaTile.codegenStrategy;
   if (opts.cudaTile.codegenStrategy == CudaTileCodegenStrategy::AffineMap) {
     options.tile_size.assign(opts.codegen.tileSize.begin(),
                              opts.codegen.tileSize.end());
@@ -175,23 +129,48 @@ buildTensorToCudaTileConversionOnlyPipeline(mlir::OpPassManager &pm,
       mlir::cuda_tile::createSynthesizeDebugInfoScopesPass());
 
   // GDC (PDL) instructions require Hopper or newer.
-  if (autoGdc == AutoGdcInsertion::Conservative &&
-      target->getComputeCapabilityVersion() >= 90) {
+  if (opts.cudaTile.autoGdcInsertion == AutoGdcInsertion::Conservative &&
+      opts.getKernelSmTarget()->getComputeCapabilityVersion() >= 90) {
     mlir::OpPassManager &entryPm =
         pm.nest<mlir::cuda_tile::ModuleOp>().nest<mlir::cuda_tile::EntryOp>();
     entryPm.addPass(nv_tensor_ir::createCudaTileInsertGdcWaitPass(
         {/*bytecodeVersion=*/opts.cudaTile.bytecodeVersion}));
   }
-  return Status::Ok();
 }
 
-Status buildTensorToCudaTileConversionPipeline(mlir::OpPassManager &pm,
-                                               const CompilerInvocation &opts) {
-  TIR_RETURN_IF_ERROR(buildGraphAnalysisPipeline(pm, opts));
+void buildTensorToCudaTileConversionPipeline(mlir::OpPassManager &pm,
+                                             const CompilerInvocation &opts) {
+  buildGraphAnalysisPipeline(pm, opts);
   buildTileSelectionPipeline(pm, opts);
   buildTensorIRTiledProgramFormationPipeline(pm, opts);
+  buildTensorToCudaTileConversionOnlyPipeline(pm, opts);
+  buildHostToLLVMPipeline(pm, opts);
+}
 
-  return buildTensorToCudaTileConversionOnlyPipeline(pm, opts);
+void buildCudaTileCompilationPipeline(mlir::OpPassManager &pm,
+                                      const CompilerInvocation &opts,
+                                      TileIRAssemblerProvider assembler) {
+  buildTensorToCudaTileConversionPipeline(pm, opts);
+  CudaTileToBinaryPassOptions binaryOptions;
+  binaryOptions.kernelTarget = opts.deviceTarget.kernelTarget;
+  binaryOptions.bytecodeVersion = opts.cudaTile.bytecodeVersion;
+  binaryOptions.artifactKind = opts.cudaTile.artifactKind;
+  binaryOptions.cudaToolkitPath = opts.getCudaToolkitPath();
+  binaryOptions.tileirasPath = opts.codegen.tileirasPath;
+  binaryOptions.remarksFilter = opts.optimizationRemarks.remarksFilter;
+  binaryOptions.remarksPassedFilter =
+      opts.optimizationRemarks.remarksPassedFilter;
+  binaryOptions.remarksMissedFilter =
+      opts.optimizationRemarks.remarksMissedFilter;
+  binaryOptions.remarksFailedFilter =
+      opts.optimizationRemarks.remarksFailedFilter;
+  binaryOptions.remarksAnalysisFilter =
+      opts.optimizationRemarks.remarksAnalysisFilter;
+  binaryOptions.remarksOutputFile = opts.optimizationRemarks.remarksOutputFile;
+  binaryOptions.dumpTileIRBCPath = opts.debug.dumpTileIRBCPath;
+  binaryOptions.printCudaTileIR = opts.debug.printCudaTileIR;
+  binaryOptions.dumpCudaTileIRPath = opts.debug.dumpCudaTileIRPath;
+  pm.addPass(createCudaTileToBinaryPass(binaryOptions, assembler));
 }
 
 } // namespace mlir::nv_tensor_ir

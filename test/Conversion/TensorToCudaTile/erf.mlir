@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt -discover-iteration-space-info -convert-tensor-to-cuda-tile="codegen-strategy=affine_map" %s | FileCheck %s
+// RUN: tensor_ir-opt -discover-iteration-space-info -convert-tensor-to-cuda-tile %s | FileCheck %s
 // RUN: tensor_ir-opt -layout-propagation-pipeline %s | FileCheck %s
 
 // Verify Abramowitz-Stegun 7.1.26 approximation:

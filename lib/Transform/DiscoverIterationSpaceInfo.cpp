@@ -345,7 +345,7 @@ void IterationSpaceDiscoverer::refineDimensionDomains() {
   // maps.
   for (auto [idx, arg] : llvm::enumerate(graphOp.getArguments())) {
     // Only tensor arguments carry iteration-space attributes.
-    if (!isa<RankedTensorType>(arg.getType())) {
+    if (!isa<RankedTensorType>(arg.getType()) || arg.use_empty()) {
       continue;
     }
 
@@ -681,7 +681,7 @@ bool IterationSpaceDiscoverer::propagateForward() {
 /// Verify that all the block arguments have an iteration space map assigned.
 [[maybe_unused]] static LogicalResult verifyBlockArguments(GraphOp graphOp) {
   for (auto [i, arg] : llvm::enumerate(graphOp.getArguments())) {
-    if (!isa<RankedTensorType>(arg.getType())) {
+    if (!isa<RankedTensorType>(arg.getType()) || arg.use_empty()) {
       continue;
     }
 

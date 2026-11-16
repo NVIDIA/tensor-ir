@@ -1,6 +1,6 @@
 // RUN: tensor_ir-opt %s --pass-pipeline='builtin.module(layout-propagation-pipeline)' | FileCheck %s
 
-// CHECK: nv_tensor_ir.host_entrypoints = ["tensor_ir_host_entry_copy_dispatch_v1", "tensor_ir_check_support_copy_dispatch_v1"]
+// CHECK: nv_tensor_ir.host_entrypoints = [#nv_tensor_ir.entrypoint_metadata<name = "tensor_ir_host_entry_copy_v1", signature = (memref<8xf32, strided<[1]>>) -> memref<8xf32, strided<[1]>>>, #nv_tensor_ir.entrypoint_metadata<name = "tensor_ir_check_support_copy_v1", signature = (memref<8xf32, strided<[1]>>) -> memref<8xf32, strided<[1]>>>]
 // CHECK-SAME: nv_tensor_ir.host_object = dense_resource<
 // CHECK-SAME: nv_tensor_ir.host_triple =
 module {

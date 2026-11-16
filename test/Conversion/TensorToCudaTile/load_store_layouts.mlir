@@ -388,3 +388,13 @@ module {
     results %0 : tensor<65x1xf32>
   }
 }
+
+// -----
+
+// A constant feeding a layout-changing op receives a layout.
+// CHECK-LABEL: entry @constant_feeding_reshape
+nv_tensor_ir.graph @constant_feeding_reshape() -> tensor<1x1xf32> {
+  %c = nv_tensor_ir.constant dense<1.0> : tensor<1x1xf32>
+  %r = reshape %c {lexicographic = true} : tensor<1x1xf32> -> tensor<1x1xf32>
+  results %r : tensor<1x1xf32>
+}

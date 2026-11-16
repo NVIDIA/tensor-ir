@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt -discover-iteration-space-info -convert-tensor-to-cuda-tile="codegen-strategy=affine_map target-bytecode-version=13.2" -split-input-file %s | FileCheck %s --check-prefixes=CHECK,AFFINE
+// RUN: tensor_ir-opt -discover-iteration-space-info -convert-tensor-to-cuda-tile="target-bytecode-version=13.2" -split-input-file %s | FileCheck %s --check-prefixes=CHECK,AFFINE
 // RUN: tensor_ir-opt -layout-propagation-pipeline="bytecode-version=13.2" -split-input-file %s | FileCheck %s --check-prefixes=CHECK,LAYOUT
 
 // Verify lowering of pointwise operations for a signed integer type (SI32).

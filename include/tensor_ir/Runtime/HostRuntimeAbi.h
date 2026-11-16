@@ -50,6 +50,11 @@ typedef const char *(*TensorIRCheckEntryV1)(uint32_t argLayoutVersion,
 #define TENSOR_IR_CHECK_ENTRY_PREFIX "tensor_ir_check_support_"
 #define TENSOR_IR_ENTRY_SUFFIX "_v1"
 
+/// Names the `const uint64_t` that a native host object defines with the
+/// number of bytes its entry points need in
+/// TensorIRHostRuntimeV1::launchStorage.
+#define TENSOR_IR_LAUNCH_STORAGE_SIZE_SYMBOL "tensor_ir_launch_storage_size_v1"
+
 typedef enum TensorIRArgKind {
   TENSOR_IR_ARG_KIND_NONE = 0,
   TENSOR_IR_ARG_KIND_POINTER = 1,
@@ -79,6 +84,9 @@ typedef struct TensorIRLaunchConfigV1 {
 
 /// Callback invoked by compiled host code to launch a device kernel.
 ///
+/// `config` and `kernelParams`, and the parameter values that `kernelParams`
+/// points to, lie in TensorIRHostRuntimeV1::launchStorage and are valid only
+/// during the call.
 /// Returns 0 on success, or a non-zero status code on failure.
 /// Callbacks must not unwind through compiled host code.
 typedef int32_t (*TensorIRLaunchFnV1)(void *userData, uint32_t kernelOrdinal,
@@ -95,6 +103,12 @@ typedef struct TensorIRHostRuntimeV1 {
   void *userData;
   /// Runtime callback for kernel launching
   TensorIRLaunchFnV1 launch;
+  /// Memory in which compiled host code builds the arguments of `launch`: at
+  /// least TENSOR_IR_LAUNCH_STORAGE_SIZE_SYMBOL bytes, aligned for pointers and
+  /// int64_t, and null only when that size is zero. Memory that the runtime
+  /// initializes before the call lets MemorySanitizer accept what `launch`
+  /// reads from it, since compiled host code is not instrumented.
+  void *launchStorage;
 } TensorIRHostRuntimeV1;
 
 /// Function pointer signature of the exported host entry function.
@@ -117,8 +131,9 @@ typedef struct TensorIRHostRuntimeV1 {
 /// unrepresentable launch configuration. Other nonzero values indicate
 /// execution failure.
 /// Neither the runtime context nor argument pointers may be retained after
-/// returning. `runtime` and `runtime->launch` are required. `args` is required
-/// when `argCount` is nonzero.
+/// returning. `runtime` and `runtime->launch` are required, and
+/// `runtime->launchStorage` is required when TENSOR_IR_LAUNCH_STORAGE_SIZE_SYMBOL
+/// is nonzero. `args` is required when `argCount` is nonzero.
 typedef int32_t (*TensorIRHostEntryV1)(const TensorIRHostRuntimeV1 *runtime,
                                        const TensorIRArgLayoutV1 *args,
                                        uint32_t argCount);

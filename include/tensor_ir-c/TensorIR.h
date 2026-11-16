@@ -189,12 +189,6 @@ typedef enum MlirTensorIRElementType {
   MlirTensorIRElementTypeF4E2M1FN = 16,
 } MlirTensorIRElementType;
 
-/// Parses an MLIR assembly element type spelling (e.g. "f32") into a
-/// `MlirTensorIRElementType`.
-MLIR_CAPI_EXPORTED MlirLogicalResult mlirTensorIRElementTypeFromSpelling(
-    MlirStringRef spelling, MlirTensorIRElementType *result,
-    MlirStringCallback errorCallback, void *errorUserData);
-
 /// A by-value scalar argument with an explicit element type. `bits` holds the
 /// raw value, left-aligned in the low-order bytes for the type's byte width;
 /// the high-order bytes are unspecified and must never be read.
@@ -300,14 +294,15 @@ typedef struct MlirTensorIRArtifact {
   void *ptr;
 } MlirTensorIRArtifact;
 
-/// An owning loaded runtime kernel. Destroy each non-null handle exactly once
-/// with mlirTensorIRRuntimeKernelDestroy. The kernel shares ownership of the
-/// immutable artifact it was loaded from, so the artifact handle can be
+/// An owning runtime kernel. Destroy each non-null handle exactly once with
+/// mlirTensorIRRuntimeKernelDestroy. The kernel shares ownership of the
+/// immutable artifact it was created from, so the artifact handle can be
 /// destroyed immediately.
 /// Launches are asynchronous: keep the kernel alive until the work it
 /// submitted has completed and every CUDA graph that captured one of its
 /// launches has been destroyed. Runtime operations on one kernel may run
-/// concurrently.
+/// concurrently, except mlirTensorIRRuntimeKernelLoad; concurrent launches must
+/// use distinct launch storage.
 typedef struct MlirTensorIRRuntimeKernel {
   void *ptr;
 } MlirTensorIRRuntimeKernel;
@@ -336,8 +331,7 @@ MLIR_CAPI_EXPORTED MlirLogicalResult mlirTensorIRArtifactGetRemarks(
     MlirStringCallback errorCallback, void *errorUserData);
 
 /// Send the original device binary to callback (required). The binary string
-/// borrows storage valid only during the callback. Returns failure without a
-/// diagnostic when no device image is present. Rejects a null artifact.
+/// borrows storage valid only during the callback. Rejects a null artifact.
 MLIR_CAPI_EXPORTED MlirLogicalResult mlirTensorIRArtifactGetBytecode(
     MlirTensorIRArtifact artifact, MlirStringCallback callback, void *userData,
     MlirStringCallback errorCallback, void *errorUserData);
@@ -353,16 +347,27 @@ MLIR_CAPI_EXPORTED MlirLogicalResult mlirTensorIRArtifactSerialize(
 MLIR_CAPI_EXPORTED MlirTensorIRArtifact mlirTensorIRArtifactDeserialize(
     MlirStringRef bytes, MlirStringCallback errorCallback, void *errorUserData);
 
-/// Load the artifact's host and device code for the current CUDA device into a
-/// new runtime kernel that shares ownership of the artifact. Returns a
-/// ready-to-launch kernel, or null on failure (including null input or an
-/// incompatible device). The artifact remains valid and can be loaded more
-/// than once. With a device image, the caller must make a context for the
-/// target device current. Artifacts without an image load only their host code,
-/// when present, without querying CUDA devices or loading device code.
+/// Create a runtime kernel for the artifact's entrypoint named `entrypoint`
+/// that shares ownership of the artifact, and load only its host code. Makes
+/// no CUDA calls, so mlirTensorIRRuntimeKernelCheckSupport works without a GPU.
+/// An empty name selects the only entrypoint; an unknown name, or an empty
+/// name for an artifact with several entrypoints, fails with the available
+/// names. Returns null on failure, including null input. The artifact remains
+/// valid and can create more than one kernel.
 MLIR_CAPI_EXPORTED MlirTensorIRRuntimeKernel
-mlirTensorIRArtifactLoad(MlirTensorIRArtifact artifact,
-                         MlirStringCallback errorCallback, void *errorUserData);
+mlirTensorIRArtifactCreateRuntimeKernel(MlirTensorIRArtifact artifact,
+                                        MlirStringRef entrypoint,
+                                        MlirStringCallback errorCallback,
+                                        void *errorUserData);
+
+/// Load the kernel's device code for the current CUDA device, which launches
+/// require. The caller must make a context for the target device current.
+/// Fails for an incompatible device or a kernel that is already loaded, and
+/// then leaves no device code loaded. Must not run concurrently with other
+/// operations on the same kernel.
+MLIR_CAPI_EXPORTED MlirLogicalResult mlirTensorIRRuntimeKernelLoad(
+    MlirTensorIRRuntimeKernel kernel, MlirStringCallback errorCallback,
+    void *errorUserData);
 
 /// Unload and destroy the runtime kernel. The handle is invalid after the call
 /// whatever the result; a failure reports only that CUDA did not confirm the
@@ -382,19 +387,22 @@ MLIR_CAPI_EXPORTED MlirLogicalResult mlirTensorIRRuntimeKernelCheckSupport(
     bool *supported, MlirStringCallback reasonCallback, void *reasonUserData,
     MlirStringCallback errorCallback, void *errorUserData);
 
-MLIR_CAPI_EXPORTED MlirLogicalResult
-mlirTensorIRRuntimeKernelQueryWorkspaceSize(MlirTensorIRRuntimeKernel kernel,
-                                            MlirTensorIRPackedArgs args,
-                                            size_t *workspaceSize,
-                                            MlirStringCallback errorCallback,
-                                            void *errorUserData);
+/// Returns the number of bytes of host launch storage that every launch of
+/// `kernel` needs, or 0 if `kernel` is null. Allocate it once, aligned for
+/// pointers and int64_t, and reuse it for launches that do not run
+/// concurrently.
+MLIR_CAPI_EXPORTED size_t
+mlirTensorIRRuntimeKernelGetLaunchStorageSize(MlirTensorIRRuntimeKernel kernel);
 
 /// Submit the kernel to stream (null selects the default stream). Success means
-/// the launch was submitted, not that it completed. Workspace may be null when
-/// its size is zero.
+/// the launch was submitted, not that it completed. Launch storage is
+/// caller-owned host memory of at least
+/// mlirTensorIRRuntimeKernelGetLaunchStorageSize bytes, aligned for pointers and
+/// int64_t, that the launch overwrites; it may be null when that size is zero.
+/// Fails unless mlirTensorIRRuntimeKernelLoad succeeded.
 MLIR_CAPI_EXPORTED MlirLogicalResult mlirTensorIRRuntimeKernelLaunch(
     MlirTensorIRRuntimeKernel kernel, MlirTensorIRPackedArgs args,
-    void *workspaceData, size_t workspaceSize, void *stream,
+    void *launchStorageData, size_t launchStorageSize, void *stream,
     MlirStringCallback errorCallback, void *errorUserData);
 
 /// Checks whether `module` can be compiled using `invocation` without

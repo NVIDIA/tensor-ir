@@ -9,33 +9,42 @@
 /// original per-tile computation.
 
 #include "tensor_ir/Dialect/TensorIR.h"
-#include "tensor_ir/Transform/Passes.h"
+#include "tensor_ir/Transform/Passes.h" // IWYU pragma: keep
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
-#include "mlir/IR/IRMapping.h"
+#include "mlir/Dialect/SCF/Utils/Utils.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
+#include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Transforms/RegionUtils.h"
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
-#include "llvm/Support/Casting.h"
 
+#include <algorithm>
+#include <cstdint>
+#include <optional>
 #include <string>
+#include <tuple>
+
+using namespace mlir;
+using namespace mlir::nv_tensor_ir;
 
 namespace mlir::nv_tensor_ir {
 
 #define GEN_PASS_DEF_OUTLINEKERNELPASS
 #include "tensor_ir/Transform/Passes.h.inc"
 
-namespace {
+} // namespace mlir::nv_tensor_ir
 
-constexpr llvm::StringLiteral dispatchSuffix = "_dispatch";
+static constexpr llvm::StringLiteral dispatchSuffix = "_dispatch";
 
 /// Return a collision-free dispatch-wrapper name derived from `kernelName`.
 static std::string getDispatchName(SymbolTable &symbolTable,
@@ -53,45 +62,108 @@ static std::string getDispatchName(SymbolTable &symbolTable,
   }
 }
 
-/// Clone the pure setup needed to materialize `value` in the kernel.
-/// Wrapper arguments and launch-coordinate values must already be present in
-/// `mapping`. Region-bearing operations are intentionally rejected: formation
-/// is responsible for placing semantic control flow inside the forall body.
-static LogicalResult mapCapture(Value value, func::FuncOp wrapper,
-                                OpBuilder &builder, IRMapping &mapping,
-                                SmallVectorImpl<Operation *> &setupOps) {
-  if (mapping.contains(value)) {
-    return success();
+/// Order a capture by its earliest dependency in the preferred argument order.
+/// Captures without a matching dependency sort after the preferred arguments.
+static unsigned getCaptureOrder(Value capture,
+                                const DenseMap<Value, unsigned> &order) {
+  unsigned position = order.size();
+  SmallVector<Value> worklist{capture};
+  llvm::SmallPtrSet<Operation *, 8> visited;
+  while (!worklist.empty()) {
+    Value value = worklist.pop_back_val();
+    if (auto it = order.find(value); it != order.end()) {
+      position = std::min(position, it->second);
+      continue;
+    }
+    Operation *op = value.getDefiningOp();
+    if (op && visited.insert(op).second) {
+      llvm::append_range(worklist, op->getOperands());
+    }
   }
+  return position;
+}
 
-  if (auto argument = dyn_cast<BlockArgument>(value)) {
-    return wrapper.emitError()
-           << "cannot outline unexpected capture " << argument
-           << "; only entry-block arguments may cross the kernel boundary";
-  }
+namespace {
+/// Record every rematerialized result so captures can reuse the cloned producer,
+/// including captures of another result from the same operation.
+class RegionClosureRewriter : public IRRewriter {
+public:
+  explicit RegionClosureRewriter(const OpBuilder &builder)
+      : IRRewriter(builder) {}
 
-  Operation *definingOp = value.getDefiningOp();
-  if (!definingOp || definingOp->getParentOfType<func::FuncOp>() != wrapper) {
-    return wrapper.emitError("cannot outline a capture defined outside the "
-                             "dispatch wrapper");
-  }
-  if (!isPure(definingOp) || definingOp->getNumRegions() != 0) {
-    return definingOp->emitError()
-           << "cannot outline capture because '"
-           << definingOp->getName().getStringRef()
-           << "' is not a pure, regionless setup operation";
-  }
-
-  for (Value operand : definingOp->getOperands()) {
-    if (failed(mapCapture(operand, wrapper, builder, mapping, setupOps))) {
-      return failure();
+  void replaceUsesWithIf(Value from, Value to,
+                         llvm::function_ref<bool(OpOperand &)> predicate,
+                         bool *allUsesReplaced = nullptr) override {
+    IRRewriter::replaceUsesWithIf(from, to, predicate, allUsesReplaced);
+    if (isa<OpResult>(to)) {
+      rematerialized[from] = to;
     }
   }
 
-  Operation *clone = builder.clone(*definingOp, mapping);
-  mapping.map(definingOp, clone);
-  setupOps.push_back(definingOp);
-  return success();
+  Value getRematerialized(Value value) const {
+    return rematerialized.lookup(value);
+  }
+
+private:
+  DenseMap<Value, Value> rematerialized;
+};
+} // namespace
+
+/// Close a region, rematerializing operations selected by the caller.
+/// Keep existing block arguments in place and stably order the new arguments
+/// by their dependencies on `preferredOrder`. Multiple views of one argument
+/// retain capture order, as do values without a preferred argument dependency.
+/// Required captures precede the other captures and remain even when unused.
+static SmallVector<Value>
+closeRegion(RewriterBase &rewriter, Region &region, ValueRange preferredOrder,
+            ValueRange requiredCaptures,
+            llvm::function_ref<bool(Operation *)> cloneOperationIntoRegion) {
+  unsigned numOriginalArgs = region.getNumArguments();
+  RegionClosureRewriter closureRewriter(rewriter);
+  SmallVector<Value> captures = mlir::makeRegionIsolatedFromAbove(
+      closureRewriter, region, cloneOperationIntoRegion);
+
+  DenseMap<Value, unsigned> requiredOrder;
+  for (auto [index, value] : llvm::enumerate(requiredCaptures)) {
+    requiredOrder[value] = index;
+    if (!llvm::is_contained(captures, value)) {
+      region.addArgument(value.getType(), value.getLoc());
+      captures.push_back(value);
+    }
+  }
+  DenseMap<Value, unsigned> order;
+  for (auto [index, value] : llvm::enumerate(preferredOrder)) {
+    order[value] = index;
+  }
+  SmallVector<std::tuple<unsigned, Value, BlockArgument>> rankedCaptures;
+  for (auto [capture, argument] : llvm::zip_equal(
+           captures, region.getArguments().drop_front(numOriginalArgs))) {
+    if (Value value = closureRewriter.getRematerialized(capture)) {
+      rewriter.replaceAllUsesWith(argument, value);
+    }
+    auto required = requiredOrder.find(capture);
+    if (!argument.use_empty() || required != requiredOrder.end()) {
+      unsigned position =
+          required != requiredOrder.end()
+              ? required->second
+              : requiredCaptures.size() + getCaptureOrder(capture, order);
+      rankedCaptures.emplace_back(position, capture, argument);
+    }
+  }
+  llvm::stable_sort(rankedCaptures, [](const auto &lhs, const auto &rhs) {
+    return std::get<0>(lhs) < std::get<0>(rhs);
+  });
+
+  Block &body = region.front();
+  SmallVector<Value> sortedCaptures;
+  for (auto [position, capture, originalArg] : rankedCaptures) {
+    BlockArgument argument =
+        body.addArgument(capture.getType(), capture.getLoc());
+    rewriter.replaceAllUsesWith(originalArg, argument);
+    sortedCaptures.push_back(capture);
+  }
+  body.eraseArguments(numOriginalArgs, captures.size());
+  return sortedCaptures;
 }
 
 static LogicalResult verifyForall(func::FuncOp wrapper,
@@ -102,21 +174,6 @@ static LogicalResult verifyForall(func::FuncOp wrapper,
   }
   if (!wrapper.getBody().hasOneBlock()) {
     return wrapper.emitError("expected a single-block dispatch wrapper");
-  }
-  for (Type type : wrapper.getArgumentTypes()) {
-    if (!isa<BaseMemRefType>(type)) {
-      continue;
-    }
-    auto memref = dyn_cast<MemRefType>(type);
-    SmallVector<int64_t> strides;
-    int64_t offset;
-    if (!memref || failed(memref.getStridesAndOffset(strides, offset)) ||
-        offset != 0) {
-      return wrapper.emitError()
-             << "kernel memref arguments must be strided with a statically "
-                "zero offset, but got "
-             << type;
-    }
   }
   if (forallOp->getParentOp() != wrapper) {
     return forallOp.emitError(
@@ -152,79 +209,131 @@ static LogicalResult verifyForall(func::FuncOp wrapper,
   return success();
 }
 
+/// Materialize launch coordinates independently of region closure and outlining.
+static void materializeLaunchCoordinates(RewriterBase &rewriter,
+                                         scf::ForallOp forallOp,
+                                         SmallVectorImpl<Value> &captures,
+                                         ValueRange requiredCaptures) {
+  OpBuilder::InsertionGuard guard(rewriter);
+  rewriter.setInsertionPointToStart(forallOp.getBody());
+  unsigned numOriginalArgs =
+      forallOp.getBody()->getNumArguments() - captures.size();
+  for (auto [iv, upperBound, mapping] : llvm::zip_equal(
+           forallOp.getInductionVars(), forallOp.getMixedUpperBound(),
+           forallOp.getMappingAttr())) {
+    auto dimension = static_cast<gpu::Dimension>(
+        cast<gpu::GPUBlockMappingAttr>(mapping).getMappingId());
+    Value blockId =
+        gpu::BlockIdOp::create(rewriter, forallOp.getLoc(), dimension);
+    rewriter.replaceAllUsesWith(iv, blockId);
+    if (Value dynamicUpperBound = upperBound.dyn_cast<Value>()) {
+      Value gridDim =
+          gpu::GridDimOp::create(rewriter, forallOp.getLoc(), dimension);
+      auto it = llvm::find(captures, dynamicUpperBound);
+      if (it != captures.end()) {
+        unsigned index = numOriginalArgs + std::distance(captures.begin(), it);
+        rewriter.replaceAllUsesWith(forallOp.getBody()->getArgument(index),
+                                    gridDim);
+        if (!llvm::is_contained(requiredCaptures, dynamicUpperBound)) {
+          forallOp.getBody()->eraseArgument(index);
+          captures.erase(it);
+        }
+      }
+    }
+  }
+}
+
+/// Enforce the device ABI independently of region closure and capture ordering.
+/// Captured function arguments reach the kernel unchanged, so their memref
+/// offsets must be statically zero.
+static LogicalResult verifyZeroOffsets(func::FuncOp kernel) {
+  for (Type type : kernel.getArgumentTypes()) {
+    auto memref = dyn_cast<MemRefType>(type);
+    SmallVector<int64_t> strides;
+    int64_t offset;
+    if (memref && succeeded(memref.getStridesAndOffset(strides, offset)) &&
+        offset != 0) {
+      return kernel.emitError(
+          "kernel memref arguments must have a statically zero offset");
+    }
+  }
+  return success();
+}
+
+/// Outline `forallOp` from `wrapper` into the kernel `kernelName`, which must be
+/// unused in `deviceSymbolTable`, and launch it from the wrapper.
 static LogicalResult outlineForall(func::FuncOp wrapper, scf::ForallOp forallOp,
-                                   SymbolTable &hostSymbolTable,
+                                   StringRef kernelName,
                                    gpu::GPUModuleOp gpuModule,
-                                   SymbolTable &deviceSymbolTable) {
+                                   SymbolTable &deviceSymbolTable,
+                                   bool captureAllFunctionArguments) {
   if (failed(verifyForall(wrapper, forallOp))) {
     return failure();
   }
 
   MLIRContext *context = wrapper.getContext();
   Location loc = forallOp.getLoc();
-  std::string oldName = wrapper.getSymName().str();
-  std::string kernelName = oldName;
-
-  if (StringRef(oldName).ends_with(dispatchSuffix)) {
-    kernelName = StringRef(oldName).drop_back(dispatchSuffix.size()).str();
-    if (kernelName.empty()) {
-      return wrapper.emitError("cannot derive a kernel symbol from dispatch "
-                               "wrapper name '_dispatch'");
-    }
-  } else {
-    std::string dispatchName = getDispatchName(hostSymbolTable, oldName);
-    if (failed(hostSymbolTable.rename(wrapper, dispatchName))) {
-      return wrapper.emitError()
-             << "failed to rename dispatch wrapper to @" << dispatchName;
-    }
-  }
-  if (Operation *collision = deviceSymbolTable.lookup(kernelName)) {
-    return wrapper.emitError() << "cannot reserve kernel symbol @" << kernelName
-                               << "; it is already used by '"
-                               << collision->getName().getStringRef() << "'";
+  // A constant flattened grid launches as (n, 1, 1) on every dispatch.
+  DenseI32ArrayAttr staticGrid;
+  if (std::optional<int64_t> gridSize =
+          getConstantIntValue(forallOp.getMixedUpperBound().front());
+      gridSize && *gridSize >= 1 && *gridSize <= INT32_MAX) {
+    staticGrid = DenseI32ArrayAttr::get(
+        context, {static_cast<int32_t>(*gridSize), 1, 1});
   }
 
-  FunctionType kernelType =
-      FunctionType::get(context, wrapper.getArgumentTypes(), TypeRange{});
-  func::FuncOp kernel = func::FuncOp::create(loc, kernelName, kernelType);
+  IRRewriter rewriter(context);
+  ValueRange requiredCaptures = captureAllFunctionArguments
+                                    ? ValueRange(wrapper.getArguments())
+                                    : ValueRange{};
+  SmallVector<Value> captures = closeRegion(
+      rewriter, forallOp.getRegion(), wrapper.getArguments(), requiredCaptures,
+      [&](Operation *op) {
+        // Launch bounds are supplied by GPU intrinsics, including when used
+        // transitively by a rematerialized arithmetic chain.
+        if (llvm::any_of(op->getResults(), [&](Value value) {
+              return llvm::is_contained(forallOp.getDynamicUpperBound(), value);
+            })) {
+          return false;
+        }
+        // Host code computes views by default. Capturing all function
+        // arguments supplies only those arguments, so pure view setup must run
+        // in the kernel.
+        return op->hasTrait<OpTrait::ConstantLike>() ||
+               (isPure(op) && op->getNumRegions() == 0 &&
+                (captureAllFunctionArguments ||
+                 llvm::none_of(op->getResultTypes(), [](Type type) {
+                   return isa<ShapedType>(type);
+                 })));
+      });
+  materializeLaunchCoordinates(rewriter, forallOp, captures, requiredCaptures);
+  if (captureAllFunctionArguments &&
+      captures.size() != requiredCaptures.size()) {
+    return forallOp.emitError(
+        "capturing all function arguments requires captures to derive "
+        "from function arguments through pure, regionless setup");
+  }
+  forallOp.getBody()->eraseArguments(0, forallOp.getRank());
+  FailureOr<func::FuncOp> outlined = mlir::outlineSingleBlockRegion(
+      rewriter, loc, forallOp.getRegion(), kernelName);
+  if (failed(outlined)) {
+    return forallOp.emitError("failed to outline the closed kernel body");
+  }
+  func::FuncOp kernel = *outlined;
+  kernel->remove();
+  deviceSymbolTable.insert(kernel);
   kernel->setAttr(gpu::GPUDialect::getKernelFuncAttrName(),
                   UnitAttr::get(context));
-  deviceSymbolTable.insert(kernel);
-
-  Block *kernelBody = kernel.addEntryBlock();
-  OpBuilder kernelBuilder = OpBuilder::atBlockBegin(kernelBody);
-  Value blockId = gpu::BlockIdOp::create(kernelBuilder, loc, gpu::Dimension::x);
-  Value gridDim = gpu::GridDimOp::create(kernelBuilder, loc, gpu::Dimension::x);
-
-  IRMapping mapping;
-  OpFoldResult upperBound = forallOp.getMixedUpperBound().front();
-  if (Value dynamicUpperBound = upperBound.dyn_cast<Value>()) {
-    mapping.map(dynamicUpperBound, gridDim);
+  if (captureAllFunctionArguments && failed(verifyZeroOffsets(kernel))) {
+    return failure();
   }
-  for (auto [wrapperArg, kernelArg] :
-       llvm::zip(wrapper.getArguments(), kernel.getArguments())) {
-    if (!mapping.contains(wrapperArg)) {
-      mapping.map(wrapperArg, kernelArg);
-    }
+  auto metadata = KernelMetadataAttr::getChecked(
+      [&] { return kernel.emitError(); }, context, kernelName,
+      kernel.getFunctionType(), false, staticGrid);
+  if (!metadata) {
+    return failure();
   }
-  mapping.map(forallOp.getInductionVar(0), blockId);
-
-  llvm::SetVector<Value> captures;
-  getUsedValuesDefinedAbove(forallOp.getRegion(), forallOp.getRegion(),
-                            captures);
-  SmallVector<Operation *> setupOps;
-  for (Value capture : captures) {
-    if (failed(
-            mapCapture(capture, wrapper, kernelBuilder, mapping, setupOps))) {
-      kernel.erase();
-      return failure();
-    }
-  }
-
-  for (Operation &op : forallOp.getBody()->without_terminator()) {
-    kernelBuilder.clone(op, mapping);
-  }
-  func::ReturnOp::create(kernelBuilder, loc);
+  kernel->setAttr(TensorIRDialect::getKernelMetadataAttrName(), metadata);
 
   OpBuilder wrapperBuilder(forallOp);
   Value gridSize;
@@ -244,29 +353,21 @@ static LogicalResult outlineForall(func::FuncOp wrapper, scf::ForallOp forallOp,
       context, gpuModule.getSymName(),
       {FlatSymbolRefAttr::get(context, kernel.getSymName())});
   gpu::LaunchFuncOp::create(wrapperBuilder, loc, callee, grid, block,
-                            /*dynamicSharedMemorySize=*/Value{},
-                            wrapper.getArguments());
+                            /*dynamicSharedMemorySize=*/Value{}, captures);
   forallOp.erase();
 
-  // Setup cloned into the kernel should not remain as dead wrapper IR.
-  for (Operation *setupOp : llvm::reverse(setupOps)) {
-    if (setupOp->use_empty()) {
-      setupOp->erase();
-    }
-  }
   return success();
 }
 
+namespace {
 struct OutlineKernelPass
-    : public impl::OutlineKernelPassBase<OutlineKernelPass> {
+    : public nv_tensor_ir::impl::OutlineKernelPassBase<OutlineKernelPass> {
+  using Base::Base;
+
   void runOnOperation() override {
     ModuleOp module = getOperation();
     SymbolTable hostSymbolTable(module);
-    struct OutliningCandidate {
-      func::FuncOp wrapper;
-      scf::ForallOp forallOp;
-    };
-    SmallVector<OutliningCandidate> candidates;
+    SmallVector<std::pair<func::FuncOp, SmallVector<scf::ForallOp>>> candidates;
 
     for (func::FuncOp func : module.getOps<func::FuncOp>()) {
       if (func.isExternal() ||
@@ -280,17 +381,9 @@ struct OutlineKernelPass
           foralls.push_back(forallOp);
         }
       });
-      if (foralls.empty()) {
-        continue;
+      if (!foralls.empty()) {
+        candidates.emplace_back(func, std::move(foralls));
       }
-      // Keep the one-kernel restriction until the runtime can execute a
-      // sequence of launches through the retained host wrapper.
-      if (foralls.size() != 1) {
-        func.emitError("expected exactly one mapped scf.forall to outline");
-        signalPassFailure();
-        return;
-      }
-      candidates.push_back({func, foralls.front()});
     }
 
     if (candidates.empty()) {
@@ -315,15 +408,39 @@ struct OutlineKernelPass
     module->setAttr(gpu::GPUDialect::getContainerModuleAttrName(),
                     UnitAttr::get(module.getContext()));
 
-    for (auto [wrapper, forallOp] : candidates) {
-      if (failed(outlineForall(wrapper, forallOp, hostSymbolTable, gpuModule,
-                               deviceSymbolTable))) {
-        signalPassFailure();
-        return;
+    for (auto &[wrapper, foralls] : candidates) {
+      // A wrapper already named `<kernel>_dispatch` keeps its name; any other
+      // wrapper is renamed to a free `<kernel>_dispatch` symbol.
+      std::string baseName = wrapper.getSymName().str();
+      if (StringRef(baseName).ends_with(dispatchSuffix)) {
+        baseName.resize(baseName.size() - dispatchSuffix.size());
+        if (baseName.empty()) {
+          wrapper.emitError("cannot derive a kernel symbol from dispatch "
+                            "wrapper name '_dispatch'");
+          return signalPassFailure();
+        }
+      } else {
+        std::string dispatchName = getDispatchName(hostSymbolTable, baseName);
+        if (failed(hostSymbolTable.rename(wrapper, dispatchName))) {
+          wrapper.emitError()
+              << "failed to rename dispatch wrapper to @" << dispatchName;
+          return signalPassFailure();
+        }
+      }
+      for (scf::ForallOp forallOp : foralls) {
+        std::string kernelName = baseName;
+        for (unsigned suffix = 1; deviceSymbolTable.lookup(kernelName);
+             ++suffix) {
+          kernelName = baseName + "_" + std::to_string(suffix);
+        }
+        if (failed(outlineForall(wrapper, forallOp, kernelName, gpuModule,
+                                 deviceSymbolTable,
+                                 captureAllFunctionArguments))) {
+          return signalPassFailure();
+        }
       }
     }
   }
 };
 
 } // namespace
-} // namespace mlir::nv_tensor_ir

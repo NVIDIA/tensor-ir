@@ -1,11 +1,14 @@
 // RUN: split-file %s %t
 // RUN: tensor_ir-opt %t/discovered.mlir -split-input-file \
 // RUN:   -discover-iteration-space-info \
-// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map tile-size=2,2" \
+// RUN:   -convert-tensor-to-cuda-tile="tile-size=2,2" \
 // RUN:   | tensor_ir-opt -split-input-file | FileCheck %s --check-prefix=DISC
 // RUN: tensor_ir-opt %t/explicit.mlir -split-input-file \
-// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map" \
+// RUN:   -convert-tensor-to-cuda-tile \
 // RUN:   | tensor_ir-opt -split-input-file | FileCheck %s --check-prefix=EXPLICIT
+
+// RUN: tensor_ir-opt %t/host-launch.mlir --split-input-file -materialize-default-strides -discover-iteration-space-info -convert-tensor-to-cuda-tile="tile-size=8,16" | FileCheck %t/host-launch.mlir
+// RUN: tensor_ir-opt %t/automatic-tiles.mlir --split-input-file -materialize-default-strides -discover-iteration-space-info -convert-tensor-to-cuda-tile | FileCheck %t/automatic-tiles.mlir
 
 //--- discovered.mlir
 
@@ -46,20 +49,14 @@ nv_tensor_ir.graph @scalar_splat(%s: f32, %a: tensor<8x8xf32>)
 // EXPLICIT: %[[STRIDE:.+]] = assume bounded<0, ?>, %[[NB]] : tile<i32>
 // EXPLICIT: %[[VIEW:.+]] = make_tensor_view %[[IN]],
 // EXPLICIT-SAME: shape = [%[[MB]], %[[NB]]], strides = [%[[STRIDE]], 1]
-// EXPLICIT: %[[PEER_VIEW:.+]] = make_tensor_view %[[PEER]], shape = [8, 8]
+// EXPLICIT-NOT: make_tensor_view %[[PEER]]
 // EXPLICIT: %[[OUT_VIEW:.+]] = make_tensor_view %[[OUT]],
 // EXPLICIT: %[[BLOCK:.+]], %{{.+}}, %{{.+}} = get_tile_block_id
 // EXPLICIT: %[[GRID_PART:.+]] = make_partition_view %[[VIEW]]
 // EXPLICIT: %[[GRID:.+]]:2 = get_index_space_shape %[[GRID_PART]]
 // EXPLICIT: %[[IN_PART:.+]] = make_partition_view %[[VIEW]]
 // EXPLICIT: %[[LOADED:.+]], %{{.+}} = load_view_tko weak %[[IN_PART]]
-// EXPLICIT: %[[PEER_PART:.+]] = make_partition_view %[[PEER_VIEW]]
-// EXPLICIT-NOT: get_index_space_shape
-// EXPLICIT: %[[COL:.+]] = remi %[[BLOCK]], %[[GRID]]#1 unsigned
-// EXPLICIT: %[[ROW_ID:.+]] = divi %[[BLOCK]], %[[GRID]]#1 unsigned
-// EXPLICIT: %[[ROW:.+]] = remi %[[ROW_ID]], %[[GRID]]#0 unsigned
-// EXPLICIT-NOT: remi
-// EXPLICIT: load_view_tko weak %[[PEER_PART]][%[[ROW]], %[[COL]]]
+// EXPLICIT-NOT: load_view_tko
 // EXPLICIT: %[[ZERO:.+]] = constant <f32: 0.000000e+00> : tile<2x2xf32>
 // EXPLICIT: %[[RELU:.+]] = maxf %[[ZERO]], %[[LOADED]] propagate_nan
 // EXPLICIT: %[[OUT_PART:.+]] = make_partition_view %[[OUT_VIEW]]
@@ -84,7 +81,7 @@ nv_tensor_ir.graph @static_peer(
 // EXPLICIT-LABEL: entry @output_rank
 // EXPLICIT-SAME: (%[[IN:[^:]+]]: tile<ptr<f32>>, %{{[^:]+}}: tile<f32>,
 // EXPLICIT-SAME: %[[OUT:[^:]+]]: tile<ptr<f32>>)
-// EXPLICIT: %[[IN_VIEW:.+]] = make_tensor_view %[[IN]], shape = [8, 8]
+// EXPLICIT-NOT: make_tensor_view %[[IN]]
 // EXPLICIT: %[[OUT_VIEW:.+]] = make_tensor_view %[[OUT]], shape = [8, 8, 4]
 // EXPLICIT: %[[VALUE:.+]] = constant <f32: 1.000000e+00> : tile<2x2x2xf32>
 // EXPLICIT: %[[OUT_PART:.+]] = make_partition_view %[[OUT_VIEW]]
@@ -141,4 +138,81 @@ nv_tensor_ir.graph @dynamic_broadcast_peer(
     nv_tensor_ir.iter_space_map = affine_map<(d0, d1) -> (d0, d1)>}
     : tensor<?x8xf32>
   results %r : tensor<?x8xf32>
+}
+
+//--- host-launch.mlir
+// Reduction loops do not contribute dimensions to the runtime launch grid.
+module {
+  nv_tensor_ir.graph @dynamic_matmul(
+      %a: tensor<?x?xf16>, %b: tensor<?x?xf16>) -> tensor<?x?xf16> {
+    %c = "nv_tensor_ir.matmul"(%a, %b) : (tensor<?x?xf16>, tensor<?x?xf16>) -> tensor<?x?xf16>
+    results %c : tensor<?x?xf16>
+  }
+}
+
+// The grid is ceil(M / 8) * ceil(N / 16); K contributes no dimension.
+// CHECK-LABEL: func.func @dynamic_matmul_dispatch(
+// CHECK-SAME: %[[A:[^:]+]]: memref<?x?xf16>, %[[B:[^:]+]]: memref<?x?xf16>, %[[C:[^:]+]]: memref<?x?xf16>)
+// CHECK-NOT: memref.dim
+// CHECK: %[[M:.+]] = memref.dim %[[A]], %c0{{(_[0-9]+)?}} :
+// CHECK: %[[M_DIV:.+]] = arith.divui %[[M]], %c8 : index
+// CHECK: %[[M_CEIL:.+]] = arith.addi %[[M_DIV]], %{{.+}} : index
+// CHECK: %[[M_TILES:.+]] = arith.minui %[[M_CEIL]], %{{.+}} : index
+// CHECK: %[[M_PROD:.+]] = arith.muli %{{.+}}, %[[M_TILES]] : index
+// CHECK: %[[M_GRID:.+]] = arith.select %{{.+}}, %{{.+}}, %[[M_PROD]] : index
+// CHECK-NOT: memref.dim
+// CHECK: %[[N:.+]] = memref.dim %[[B]], %c1{{(_[0-9]+)?}} :
+// CHECK: %[[N_DIV:.+]] = arith.divui %[[N]], %c16 : index
+// CHECK: %[[N_CEIL:.+]] = arith.addi %[[N_DIV]], %{{.+}} : index
+// CHECK: %[[N_TILES:.+]] = arith.minui %[[N_CEIL]], %{{.+}} : index
+// CHECK: %[[PROD:.+]] = arith.muli %[[M_GRID]], %[[N_TILES]] : index
+// CHECK: %[[GRID:.+]] = arith.select %{{.+}}, %{{.+}}, %[[PROD]] : index
+// CHECK-NOT: memref.dim
+// CHECK: nv_tensor_ir.launch @cuda_tile_module::@dynamic_matmul blocks in(%[[GRID]], %[[ONE:[^,]+]], %[[ONE]])
+// CHECK-SAME: args(%[[A]], %[[B]], %[[C]] :
+// CHECK-LABEL: entry @dynamic_matmul
+// CHECK: nv_tensor_ir.kernel_metadata = #nv_tensor_ir.kernel_metadata<
+// CHECK-SAME: signature = (memref<?x?xf16>, memref<?x?xf16>, memref<?x?xf16>) -> ()
+
+// -----
+
+// CHECK-LABEL: func.func @unused_dispatch(
+// CHECK-SAME: %[[INPUT:[^:]+]]: memref<?xf32>, %[[UNUSED:[^:]+]]: memref<?x?xf32>,
+// CHECK: memref.dim %[[INPUT]]
+// CHECK-NOT: memref.dim %[[UNUSED]]
+// CHECK: nv_tensor_ir.launch
+// CHECK-LABEL: entry @unused(
+// CHECK-COUNT-2: make_tensor_view
+// CHECK-NOT: make_tensor_view
+// CHECK: return
+module {
+  nv_tensor_ir.graph @unused(%input: tensor<?xf32>, %unused: tensor<?x?xf32>)
+      -> tensor<?xf32> {
+    %result = abs %input : tensor<?xf32>
+    results %result : tensor<?xf32>
+  }
+}
+
+//--- automatic-tiles.mlir
+// Automatic tile selection ignores unused inputs of another rank.
+// CHECK-LABEL: entry @static_unused(
+// CHECK: make_partition_view {{.*}} : partition_view<tile=(8), tensor_view<8xf32
+module {
+  nv_tensor_ir.graph @static_unused(%unused: tensor<8x8xf32>, %input: tensor<8xf32>)
+      -> tensor<8xf32> {
+    %result = abs %input : tensor<8xf32>
+    results %result : tensor<8xf32>
+  }
+}
+
+// -----
+
+// CHECK-LABEL: entry @dynamic_unused(
+// CHECK: make_partition_view {{.*}} : partition_view<tile=(2), tensor_view<?xf32
+module {
+  nv_tensor_ir.graph @dynamic_unused(%unused: tensor<?x?xf32>, %input: tensor<?xf32>)
+      -> tensor<?xf32> {
+    %result = abs %input : tensor<?xf32>
+    results %result : tensor<?xf32>
+  }
 }

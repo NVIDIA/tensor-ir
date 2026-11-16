@@ -5,8 +5,8 @@
 
 from __future__ import annotations
 
-import ctypes
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -17,28 +17,16 @@ from nv_tensor_ir._mlir import ir
 from nv_tensor_ir._mlir.dialects import nv_tensor_ir
 
 
-class _FakeWorkspace:
-    def __init__(self, ptr: int, size: int):
-        self._ptr = ptr
-        self._size = size
-
-    def data_ptr(self) -> int:
-        return self._ptr
-
-    def numel(self) -> int:
-        return self._size
-
-    def element_size(self) -> int:
-        return 1
-
-
 class _FakeNativeKernel:
     def __init__(self, unload_error: str | None = None) -> None:
         self.check_support_calls = []
-        self.query_workspace_calls = []
         self.launch_calls = []
+        self.load_calls = 0
         self.unload_calls = 0
         self.unload_error = unload_error
+
+    def load(self) -> None:
+        self.load_calls += 1
 
     def unload(self) -> None:
         self.unload_calls += 1
@@ -49,17 +37,13 @@ class _FakeNativeKernel:
         self.check_support_calls.append(args)
         return True, None
 
-    def query_workspace_size(self, args) -> int:
-        self.query_workspace_calls.append(args)
-        return 128
-
-    def launch(self, args, workspace=None, stream=None) -> None:
-        self.launch_calls.append((args, workspace, stream))
+    def launch(self, args, stream=None) -> None:
+        self.launch_calls.append((args, stream))
 
 
 class _FakeNativeArtifact:
     def __init__(self) -> None:
-        self.load_calls = 0
+        self.create_calls = 0
 
     def get_bytecode(self) -> bytes:
         return b"tensor-ir-bytecode"
@@ -67,40 +51,18 @@ class _FakeNativeArtifact:
     def serialize(self) -> bytes:
         return b"serialized-artifact"
 
-    def load(self):
-        self.load_calls += 1
+    def create_kernel(self, entrypoint):
+        self.create_calls += 1
         return _FakeNativeKernel()
 
 
-def test_launch_uses_provided_workspace_without_query() -> None:
+def test_launch_forwards_args_and_stream() -> None:
     native_program = _FakeNativeKernel()
     program = tensor_ir_runtime.RuntimeKernel(native_program)
-    workspace = _FakeWorkspace(ptr=0x1000, size=64)
 
-    program.launch(1, workspace=workspace)
+    program.launch(1, stream=7)
 
-    assert native_program.query_workspace_calls == []
-    assert native_program.launch_calls == [((1,), workspace, None)]
-
-
-def test_launch_queries_workspace_when_workspace_is_not_provided(monkeypatch) -> None:
-    native_program = _FakeNativeKernel()
-    program = tensor_ir_runtime.RuntimeKernel(native_program)
-    allocated_workspaces = []
-
-    def make_workspace(size: int):
-        workspace = _FakeWorkspace(ptr=0x2000, size=size)
-        allocated_workspaces.append(workspace)
-        return workspace
-
-    monkeypatch.setattr(tensor_ir_runtime, "_make_workspace", make_workspace)
-
-    program.launch(1)
-
-    assert native_program.query_workspace_calls == [(1,)]
-    assert len(allocated_workspaces) == 1
-    assert allocated_workspaces[0]._size == 128
-    assert native_program.launch_calls == [((1,), allocated_workspaces[0], None)]
+    assert native_program.launch_calls == [((1,), 7)]
 
 
 def test_runtime_all_exports_only_public_api() -> None:
@@ -117,7 +79,6 @@ def test_runtime_all_exports_only_public_api() -> None:
         "CudaTileArtifactKind",
         "RemarkCategory",
         "analyze_module",
-        "HostTarget",
         "HostArch",
         "HostOS",
         "can_compile",
@@ -132,13 +93,14 @@ def test_artifact_and_runtime_lifetimes_are_independent() -> None:
     assert repr(artifact) == "Artifact(state='ready')"
     assert artifact.get_bytecode() == b"tensor-ir-bytecode"
     assert artifact.serialize() == b"serialized-artifact"
-    assert native.load_calls == 0
+    assert native.create_calls == 0
     assert not hasattr(artifact, "launch")
     assert not hasattr(artifact, "initialize")
 
     first, second = artifact.load(), artifact.load()
-    assert native.load_calls == 2
+    assert native.create_calls == 2
     assert first._native is not second._native
+    assert first._native.load_calls == second._native.load_calls == 1
     artifact.destroy()
     artifact.destroy()
     assert repr(artifact) == "Artifact(state='destroyed')"
@@ -442,104 +404,6 @@ def test_auto_gdc_accepts_compatible_options(target, mode, version):
         assert tensor_ir_runtime.can_compile(module, options=options)
 
 
-class _DLPackVersion(ctypes.Structure):
-    _fields_ = [("major", ctypes.c_uint32), ("minor", ctypes.c_uint32)]
-
-
-class _DLDevice(ctypes.Structure):
-    _fields_ = [("device_type", ctypes.c_int32), ("device_id", ctypes.c_int32)]
-
-
-class _DLDataType(ctypes.Structure):
-    _fields_ = [
-        ("code", ctypes.c_uint8),
-        ("bits", ctypes.c_uint8),
-        ("lanes", ctypes.c_uint16),
-    ]
-
-
-class _DLTensor(ctypes.Structure):
-    _fields_ = [
-        ("data", ctypes.c_void_p),
-        ("device", _DLDevice),
-        ("ndim", ctypes.c_int32),
-        ("dtype", _DLDataType),
-        ("shape", ctypes.POINTER(ctypes.c_int64)),
-        ("strides", ctypes.POINTER(ctypes.c_int64)),
-        ("byte_offset", ctypes.c_uint64),
-    ]
-
-
-class _DLManagedTensorVersioned(ctypes.Structure):
-    _fields_ = [
-        ("version", _DLPackVersion),
-        ("manager_ctx", ctypes.c_void_p),
-        ("deleter", ctypes.c_void_p),
-        ("flags", ctypes.c_uint64),
-        ("dl_tensor", _DLTensor),
-    ]
-
-
-class _PaddedFP4Workspace:
-    """Versioned DLPack FP4 producer whose synthetic pointer is never read."""
-
-    def __init__(self, device_id: int):
-        self.shape = (ctypes.c_int64 * 1)(3)
-        self.managed = _DLManagedTensorVersioned(
-            _DLPackVersion(1, 2),
-            None,
-            None,
-            1 << 2,  # DLPACK_FLAG_BITMASK_IS_SUBBYTE_TYPE_PADDED
-            _DLTensor(
-                0x1000,
-                _DLDevice(2, device_id),  # kDLCUDA
-                1,
-                _DLDataType(17, 4, 1),  # kDLFloat4_e2m1fn
-                self.shape,
-                None,
-                0,
-            ),
-        )
-
-    def __dlpack_device__(self):
-        return (2, self.managed.dl_tensor.device.device_id)
-
-    def __dlpack__(self):
-        make_capsule = ctypes.pythonapi.PyCapsule_New
-        make_capsule.restype = ctypes.py_object
-        make_capsule.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
-        return make_capsule(ctypes.addressof(self.managed), b"dltensor_versioned", None)
-
-
-def test_workspace_rejects_padded_subbyte_dlpack() -> None:
-    torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA device required to load the runtime kernel")
-
-    device_id = torch.cuda.current_device()
-    # Loading an artifact requires a current CUDA context.
-    torch.cuda.set_device(device_id)
-    properties = torch.cuda.get_device_properties(device_id)
-    compute_capability = properties.major * 10 + properties.minor
-    workspace = _PaddedFP4Workspace(device_id)
-
-    with ir.Context() as context, ir.Location.unknown(context):
-        nv_tensor_ir.register_dialect(context, load=True)
-        module = ir.Module.parse(_ARTIFACT_TEST_MODULE)
-        artifact = tensor_ir_runtime.compile(
-            module,
-            tile_sizes=[8],
-            compute_capability=compute_capability,
-            arch_portability=tensor_ir_runtime.ArchPortability.arch_conditional,
-            artifact_kind=tensor_ir_runtime.CudaTileArtifactKind.Cubin,
-        )
-        with artifact.load() as kernel:
-            with pytest.raises(
-                TypeError, match="workspace dtype must be byte-addressable"
-            ):
-                kernel.launch(workspace=workspace)
-
-
 def _install_fake_tileiras(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -735,44 +599,16 @@ def test_artifact_outlives_compilation_context():
 
 def test_host_compile_options():
     assert (
-        tensor_ir_runtime.CompileOptions().host_target
-        == tensor_ir_runtime.HostTarget.Auto
-    )
-    assert (
-        tensor_ir_runtime._make_compile_options(host_target="auto").host_target
-        == tensor_ir_runtime.HostTarget.Auto
-    )
-    assert (
-        tensor_ir_runtime.parse_compile_options("host-target=auto").host_target
-        == tensor_ir_runtime.HostTarget.Auto
-    )
-    assert (
-        tensor_ir_runtime._make_compile_options(host_arch="x86_64").host_arch
-        == tensor_ir_runtime.HostArch.X86_64
-    )
-    assert (
-        tensor_ir_runtime._make_compile_options(host_arch="native").host_arch
+        tensor_ir_runtime.CompileOptions().host_arch
         == tensor_ir_runtime.HostArch.Native
     )
     options = tensor_ir_runtime.parse_compile_options(
-        "host-target=interpreter host-arch=aarch64 host-os=windows"
+        "host-arch=aarch64 host-os=windows"
     )
-    assert options.host_target == tensor_ir_runtime.HostTarget.Interpreter
     assert options.host_arch == tensor_ir_runtime.HostArch.AArch64
     assert options.host_os == tensor_ir_runtime.HostOS.Windows
-    for value in ["invalid", "jit"]:
-        with pytest.raises(ValueError, match="host_target"):
-            tensor_ir_runtime._make_compile_options(host_target=value)
-    combinations = ["host-target=native codegen-strategy=affine-map"]
-    with ir.Context() as context:
-        module = ir.Module.parse("module {}")
-        for combination in combinations:
-            options = tensor_ir_runtime.parse_compile_options(combination)
-            with pytest.raises(RuntimeError, match="host-target=native requires"):
-                tensor_ir_runtime.can_compile(module, options=options)
 
 
-@pytest.mark.parametrize("host_target", [None, "auto", "native", "interpreter"])
 @pytest.mark.parametrize(
     "codegen_strategy",
     [
@@ -780,17 +616,7 @@ def test_host_compile_options():
         tensor_ir_runtime.CodegenStrategy.AffineMap,
     ],
 )
-def test_native_host_artifact_round_trip(host_target, codegen_strategy):
-    if (
-        host_target == "native"
-        and codegen_strategy == tensor_ir_runtime.CodegenStrategy.AffineMap
-    ):
-        pytest.skip("Explicit native requires layout propagation")
-    options = {} if host_target is None else {"host_target": host_target}
-    native = (
-        codegen_strategy == tensor_ir_runtime.CodegenStrategy.LayoutPropagation
-        and host_target != "interpreter"
-    )
+def test_native_host_artifact_round_trip(codegen_strategy):
     with ir.Context(), ir.Location.unknown():
         module = ir.Module.parse(_ARTIFACT_TEST_MODULE)
         with tensor_ir_runtime.compile(
@@ -798,14 +624,141 @@ def test_native_host_artifact_round_trip(host_target, codegen_strategy):
             compute_capability=100,
             tile_sizes=[4],
             codegen_strategy=codegen_strategy,
-            **options,
         ) as program:
             encoded = program.serialize()
-            symbol = b"tensor_ir_host_entry_artifact_test_dispatch_v1"
-            assert (symbol in encoded) == native
-            assert (b"\x7fELF" in encoded) == native
+            symbol = b"tensor_ir_host_entry_artifact_test_v1"
+            assert (symbol in encoded) is True
+            assert (b"\x7fELF" in encoded) is True
             with tensor_ir_runtime.Artifact.deserialize(encoded) as restored:
                 assert restored.serialize() == encoded
+
+
+_STRATEGIES = [
+    tensor_ir_runtime.CodegenStrategy.AffineMap,
+    tensor_ir_runtime.CodegenStrategy.LayoutPropagation,
+]
+
+
+def _round_trip(source, **options):
+    with ir.Context(), ir.Location.unknown():
+        module = ir.Module.parse(source)
+        assert tensor_ir_runtime.can_compile(module, **options)
+        with tensor_ir_runtime.compile(module, **options) as artifact:
+            encoded = artifact.serialize()
+            bytecode = artifact.get_bytecode()
+    assert bytecode
+    with tensor_ir_runtime.Artifact.deserialize(encoded) as restored:
+        assert restored.serialize() == encoded
+        assert restored.get_bytecode() == bytecode
+        # Creating a kernel loads only host code, which needs no GPU, and
+        # requires every entrypoint's check entry.
+        for name in re.findall(r"nv_tensor_ir\.graph @(\w+)", source):
+            with restored.create_kernel(name):
+                pass
+    return encoded, bytecode
+
+
+@pytest.mark.parametrize("strategy", _STRATEGIES)
+def test_multiple_graphs_preserve_symbols_and_device_image(strategy):
+    source = """
+    module @two_graphs {
+      nv_tensor_ir.graph @first(%arg: tensor<16xf32>) -> tensor<16xf32> {
+        %result = abs %arg : tensor<16xf32>
+        results %result : tensor<16xf32>
+      }
+      nv_tensor_ir.graph @second(%count: i32, %arg: tensor<32xf32>)
+          -> tensor<32xf32> {
+        %result = neg %arg : tensor<32xf32>
+        results %result : tensor<32xf32>
+      }
+    }
+    """
+    encoded, bytecode = _round_trip(
+        source,
+        compute_capability=100,
+        tile_sizes=[8],
+        codegen_strategy=strategy,
+    )
+    assert b"two_graphs" in encoded
+    for name in [b"first", b"second"]:
+        assert name in encoded
+        assert name in bytecode
+        host_symbol = b"tensor_ir_host_entry_" + name + b"_v1"
+        assert (host_symbol in encoded) is True
+    assert (b"\x7fELF" in encoded) is True
+
+
+@pytest.mark.parametrize("strategy", _STRATEGIES)
+@pytest.mark.parametrize("dtype", ["i1", "ui16", "si64", "bf16", "f8E5M2"])
+def test_scalar_tensor_and_result_dtypes_round_trip(dtype, strategy):
+    source = f"""
+    module @dtypes {{
+      nv_tensor_ir.graph @copy(%scalar: {dtype}, %input: tensor<8x{dtype}>)
+          -> tensor<8x{dtype}> {{
+        results %input : tensor<8x{dtype}>
+      }}
+    }}
+    """
+    _round_trip(
+        source,
+        compute_capability=100,
+        tile_sizes=[8],
+        codegen_strategy=strategy,
+    )
+
+
+@pytest.mark.parametrize("strategy", _STRATEGIES)
+def test_static_persistence_round_trip(strategy):
+    source = """
+    module @persistent {
+      nv_tensor_ir.graph @copy(%input: tensor<4096xf32>) -> tensor<4096xf32> {
+        results %input : tensor<4096xf32>
+      }
+    }
+    """
+    options = tensor_ir_runtime.CompileOptions.parse(
+        "kernel-target=sm_100f persistence-mode=static sm-count=4 occupancy=2"
+    )
+    options.compute_capability = 100
+    options.tile_sizes = [32]
+    options.codegen_strategy = strategy
+    _round_trip(source, options=options)
+
+
+@pytest.mark.parametrize("strategy", _STRATEGIES)
+def test_automatic_tile_selection_round_trip(strategy):
+    source = """
+    module @automatic {
+      nv_tensor_ir.graph @copy(%input: tensor<128x128xf32>) -> tensor<128x128xf32> {
+        results %input : tensor<128x128xf32>
+      }
+    }
+    """
+    _round_trip(
+        source,
+        compute_capability=100,
+        tile_sizes=[],
+        codegen_strategy=strategy,
+    )
+
+
+@pytest.mark.parametrize("dtype", ["tf32", "si1", "f4E2M1FN"])
+@pytest.mark.parametrize("strategy", _STRATEGIES)
+def test_unsupported_runtime_argument_dtype_is_rejected(dtype, strategy):
+    source = f"""
+    module {{
+      nv_tensor_ir.graph @copy(%unused: {dtype}, %input: tensor<8xf32>)
+          -> tensor<8xf32> {{
+        results %input : tensor<8xf32>
+      }}
+    }}
+    """
+    options = dict(compute_capability=100, tile_sizes=[8], codegen_strategy=strategy)
+    with ir.Context(), ir.Location.unknown():
+        module = ir.Module.parse(source)
+        assert not tensor_ir_runtime.can_compile(module, **options)
+        with pytest.raises(RuntimeError, match="Expected supported TensorIR graphs"):
+            tensor_ir_runtime.compile(module, **options)
 
 
 @pytest.mark.parametrize("strategy", ["affine-map", "layout-propagation"])
@@ -833,6 +786,6 @@ def test_cuda_tile_requires_dynamic_dims(operation, strategy, capfd):
         options = tensor_ir_runtime.CompileOptions.parse(f"codegen-strategy={strategy}")
         options.compute_capability = 100
         assert not tensor_ir_runtime.can_compile(module, options=options)
-        with pytest.raises(RuntimeError, match="Failed to lower TensorIR to CudaTile"):
+        with pytest.raises(RuntimeError, match="Expected supported TensorIR graphs"):
             tensor_ir_runtime.compile(module, options=options)
         assert "requires one dynamic_dims operand" in capfd.readouterr().err

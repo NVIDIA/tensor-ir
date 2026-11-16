@@ -6,9 +6,9 @@
 #include "mlir/Bindings/Python/NanobindAdaptors.h"
 
 // MLIR's Nanobind.h trampoline suppresses the warnings nanobind's headers
-// trigger, but does not cover stl/unique_ptr.h. Repeat the suppressions here.
-// The pragmas also pin this include in place: .clang-format uses
-// IncludeBlocks: Regroup, which would otherwise sort it away from Nanobind.h.
+// trigger, but does not cover the stl headers. Repeat the suppressions here.
+// The pragmas also pin these includes in place: .clang-format uses
+// IncludeBlocks: Regroup, which would otherwise sort them away from Nanobind.h.
 #if defined(__clang__) || defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wzero-length-array"
@@ -17,6 +17,8 @@
 #pragma GCC diagnostic ignored "-Wc++98-compat-extra-semi"
 #pragma GCC diagnostic ignored "-Wcovered-switch-default"
 #endif
+#include "nanobind/stl/optional.h"
+#include "nanobind/stl/string.h"
 #include "nanobind/stl/unique_ptr.h"
 #if defined(__clang__) || defined(__GNUC__)
 #pragma GCC diagnostic pop
@@ -25,6 +27,7 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/MathExtras.h"
 
 #include "dlpack/dlpack.h"
 #include "tensor_ir-c/TensorIR.h"
@@ -205,11 +208,6 @@ struct PackedPythonArgs {
   MlirTensorIRPackedArgs packed() const { return {args.data(), args.size()}; }
 };
 
-struct PackedWorkspace {
-  void *data = nullptr;
-  size_t size = 0;
-};
-
 void checkCAPIResult(MlirLogicalResult result, llvm::StringRef api,
                      const std::string &error);
 
@@ -357,23 +355,6 @@ std::vector<int64_t> dlpackStrides(const DLTensor &tensor,
   return contiguousStrides(shape);
 }
 
-size_t checkedElementCount(llvm::ArrayRef<int64_t> shape) {
-  size_t elementCount = 1;
-  for (int64_t dim : shape) {
-    if (dim < 0) {
-      throw nb::type_error(
-          "DLPack tensor shape dimensions must be non-negative");
-    }
-    size_t sizeDim = static_cast<size_t>(dim);
-    if (sizeDim != 0 &&
-        elementCount > std::numeric_limits<size_t>::max() / sizeDim) {
-      throw nb::type_error("DLPack tensor element count overflow");
-    }
-    elementCount *= sizeDim;
-  }
-  return elementCount;
-}
-
 constexpr size_t getDLPackElementBitWidth(DLDataType dtype) {
   return static_cast<size_t>(dtype.bits) * static_cast<size_t>(dtype.lanes);
 }
@@ -386,22 +367,6 @@ static_assert(!isByteAddressableDLPackDType(DLDataType{
     kDLFloat4_e2m1fn, /*bits=*/4, /*lanes=*/1}));
 static_assert(isByteAddressableDLPackDType(DLDataType{
     kDLFloat4_e2m1fn, /*bits=*/4, /*lanes=*/2}));
-
-size_t checkedByteSize(const DLTensor &tensor, llvm::ArrayRef<int64_t> shape) {
-  size_t elementCount = checkedElementCount(shape);
-  size_t bitWidth = getDLPackElementBitWidth(tensor.dtype);
-  if (!isByteAddressableDLPackDType(tensor.dtype)) {
-    throw nb::type_error(
-        "TensorIR workspace dtype must be byte-addressable; use a uint8 "
-        "workspace for sub-byte storage");
-  }
-  size_t elementBytes = bitWidth / 8;
-  if (elementBytes != 0 &&
-      elementCount > std::numeric_limits<size_t>::max() / elementBytes) {
-    throw nb::type_error("DLPack tensor byte size overflow");
-  }
-  return elementCount * elementBytes;
-}
 
 MlirTensorIRElementType elementTypeFromDLPack(DLDataType dtype) {
   if (dtype.lanes != 1) {
@@ -523,14 +488,6 @@ std::string tensorIRTypeFromDLPack(DLDataType dtype) {
   return tensorIRSpelling(elementTypeFromDLPack(dtype));
 }
 
-DLTensor *keepDLPackTensorAlive(nb::handle value, PackedPythonArgs &packed) {
-  // The capsule owns the producer's DLManagedTensor. Keep it alive until the
-  // packed argument object is destroyed so tensor data/shape/stride
-  // pointers remain valid for the whole runtime call.
-  packed.dlpackCapsules.push_back(createDLPackCapsule(value));
-  return getDLTensor(packed.dlpackCapsules.back());
-}
-
 void appendDLPackTensorView(const DLTensor &tensor, PackedPythonArgs &packed) {
   std::vector<int64_t> shape = dlpackShape(tensor);
   std::vector<int64_t> stride = dlpackStrides(tensor, shape);
@@ -634,22 +591,6 @@ PackedPythonArgs packArgs(nb::tuple pyArgs) {
   return packed;
 }
 
-PackedWorkspace packWorkspace(nb::object workspace, PackedPythonArgs &packed) {
-  if (workspace.is_none()) {
-    return {};
-  }
-  if (supportsDLPack(workspace)) {
-    DLTensor *tensor = keepDLPackTensorAlive(workspace, packed);
-    std::vector<int64_t> shape = dlpackShape(*tensor);
-    char *data = static_cast<char *>(tensor->data) + tensor->byte_offset;
-    return {data, checkedByteSize(*tensor, shape)};
-  }
-  throw nb::type_error(("workspace must be None or a DLPack-compatible tensor "
-                        "with __dlpack__ and __dlpack_device__ (got " +
-                        pythonTypeName(workspace) + ")")
-                           .c_str());
-}
-
 nb::tuple tensorMetadataFromDLPack(nb::handle value) {
   if (!supportsDLPack(value)) {
     throw nb::type_error(("Expected a DLPack-compatible tensor with __dlpack__ "
@@ -690,7 +631,10 @@ void *packStream(nb::object stream) {
 class PyRuntimeKernel {
 public:
   explicit PyRuntimeKernel(MlirTensorIRRuntimeKernel kernel)
-      : kernel_(kernel) {}
+      : kernel_(kernel),
+        launchStorageSize_(
+            mlirTensorIRRuntimeKernelGetLaunchStorageSize(kernel)),
+        launchStorage_(llvm::divideCeil(launchStorageSize_, sizeof(int64_t))) {}
   PyRuntimeKernel(const PyRuntimeKernel &) = delete;
   PyRuntimeKernel &operator=(const PyRuntimeKernel &) = delete;
   ~PyRuntimeKernel() {
@@ -705,6 +649,14 @@ public:
     checkCAPIResult(
         mlirTensorIRRuntimeKernelDestroy(kernel, appendStringRef, &error),
         "mlirTensorIRRuntimeKernelDestroy", error);
+  }
+
+  /// Load the device code for the current CUDA device.
+  void load() {
+    std::string error;
+    checkCAPIResult(
+        mlirTensorIRRuntimeKernelLoad(kernel_, appendStringRef, &error),
+        "mlirTensorIRRuntimeKernelLoad", error);
   }
 
   /// (supported, reason); the reason is None when supported.
@@ -724,33 +676,24 @@ public:
     return nb::make_tuple(false, reason);
   }
 
-  size_t queryWorkspaceSize(nb::tuple pyArgs) {
+  void launch(nb::tuple pyArgs, nb::object stream) {
     PackedPythonArgs args = packArgs(pyArgs);
     MlirTensorIRPackedArgs packedArgs = args.packed();
-    size_t workspaceSize = 0;
-    std::string error;
-    checkCAPIResult(
-        mlirTensorIRRuntimeKernelQueryWorkspaceSize(
-            kernel_, packedArgs, &workspaceSize, appendStringRef, &error),
-        "mlirTensorIRRuntimeKernelQueryWorkspaceSize", error);
-    return workspaceSize;
-  }
-
-  void launch(nb::tuple pyArgs, nb::object workspace, nb::object stream) {
-    PackedPythonArgs args = packArgs(pyArgs);
-    MlirTensorIRPackedArgs packedArgs = args.packed();
-    PackedWorkspace packedWorkspace = packWorkspace(std::move(workspace), args);
     void *packedStream = packStream(std::move(stream));
     std::string error;
     checkCAPIResult(mlirTensorIRRuntimeKernelLaunch(
-                        kernel_, packedArgs, packedWorkspace.data,
-                        packedWorkspace.size, packedStream, appendStringRef,
+                        kernel_, packedArgs, launchStorage_.data(),
+                        launchStorageSize_, packedStream, appendStringRef,
                         &error),
                     "mlirTensorIRRuntimeKernelLaunch", error);
   }
 
 private:
   MlirTensorIRRuntimeKernel kernel_;
+  /// Launch storage reused by every launch. Launches hold the GIL, so launches
+  /// through one kernel object never overlap.
+  size_t launchStorageSize_;
+  std::vector<int64_t> launchStorage_;
 };
 
 class PyArtifact {
@@ -760,11 +703,16 @@ public:
   PyArtifact &operator=(const PyArtifact &) = delete;
   ~PyArtifact() { mlirTensorIRArtifactDestroy(artifact_); }
 
-  std::unique_ptr<PyRuntimeKernel> load() const {
+  std::unique_ptr<PyRuntimeKernel>
+  createKernel(std::optional<std::string> entrypoint) const {
     std::string error;
-    auto kernel = mlirTensorIRArtifactLoad(artifact_, appendStringRef, &error);
+    MlirStringRef name =
+        entrypoint ? mlirStringRefCreate(entrypoint->data(), entrypoint->size())
+                   : mlirStringRefCreate(nullptr, 0);
+    auto kernel = mlirTensorIRArtifactCreateRuntimeKernel(
+        artifact_, name, appendStringRef, &error);
     if (!kernel.ptr) {
-      throwCAPIError("mlirTensorIRArtifactLoad", error);
+      throwCAPIError("mlirTensorIRArtifactCreateRuntimeKernel", error);
     }
     return std::make_unique<PyRuntimeKernel>(kernel);
   }
@@ -774,9 +722,6 @@ public:
     MlirLogicalResult result = mlirTensorIRArtifactGetBytecode(
         artifact_, appendStringRef, &bytecode, appendStringRef, &error);
     if (mlirLogicalResultIsFailure(result)) {
-      if (error.empty()) {
-        return nb::none();
-      }
       throwCAPIError("mlirTensorIRArtifactGetBytecode", error);
     }
     return nb::bytes(bytecode.data(), bytecode.size());
@@ -857,10 +802,6 @@ NB_MODULE(_tensor_ir, m) {
       .value("NONE", MlirTensorIRCudaTileAutoGdcInsertionNone)
       .value("CONSERVATIVE", MlirTensorIRCudaTileAutoGdcInsertionConservative);
 
-  nb::enum_<MlirTensorIRCodegenHostTarget>(m, "HostTarget")
-      .value("Auto", MlirTensorIRCodegenHostTargetAuto)
-      .value("Native", MlirTensorIRCodegenHostTargetNative)
-      .value("Interpreter", MlirTensorIRCodegenHostTargetInterpreter);
   nb::enum_<MlirTensorIRCodegenHostArch>(m, "HostArch")
       .value("Native", MlirTensorIRCodegenHostArchNative)
       .value("X86_64", MlirTensorIRCodegenHostArchX86_64)
@@ -968,7 +909,6 @@ NB_MODULE(_tensor_ir, m) {
                    mlirTensorIRCompilerInvocationSet##field)
   TIR_BIND_OPTION(int32_t, "cta_count", CtaCount);
   TIR_BIND_OPTION(int32_t, "warp_count", WarpCount);
-  TIR_BIND_OPTION(MlirTensorIRCodegenHostTarget, "host_target", HostTarget);
   TIR_BIND_OPTION(MlirTensorIRCodegenHostArch, "host_arch", HostArch);
   TIR_BIND_OPTION(MlirTensorIRCodegenHostOS, "host_os", HostOS);
   TIR_BIND_OPTION(int32_t, "max_tile_candidates", MaxTileCandidates);
@@ -1002,14 +942,14 @@ NB_MODULE(_tensor_ir, m) {
 
   nb::class_<PyRuntimeKernel>(m, "_RuntimeKernel")
       .def("unload", &PyRuntimeKernel::unload)
+      .def("load", &PyRuntimeKernel::load)
       .def("check_support", &PyRuntimeKernel::checkSupport, nb::arg("args"))
-      .def("query_workspace_size", &PyRuntimeKernel::queryWorkspaceSize,
-           nb::arg("args"))
       .def("launch", &PyRuntimeKernel::launch, nb::arg("args"),
-           nb::arg("workspace") = nb::none(), nb::arg("stream") = nb::none());
+           nb::arg("stream") = nb::none());
 
   nb::class_<PyArtifact>(m, "_Artifact")
-      .def("load", &PyArtifact::load)
+      .def("create_kernel", &PyArtifact::createKernel,
+           nb::arg("entrypoint") = nb::none())
       .def("get_bytecode", &PyArtifact::getBytecode)
       .def("get_remarks", &PyArtifact::getRemarks)
       .def("serialize", &PyArtifact::serialize)

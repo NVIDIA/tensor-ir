@@ -21,6 +21,7 @@
 #include "llvm/Support/ErrorHandling.h"
 
 #include "cuda_tile/Dialect/CudaTile/IR/Ops.h"
+#include <cstdint>
 
 namespace mlir::nv_tensor_ir::tensor_to_cuda_tile {
 namespace {
@@ -114,9 +115,8 @@ static SmallVector<Value> convertIndices(ConversionPatternRewriter &rewriter,
   return indices;
 }
 
-/// Kernel argument memrefs have statically zero offsets and expand to a pointer,
-/// dynamic sizes, and explicit dynamic strides. Internal views additionally
-/// carry a dynamic offset, when present, immediately after the pointer. Static
+/// Memrefs expand to an aligned pointer, an optional dynamic offset,
+/// dynamic sizes, and explicit dynamic strides, in that order. Static
 /// fields come from the memref type. Identity-layout strides are derived from
 /// sizes. Reinterpret casts replace the offset relative to the aligned pointer,
 /// leaving that pointer unchanged.
@@ -198,10 +198,33 @@ public:
     }
 
     TypeConverter::SignatureConversion signature(func.getNumArguments());
-    if (failed(typeConverter->convertSignatureArgs(
-            func.getFunctionType().getInputs(), signature))) {
+    bool validSignature = true;
+    for (auto [index, type] : llvm::enumerate(func.getArgumentTypes())) {
+      SmallVector<Type> parameters;
+      if (failed(appendKernelABIType(type, parameters))) {
+        validSignature = false;
+        break;
+      }
+      signature.addInputs(index, parameters);
+    }
+    if (!validSignature) {
       return rewriter.notifyMatchFailure(
           func, "failed to convert outlined kernel signature");
+    }
+
+    auto logicalTypes =
+        llvm::map_to_vector(func.getArgumentTypes(), getKernelArgumentType);
+    DenseI32ArrayAttr staticGrid;
+    if (auto outlined = func->getAttrOfType<KernelMetadataAttr>(
+            TensorIRDialect::getKernelMetadataAttrName())) {
+      staticGrid = outlined.getStaticGrid();
+    }
+    auto metadata = KernelMetadataAttr::getChecked(
+        [&] { return func.emitError(); }, rewriter.getContext(), func.getName(),
+        FunctionType::get(rewriter.getContext(), logicalTypes, {}), false,
+        staticGrid);
+    if (!metadata) {
+      return failure();
     }
 
     auto functionType = FunctionType::get(rewriter.getContext(),
@@ -213,10 +236,8 @@ public:
                                 entry.getBody().end());
     rewriter.applySignatureConversion(&entry.getBody().front(), signature,
                                       typeConverter);
-    if (auto ordinalAttr = func->getAttrOfType<IntegerAttr>(
-            TensorIRDialect::getKernelOrdinalAttrName())) {
-      entry->setAttr(TensorIRDialect::getKernelOrdinalAttrName(), ordinalAttr);
-    }
+    entry->setAttr(TensorIRDialect::getKernelMetadataAttrName(), metadata);
+
     rewriter.eraseOp(func);
     return success();
   }
@@ -751,13 +772,8 @@ public:
   matchAndRewrite(gpu::GPUModuleOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     ModuleOp parentModule = op->getParentOfType<ModuleOp>();
-    std::string cudaTileModuleName =
-        parentModule.getName().has_value()
-            ? "cuda_tile_" + parentModule.getName()->str()
-            : "cuda_tile_module";
-
-    auto moduleOp = cuda_tile::ModuleOp::create(rewriter, parentModule.getLoc(),
-                                                cudaTileModuleName);
+    auto moduleOp = cuda_tile::ModuleOp::create(
+        rewriter, parentModule.getLoc(), getCudaTileModuleName(parentModule));
     Block &body = moduleOp.getBody().front();
     rewriter.inlineBlockBefore(op.getBody(), &body, body.end());
     rewriter.replaceOp(op, moduleOp);
@@ -771,26 +787,13 @@ static LogicalResult verifyKernel(func::FuncOp kernel) {
     return kernel.emitError(
         "outlined TensorIR kernels must define a single-block body");
   }
-  for (Type type : kernel.getFunctionType().getInputs()) {
-    if (isa<IndexType, IntegerType, FloatType>(type)) {
-      continue;
-    }
-    auto memrefType = dyn_cast<MemRefType>(type);
-    SmallVector<int64_t> strides;
-    int64_t offset;
-    if (!memrefType ||
-        failed(memrefType.getStridesAndOffset(strides, offset))) {
-      return kernel.emitError()
-             << "outlined TensorIR kernel arguments must be scalars or "
-                "strided memrefs, but got "
-             << type;
-    }
-    if (offset != 0) {
-      return kernel.emitError()
-             << "outlined TensorIR kernel memref arguments must have a "
-                "statically zero offset, but got "
-             << type;
-    }
+  auto logicalTypes =
+      llvm::map_to_vector(kernel.getArgumentTypes(), getKernelArgumentType);
+  if (failed(KernelMetadataAttr::verify(
+          [&] { return kernel.emitError(); }, kernel.getName(),
+          FunctionType::get(kernel.getContext(), logicalTypes, {}),
+          /*usesPDL=*/false, /*staticGrid=*/nullptr))) {
+    return failure();
   }
   auto validateConvertedType = [](Location loc, Type type) -> LogicalResult {
     if (isa<FloatType, IntegerType>(type)) {
@@ -834,12 +837,21 @@ static LogicalResult verifyKernel(func::FuncOp kernel) {
   return success(!result.wasInterrupted());
 }
 
+std::string getCudaTileModuleName(ModuleOp module) {
+  std::optional<StringRef> name = module.getName();
+  return name ? "cuda_tile_" + name->str() : "cuda_tile_module";
+}
+
 LogicalResult convertKernels(ModuleOp module,
                              cuda_tile::OptimizationHintsAttr optimizationHints,
                              bool enableExperimentalCudaTileOps,
                              cuda_tile::BytecodeVersion targetBytecodeVersion) {
-  llvm::SmallDenseSet<StringRef> kernelNames;
-  for (gpu::GPUModuleOp gpuModule : module.getOps<gpu::GPUModuleOp>()) {
+  auto gpuModules = llvm::to_vector(module.getOps<gpu::GPUModuleOp>());
+  if (gpuModules.size() > 1) {
+    return gpuModules[1].emitError(
+        "expected at most one outlined TensorIR gpu.module");
+  }
+  for (gpu::GPUModuleOp gpuModule : gpuModules) {
     for (Operation &op : gpuModule.getBody()->without_terminator()) {
       auto kernel = dyn_cast<func::FuncOp>(op);
       if (!kernel ||
@@ -851,6 +863,21 @@ LogicalResult convertKernels(ModuleOp module,
       if (failed(verifyKernel(kernel))) {
         return failure();
       }
+    }
+  }
+
+  SmallVector<gpu::LaunchFuncOp> launches;
+  module.walk([&](gpu::LaunchFuncOp launch) { launches.push_back(launch); });
+  for (auto launch : launches) {
+    if (launch.getAsyncToken() || !launch.getAsyncDependencies().empty() ||
+        launch.getAsyncObject() || launch.getClusterSizeX()) {
+      return launch.emitError("native host launches require synchronous "
+                              "execution without cluster dimensions");
+    }
+    if (gpuModules.empty() ||
+        launch.getKernelModuleName() != gpuModules.front().getNameAttr()) {
+      return launch.emitError("native host launches must target a kernel in "
+                              "the outlined TensorIR gpu.module");
     }
   }
 
@@ -886,6 +913,42 @@ LogicalResult convertKernels(ModuleOp module,
     return failure();
   }
 
+  IRRewriter builder(context);
+  if (launches.empty()) {
+    module->removeAttr(gpu::GPUDialect::getContainerModuleAttrName());
+    return success();
+  }
+  auto deviceModule =
+      module.lookupSymbol<cuda_tile::ModuleOp>(getCudaTileModuleName(module));
+  if (!deviceModule) {
+    return module.emitError("expected the converted CUDA Tile module @")
+           << getCudaTileModuleName(module);
+  }
+  for (auto launch : launches) {
+    builder.setInsertionPoint(launch);
+    Value smem = launch.getDynamicSharedMemorySize();
+    if (!smem) {
+      smem = arith::ConstantIntOp::create(builder, launch.getLoc(), 0, 32);
+    }
+    auto symbol = SymbolRefAttr::get(
+        context, deviceModule.getSymName(),
+        {FlatSymbolRefAttr::get(context, launch.getKernelName().getValue())});
+    SmallVector<Value> dimensions;
+    for (Value dimension : {launch.getGridSizeX(), launch.getGridSizeY(),
+                            launch.getGridSizeZ(), launch.getBlockSizeX(),
+                            launch.getBlockSizeY(), launch.getBlockSizeZ()}) {
+      if (!dimension.getType().isIndex()) {
+        dimension = arith::IndexCastOp::create(
+            builder, launch.getLoc(), builder.getIndexType(), dimension);
+      }
+      dimensions.push_back(dimension);
+    }
+    builder.replaceOpWithNewOp<LaunchOp>(
+        launch, symbol, dimensions[0], dimensions[1], dimensions[2],
+        dimensions[3], dimensions[4], dimensions[5], smem,
+        launch.getKernelOperands(), Value{}, Value{}, Value{}, Value{});
+  }
+  module->removeAttr(gpu::GPUDialect::getContainerModuleAttrName());
   return success();
 }
 

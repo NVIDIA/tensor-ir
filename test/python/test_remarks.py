@@ -27,7 +27,6 @@ def compile_artifact():
         kwargs.setdefault("tileiras_path", shutil.which("tileiras"))
         opts = rt._make_compile_options(
             tile_sizes=[8],
-            host_target=rt.HostTarget.Interpreter,
             remarks="all",
             arch_portability=rt.ArchPortability.arch_conditional,
             **kwargs,
@@ -67,7 +66,7 @@ def test_capture_and_artifact_lifecycle(
 
 
 @pytest.mark.parametrize("selected", ["explicit", "toolkit", "cuda-root", "path"])
-def test_tool_lookup_order(compile_artifact, tmp_path, monkeypatch, selected):
+def test_tool_lookup_order(compile_artifact, tmp_path, monkeypatch, selected, capfd):
     for marker in ("explicit", "toolkit", "cuda-root", "path"):
         path = tmp_path / marker / "bin" / "tileiras"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -78,13 +77,14 @@ def test_tool_lookup_order(compile_artifact, tmp_path, monkeypatch, selected):
     toolkit = "" if selected == "cuda-root" else str(tmp_path / "toolkit")
     if selected == "path":
         toolkit = str(tmp_path / "absent-toolkit")
-    with pytest.raises(RuntimeError, match=f"selected {selected}"):
+    with pytest.raises(RuntimeError, match="CUDA Tile compilation pipeline failed"):
         compile_artifact(
             tileiras_path=str(tmp_path / "explicit/bin/tileiras")
             if selected == "explicit"
             else "",
             cuda_toolkit_path=toolkit,
         )
+    assert f"selected {selected}" in capfd.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -95,14 +95,15 @@ def test_tool_lookup_order(compile_artifact, tmp_path, monkeypatch, selected):
         ("tileiras_path", "absent", "configured --tileiras-path is unavailable"),
     ],
 )
-def test_invalid_paths(compile_artifact, tmp_path, option, path, match):
+def test_invalid_paths(compile_artifact, tmp_path, option, path, match, capfd):
     if path == "/dev/full" and not Path(path).exists():
         pytest.skip("requires /dev/full")
-    with pytest.raises(RuntimeError, match=match):
+    with pytest.raises(RuntimeError, match="CUDA Tile compilation pipeline failed"):
         compile_artifact(**{option: str(tmp_path / path)})
+    assert match in capfd.readouterr().err
 
 
-def test_disabled_remarks_skip_assembly(compile_artifact, tmp_path):
+def test_disabled_remarks_skip_assembly(compile_artifact, tmp_path, capfd):
     output = tmp_path / "existing"
     output.write_text("untouched")
     options = dict(
@@ -115,8 +116,9 @@ def test_disabled_remarks_skip_assembly(compile_artifact, tmp_path):
     )
     assert compile_artifact(**options).get_remarks() == ""
     assert output.read_text() == "untouched"
-    with pytest.raises(RuntimeError, match="configured --tileiras-path is unavailable"):
+    with pytest.raises(RuntimeError, match="CUDA Tile compilation pipeline failed"):
         compile_artifact(artifact_kind=rt.CudaTileArtifactKind.Cubin, **options)
+    assert "configured --tileiras-path is unavailable" in capfd.readouterr().err
 
 
 @pytest.mark.parametrize("enabled", [False, True])

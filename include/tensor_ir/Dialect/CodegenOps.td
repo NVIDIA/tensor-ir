@@ -10,6 +10,44 @@ include "mlir/IR/CommonTypeConstraints.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
 
 //===----------------------------------------------------------------------===//
+// Device launch
+//===----------------------------------------------------------------------===//
+
+def TensorIR_LaunchOp : TensorIR_Op<"launch", [
+    AttrSizedOperandSegments,
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>,
+    MemoryEffects<[MemRead, MemWrite]>]> {
+  let summary = "Launch a graph or compiled device entry";
+  let description = [{
+    Launches the referenced TensorIR graph or CUDA Tile entry with the supplied
+    grid, block, and shared-memory configuration. Graph launches pass backend
+    arguments and lower to GPU launches.
+
+    CUDA Tile launches pass logical scalar/memref arguments. Host lowering
+    expands these into device parameters and invokes the runtime callback on
+    the caller's stream. The callback consumes parameters synchronously and
+    enqueues device work. CUDA Tile launches do not accept clusters or an
+    explicit stream.
+  }];
+  let hasVerifier = 1;
+  let arguments = (ins SymbolRefAttr:$kernel,
+      Index:$gridSizeX, Index:$gridSizeY, Index:$gridSizeZ,
+      Index:$blockSizeX, Index:$blockSizeY, Index:$blockSizeZ,
+      I32:$dynamicSharedMemorySize,
+      Variadic<AnyType>:$kernelOperands,
+      Optional<Index>:$clusterSizeX, Optional<Index>:$clusterSizeY,
+      Optional<Index>:$clusterSizeZ, Optional<AnyType>:$stream);
+  let assemblyFormat = [{
+    $kernel (`clusters` `in` `(` $clusterSizeX^ `,` $clusterSizeY `,` $clusterSizeZ `)`)?
+    `blocks` `in` `(` $gridSizeX `,` $gridSizeY `,` $gridSizeZ `)`
+    `threads` `in` `(` $blockSizeX `,` $blockSizeY `,` $blockSizeZ `)`
+    `shared` $dynamicSharedMemorySize
+    (`args` `(` $kernelOperands^ `:` type($kernelOperands) `)`)?
+    (`stream` $stream^ `:` type($stream))? attr-dict
+  }];
+}
+
+//===----------------------------------------------------------------------===//
 // Tiled-memory operations
 //===----------------------------------------------------------------------===//
 

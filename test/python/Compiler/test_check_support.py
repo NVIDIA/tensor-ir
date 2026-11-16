@@ -28,7 +28,6 @@ def _compile(source, tile_sizes=(8,)):
             module,
             tile_sizes=list(tile_sizes),
             arch_portability=runtime.ArchPortability.arch_conditional,
-            host_target="native",
         )
 
 
@@ -122,6 +121,46 @@ def test_check_support_accepts_matching_signature(add_f32):
     result = add_f32.check_support(*_args(torch.float32, 16))
     assert result
     assert result.reason is None
+
+
+def test_check_support_needs_no_device_code():
+    args = _args(torch.float32, 16)
+    with _compile(_add_graph("f32", 16)) as artifact:
+        with artifact.create_kernel() as kernel:
+            assert kernel.check_support(*args)
+            with pytest.raises(RuntimeError, match="device code is not loaded"):
+                kernel.launch(*args)
+            kernel.load()
+            kernel.launch(*args)
+            torch.cuda.synchronize()
+
+
+def test_load_selects_an_entrypoint_by_graph_name():
+    ty = 'tensor<16xf32> {nv_tensor_ir.stride = "(1)"}'
+    source = f"""
+    module @module_name {{
+      nv_tensor_ir.graph @negate(%a: {ty}) -> ({ty}) {{
+        %c = neg %a : tensor<16xf32>
+        results %c : tensor<16xf32>
+      }}
+      nv_tensor_ir.graph @double(%a: {ty}) -> ({ty}) {{
+        %c = add %a, %a : tensor<16xf32>
+        results %c : tensor<16xf32>
+      }}
+    }}
+    """
+    data = torch.arange(16, dtype=torch.float32, device="cuda")
+    with _compile(source) as artifact:
+        with pytest.raises(RuntimeError, match="several entrypoints.*negate.*double"):
+            artifact.load()
+        with pytest.raises(RuntimeError, match="no entrypoint 'missing'"):
+            artifact.load("missing")
+        for name, expected in [("negate", -data), ("double", data + data)]:
+            out = _f32(16)
+            with artifact.load(name) as kernel:
+                kernel.launch(data, out)
+                torch.cuda.synchronize()
+            assert torch.equal(out, expected)
 
 
 def test_check_support_survives_serialization():

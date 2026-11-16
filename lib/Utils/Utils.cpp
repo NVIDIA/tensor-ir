@@ -18,6 +18,7 @@
 
 using namespace llvm;
 using namespace mlir;
+using namespace mlir::nv_tensor_ir;
 namespace tcg = mlir::nv_tensor_ir::tcutegen;
 
 namespace mlir {
@@ -422,28 +423,6 @@ int64_t getDefaultAlignment(RankedTensorType tensorType) {
                           CHAR_BIT);
 }
 
-FailureOr<std::array<int32_t, 3>>
-mapGridSizeTo3D(llvm::ArrayRef<DimSize> gridSize, Location loc) {
-  // The CudaTile-backed launch path currently flattens work onto grid.x. Use
-  // y/z coordinates once the runtime launch metadata supports them.
-  int64_t size = 1;
-  for (DimSize dimSize : gridSize) {
-    size *= dimSize;
-  }
-  if (size < 1) {
-    return mlir::emitError(loc)
-           << "computed grid size must contain at least one tile (grid: "
-           << vectorToString(gridSize) << ")";
-  }
-  if (size > INT32_MAX) {
-    return mlir::emitError(loc)
-           << "grid size " << size
-           << " exceeds the representable 32-bit limit (grid: "
-           << vectorToString(gridSize) << ")";
-  }
-  return std::array<int32_t, 3>{static_cast<int32_t>(size), 1, 1};
-}
-
 //===----------------------------------------------------------------------===//
 // Type conversions
 //===----------------------------------------------------------------------===//
@@ -516,3 +495,48 @@ Type toSignless(Type ty) {
 
 } // namespace nv_tensor_ir
 } // namespace mlir
+
+static SmallVector<mlir::Type>
+getLogicalArgumentTypes(ArrayRef<mlir::Type> types,
+                        ArrayRef<TensorDescriptor> descriptors) {
+  SmallVector<mlir::Type> result;
+  for (auto [type, descriptor] : llvm::zip_equal(types, descriptors)) {
+    auto tensor = dyn_cast<RankedTensorType>(type);
+    if (!tensor) {
+      result.push_back(type);
+      continue;
+    }
+    MemRefLayoutAttrInterface layout;
+    if (!descriptor.strides.empty()) {
+      auto strides =
+          llvm::map_to_vector(descriptor.strides, [](const auto &stride) {
+            return stride.staticValue;
+          });
+      layout = StridedLayoutAttr::get(tensor.getContext(), 0, strides);
+    }
+    result.push_back(
+        MemRefType::get(tensor.getShape(), tensor.getElementType(), layout));
+  }
+  return result;
+}
+
+FunctionType mlir::nv_tensor_ir::getLogicalSignature(
+    GraphOp graph, ArrayRef<TensorDescriptor> inputDescriptors,
+    ArrayRef<TensorDescriptor> outputDescriptors) {
+  auto inputs =
+      getLogicalArgumentTypes(graph.getArgumentTypes(), inputDescriptors);
+  auto outputs =
+      getLogicalArgumentTypes(graph.getResultTypes(), outputDescriptors);
+  return FunctionType::get(graph.getContext(), inputs, outputs);
+}
+
+FailureOr<FunctionType> mlir::nv_tensor_ir::getLogicalSignature(GraphOp graph) {
+  auto inputs =
+      getTensorDescriptors(graph.getArgumentTypes(), graph.getAllArgAttrs());
+  auto outputs =
+      getTensorDescriptors(graph.getResultTypes(), graph.getAllResultAttrs());
+  if (failed(inputs) || failed(outputs)) {
+    return graph.emitError("failed to read kernel argument descriptors");
+  }
+  return getLogicalSignature(graph, *inputs, *outputs);
+}

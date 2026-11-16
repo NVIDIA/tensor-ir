@@ -1,6 +1,10 @@
-// RUN: tensor_ir-opt %s --split-input-file --pass-pipeline='builtin.module(tir-host-to-llvm-pipeline)' \
-// RUN:  | FileCheck %s --check-prefix=CHECK --implicit-check-not=gpu.launch_func --implicit-check-not=builtin.unrealized_conversion_cast
+// RUN: split-file %s %t
+// RUN: tensor_ir-opt %t/native.mlir --split-input-file --pass-pipeline='builtin.module(convert-tensor-to-cuda-tile,func.func(canonicalize,convert-scf-to-cf),tir-host-abi-bridge,tir-host-to-llvm,llvm.func(canonicalize,cse),tir-host-to-object)' \
+// RUN:  | FileCheck %t/native.mlir --check-prefix=CHECK --implicit-check-not=gpu.launch_func --implicit-check-not=builtin.unrealized_conversion_cast
 
+// RUN: tensor_ir-opt %t/multiple-kernels.mlir --pass-pipeline='builtin.module(outline-tensor-ir-kernel,func.func(canonicalize,convert-scf-to-cf),tir-host-abi-bridge,convert-tensor-to-cuda-tile,tir-host-to-llvm)' | FileCheck %t/multiple-kernels.mlir
+
+//--- native.mlir
 module @dynamic attributes {gpu.container_module} {
   // CHECK-LABEL: llvm.func @copy(
   //  CHECK-SAME:   %[[RUNTIME_PTR:.+]]: !llvm.ptr, %[[ALLOCATED:.+]]: !llvm.ptr, %[[ALIGNED:.+]]: !llvm.ptr,
@@ -12,8 +16,10 @@ module @dynamic attributes {gpu.container_module} {
   //   CHECK-DAG: %[[TRIP_COUNT:.+]] = llvm.mlir.constant(3 : i64) : i64
   //   CHECK-DAG: %[[STEP:.+]] = llvm.mlir.constant(1 : i64) : i64
   //   CHECK-DAG: %[[START:.+]] = llvm.mlir.constant(0 : i64) : i64
-  //   CHECK-DAG: %[[CONFIG_PTR:.+]] = llvm.alloca %[[STEP]] x !llvm.struct<(array<3 x i32>, array<3 x i32>, i32)> {alignment = 4 : i64} : (i64) -> !llvm.ptr
-  //   CHECK-DAG: %[[PARAMS:.+]] = llvm.alloca %{{.+}} x !llvm.struct<(array<4 x ptr>, array<4 x i64>)> {alignment = 8 : i64} : (i64) -> !llvm.ptr
+  //   CHECK-DAG: %[[STORAGE_FIELD:.+]] = llvm.getelementptr %[[RUNTIME_PTR]][0, 4] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i32, i32, ptr, ptr, ptr)>
+  //   CHECK-DAG: %[[STORAGE:.+]] = llvm.load %[[STORAGE_FIELD]] : !llvm.ptr -> !llvm.ptr
+  //   CHECK-DAG: %[[CONFIG_PTR:.+]] = llvm.getelementptr %[[STORAGE]][0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(struct<(array<3 x i32>, array<3 x i32>, i32)>, struct<(array<4 x ptr>, array<4 x i64>)>)>
+  //   CHECK-DAG: %[[PARAMS:.+]] = llvm.getelementptr %[[STORAGE]][0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(struct<(array<3 x i32>, array<3 x i32>, i32)>, struct<(array<4 x ptr>, array<4 x i64>)>)>
   //       CHECK: llvm.br ^[[LOOP:.+]](%[[START]] : i64)
   //       CHECK: ^[[LOOP]](%[[IV:.+]]: i64):
   //       CHECK: %[[IN_BOUNDS:.+]] = llvm.icmp "slt" %[[IV]], %[[TRIP_COUNT]] : i64
@@ -46,9 +52,9 @@ module @dynamic attributes {gpu.container_module} {
   //       CHECK: llvm.store %[[SCALE]], %[[SCALE_SLOT]] : f32, !llvm.ptr
   //       CHECK: %[[SCALE_PARAM:.+]] = llvm.getelementptr %[[PARAMS]][0, 0, 3] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(array<4 x ptr>, array<4 x i64>)>
   //       CHECK: llvm.store %[[SCALE_SLOT]], %[[SCALE_PARAM]] : !llvm.ptr, !llvm.ptr
-  //       CHECK: %[[RUNTIME0:.+]] = llvm.load %[[RUNTIME_PTR]] : !llvm.ptr -> !llvm.struct<(i32, i32, ptr, ptr)>
-  //   CHECK-DAG: %[[CALLBACK0:.+]] = llvm.extractvalue %[[RUNTIME0]][3] : !llvm.struct<(i32, i32, ptr, ptr)>
-  //   CHECK-DAG: %[[CONTEXT0:.+]] = llvm.extractvalue %[[RUNTIME0]][2] : !llvm.struct<(i32, i32, ptr, ptr)>
+  //       CHECK: %[[RUNTIME0:.+]] = llvm.load %[[RUNTIME_PTR]] : !llvm.ptr -> !llvm.struct<(i32, i32, ptr, ptr, ptr)>
+  //   CHECK-DAG: %[[CALLBACK0:.+]] = llvm.extractvalue %[[RUNTIME0]][3] : !llvm.struct<(i32, i32, ptr, ptr, ptr)>
+  //   CHECK-DAG: %[[CONTEXT0:.+]] = llvm.extractvalue %[[RUNTIME0]][2] : !llvm.struct<(i32, i32, ptr, ptr, ptr)>
   //       CHECK: %[[STATUS0:.+]] = llvm.call %[[CALLBACK0]](%[[CONTEXT0]], %[[COPY_ID]], %[[CONFIG_PTR]], %[[PARAMS]]) 
   //       CHECK: %[[OK0:.+]] = llvm.icmp "eq" %[[STATUS0]], %[[COPY_ID]] : i32
   //       CHECK: llvm.cond_br %[[OK0]], ^[[LAUNCH_OTHER:.+]], ^[[ERROR_COPY:.+]]
@@ -62,9 +68,9 @@ module @dynamic attributes {gpu.container_module} {
   //  CHECK-NEXT: llvm.store %[[STRIDE_SLOT]], %[[STRIDE_PARAM]] : !llvm.ptr, !llvm.ptr
   //  CHECK-NEXT: llvm.store %[[SCALE]], %[[SCALE_SLOT]] : f32, !llvm.ptr
   //  CHECK-NEXT: llvm.store %[[SCALE_SLOT]], %[[SCALE_PARAM]] : !llvm.ptr, !llvm.ptr
-  //       CHECK: %[[RUNTIME1:.+]] = llvm.load %[[RUNTIME_PTR]] : !llvm.ptr -> !llvm.struct<(i32, i32, ptr, ptr)>
-  //   CHECK-DAG: %[[CALLBACK1:.+]] = llvm.extractvalue %[[RUNTIME1]][3] : !llvm.struct<(i32, i32, ptr, ptr)>
-  //   CHECK-DAG: %[[CONTEXT1:.+]] = llvm.extractvalue %[[RUNTIME1]][2] : !llvm.struct<(i32, i32, ptr, ptr)>
+  //       CHECK: %[[RUNTIME1:.+]] = llvm.load %[[RUNTIME_PTR]] : !llvm.ptr -> !llvm.struct<(i32, i32, ptr, ptr, ptr)>
+  //   CHECK-DAG: %[[CALLBACK1:.+]] = llvm.extractvalue %[[RUNTIME1]][3] : !llvm.struct<(i32, i32, ptr, ptr, ptr)>
+  //   CHECK-DAG: %[[CONTEXT1:.+]] = llvm.extractvalue %[[RUNTIME1]][2] : !llvm.struct<(i32, i32, ptr, ptr, ptr)>
   //       CHECK: %[[STATUS1:.+]] = llvm.call %[[CALLBACK1]](%[[CONTEXT1]], %[[OTHER_ID]], %[[CONFIG_PTR]], %[[PARAMS]]) 
   //       CHECK: %[[OK1:.+]] = llvm.icmp "eq" %[[STATUS1]], %[[COPY_ID]] : i32
   //       CHECK: llvm.cond_br %[[OK1]], ^[[LAUNCH_COPY_AGAIN:.+]], ^[[ERROR_OTHER:.+]]
@@ -78,9 +84,9 @@ module @dynamic attributes {gpu.container_module} {
   //  CHECK-NEXT: llvm.store %[[STRIDE_SLOT]], %[[STRIDE_PARAM]] : !llvm.ptr, !llvm.ptr
   //  CHECK-NEXT: llvm.store %[[SCALE]], %[[SCALE_SLOT]] : f32, !llvm.ptr
   //  CHECK-NEXT: llvm.store %[[SCALE_SLOT]], %[[SCALE_PARAM]] : !llvm.ptr, !llvm.ptr
-  //       CHECK: %[[RUNTIME2:.+]] = llvm.load %[[RUNTIME_PTR]] : !llvm.ptr -> !llvm.struct<(i32, i32, ptr, ptr)>
-  //   CHECK-DAG: %[[CALLBACK2:.+]] = llvm.extractvalue %[[RUNTIME2]][3] : !llvm.struct<(i32, i32, ptr, ptr)>
-  //   CHECK-DAG: %[[CONTEXT2:.+]] = llvm.extractvalue %[[RUNTIME2]][2] : !llvm.struct<(i32, i32, ptr, ptr)>
+  //       CHECK: %[[RUNTIME2:.+]] = llvm.load %[[RUNTIME_PTR]] : !llvm.ptr -> !llvm.struct<(i32, i32, ptr, ptr, ptr)>
+  //   CHECK-DAG: %[[CALLBACK2:.+]] = llvm.extractvalue %[[RUNTIME2]][3] : !llvm.struct<(i32, i32, ptr, ptr, ptr)>
+  //   CHECK-DAG: %[[CONTEXT2:.+]] = llvm.extractvalue %[[RUNTIME2]][2] : !llvm.struct<(i32, i32, ptr, ptr, ptr)>
   //       CHECK: %[[STATUS2:.+]] = llvm.call %[[CALLBACK2]](%[[CONTEXT2]], %[[COPY_ID]], %[[CONFIG_PTR]], %[[PARAMS]]) 
   //       CHECK: %[[OK2:.+]] = llvm.icmp "eq" %[[STATUS2]], %[[COPY_ID]] : i32
   //       CHECK: llvm.cond_br %[[OK2]], ^[[LATCH:.+]], ^[[ERROR_COPY_AGAIN:.+]]
@@ -117,15 +123,9 @@ module @dynamic attributes {gpu.container_module} {
     }
     return
   }
-  // CHECK-LABEL: gpu.module @kernels
-  //       CHECK: func.func @copy(%[[A:[^:]+]]: memref<?xf32, strided<[?]>>, %[[SCALE:[^:]+]]: f32) attributes {gpu.kernel, nv_tensor_ir.kernel_ordinal = 0 : i32}
-  //   CHECK-DAG: %[[ZERO:[^ ]+]] = arith.constant 0 : index
-  //   CHECK-DAG: %[[ONE:[^ ]+]] = arith.constant 1 : index
-  //       CHECK: scf.for %[[IV:[^ ]+]] = %[[ZERO]] to %[[ONE]] step %[[ONE]] {
-  //       CHECK: %[[UNUSED:[^ ]+]] = arith.constant 7 : i32
-  //       CHECK: return
-  //       CHECK: func.func @other(%[[A:[^:]+]]: memref<?xf32, strided<[?]>>, %[[SCALE:[^:]+]]: f32) attributes {gpu.kernel, nv_tensor_ir.kernel_ordinal = 1 : i32}
-  //       CHECK: return
+  // CHECK-LABEL: cuda_tile.module @cuda_tile_dynamic
+  // CHECK: entry @copy
+  // CHECK: entry @other
   gpu.module @kernels {
     func.func @copy(%a: memref<?xf32, strided<[?]>>,
                     %scale: f32) attributes {gpu.kernel} {
@@ -180,7 +180,8 @@ module @conditional attributes {gpu.container_module} {
   //       CHECK: %[[ACTIVE:.+]] = llvm.icmp "sgt" %[[COUNT]], %[[INDEX_ZERO]] : i64
   //       CHECK: llvm.cond_br %[[ACTIVE]], ^[[LAUNCH:.+]], ^[[DONE:.+]]
   //       CHECK: ^[[LAUNCH]]:
-  //       CHECK: llvm.store %[[COUNT]], %{{.*}} : i64, !llvm.ptr
+  //       CHECK: %[[NARROW_COUNT:.*]] = llvm.trunc %[[COUNT]] : i64 to i32
+  //       CHECK: llvm.store %[[NARROW_COUNT]], %{{.*}} : i32, !llvm.ptr
   //       CHECK: %[[STATUS:.*]] = llvm.call %{{.*}}(%{{.*}}) 
   //       CHECK: %[[OK:.+]] = llvm.icmp "eq" %[[STATUS]], %[[SUCCESS]] : i32
   //       CHECK: llvm.cond_br %[[OK]], ^[[CONTINUE:.+]], ^[[ERROR:.+]]
@@ -200,8 +201,8 @@ module @conditional attributes {gpu.container_module} {
     }
     return
   }
-  // CHECK-LABEL: gpu.module @kernels
-  //       CHECK: func.func @empty(%[[COUNT:[^:]+]]: index) attributes {gpu.kernel, nv_tensor_ir.kernel_ordinal = 0 : i32}
+  // CHECK-LABEL: cuda_tile.module
+  //       CHECK: entry @empty
   gpu.module @kernels {
     func.func @empty(%count: index) attributes {gpu.kernel} { return }
   }
@@ -220,7 +221,7 @@ module attributes {gpu.container_module} {
   // Kernel parameters follow the launch operand order, not the host order.
   // CHECK-LABEL: llvm.func @reordered(
   //  CHECK-SAME: %[[RUNTIME_PTR:.+]]: !llvm.ptr, %[[A:.+]]: f32, %[[B:.+]]: f32) -> i32
-  //   CHECK-DAG: %[[PARAMS:.+]] = llvm.alloca %{{.+}} x !llvm.struct<(array<2 x ptr>, array<2 x i64>)> {alignment = 8 : i64} : (i64) -> !llvm.ptr
+  //   CHECK-DAG: %[[PARAMS:.+]] = llvm.getelementptr %{{.+}}[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(struct<(array<3 x i32>, array<3 x i32>, i32)>, struct<(array<2 x ptr>, array<2 x i64>)>)>
   //       CHECK: %[[FIRST_SLOT:.+]] = llvm.getelementptr %[[PARAMS]][0, 1, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(array<2 x ptr>, array<2 x i64>)>
   //       CHECK: llvm.store %[[B]], %[[FIRST_SLOT]] : f32, !llvm.ptr
   //       CHECK: %[[FIRST_PARAM:.+]] = llvm.getelementptr %[[PARAMS]][0, 0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(array<2 x ptr>, array<2 x i64>)>
@@ -266,8 +267,8 @@ module @relaunch attributes {gpu.container_module} {
   // CHECK-LABEL: llvm.func @relaunch(
   //  CHECK-SAME: %[[RUNTIME_PTR:.+]]: !llvm.ptr, %[[A_ALLOCATED:.+]]: !llvm.ptr, %[[A:.+]]: !llvm.ptr, %[[A_OFFSET:.+]]: i64, %[[A_SIZE:.+]]: i64, %[[A_STRIDE:.+]]: i64, %[[B_ALLOCATED:.+]]: !llvm.ptr, %[[B:.+]]: !llvm.ptr, %[[B_OFFSET:.+]]: i64, %[[B_SIZE:.+]]: i64, %[[B_STRIDE:.+]]: i64, %[[X:.+]]: f32, %[[Y:.+]]: f32) -> i32
   //   CHECK-DAG: %[[KERNEL_ID:.+]] = llvm.mlir.constant(0 : i32) : i32
-  //   CHECK-DAG: %[[CONFIG_PTR:.+]] = llvm.alloca %{{.+}} x !llvm.struct<(array<3 x i32>, array<3 x i32>, i32)>
-  //   CHECK-DAG: %[[PARAMS:.+]] = llvm.alloca %{{.+}} x !llvm.struct<(array<3 x ptr>, array<3 x i64>)> {alignment = 8 : i64} : (i64) -> !llvm.ptr
+  //   CHECK-DAG: %[[CONFIG_PTR:.+]] = llvm.getelementptr %{{.+}}[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(struct<(array<3 x i32>, array<3 x i32>, i32)>, struct<(array<3 x ptr>, array<3 x i64>)>)>
+  //   CHECK-DAG: %[[PARAMS:.+]] = llvm.getelementptr %{{.+}}[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(struct<(array<3 x i32>, array<3 x i32>, i32)>, struct<(array<3 x ptr>, array<3 x i64>)>)>
   //       CHECK: %[[PRODUCT:.+]] = llvm.fmul %[[X]], %[[Y]] : f32
   // First launch: (%a, %x).
   //       CHECK: llvm.store %{{.+}}, %[[CONFIG_PTR]] : !llvm.struct<(array<3 x i32>, array<3 x i32>, i32)>, !llvm.ptr
@@ -332,21 +333,24 @@ module @relaunch attributes {gpu.container_module} {
 
 // -----
 
-// i32 launch sizes and an explicit dynamic shared memory size are stored into
-// the launch config without any width conversion.
+// Integer launch dimensions are checked before storing the launch config.
 module attributes {gpu.container_module} {
   // CHECK-LABEL: llvm.func @i32_dims(
   //  CHECK-SAME: %[[RUNTIME_PTR:.+]]: !llvm.ptr, %[[GRID_SIZE:.+]]: i32, %[[BLOCK_SIZE:.+]]: i32, %[[SMEM_BYTES:.+]]: i32) -> i32
   //   CHECK-DAG: %[[SUCCESS:.+]] = llvm.mlir.constant(0 : i32) : i32
-  //   CHECK-DAG: %[[DIM_ONE:.+]] = llvm.mlir.constant(1 : i32) : i32
+  //   CHECK-DAG: %[[DIM_ONE_WIDE:.+]] = llvm.mlir.constant(1 : i64) : i64
   //   CHECK-DAG: %[[CONFIG_UNDEF:.+]] = llvm.mlir.poison : !llvm.struct<(array<3 x i32>, array<3 x i32>, i32)>
-  //   CHECK-DAG: %[[CONFIG_PTR:.+]] = llvm.alloca %{{.+}} x !llvm.struct<(array<3 x i32>, array<3 x i32>, i32)>
-  //   CHECK-DAG: %[[PARAMS:.+]] = llvm.alloca %{{.+}} x !llvm.struct<(array<1 x ptr>, array<1 x i64>)>
-  //   CHECK-NOT: llvm.trunc
-  //       CHECK: %[[GRID_X:.+]] = llvm.insertvalue %[[GRID_SIZE]], %[[CONFIG_UNDEF]][0, 0] : !llvm.struct<(array<3 x i32>, array<3 x i32>, i32)>
+  //   CHECK-DAG: %[[CONFIG_PTR:.+]] = llvm.getelementptr %{{.+}}[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(struct<(array<3 x i32>, array<3 x i32>, i32)>, struct<(array<1 x ptr>, array<1 x i64>)>)>
+  //   CHECK-DAG: %[[PARAMS:.+]] = llvm.getelementptr %{{.+}}[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(struct<(array<3 x i32>, array<3 x i32>, i32)>, struct<(array<1 x ptr>, array<1 x i64>)>)>
+  //       CHECK: %[[GRID_WIDE:.+]] = llvm.sext %[[GRID_SIZE]] : i32 to i64
+  //       CHECK: %[[BLOCK_WIDE:.+]] = llvm.sext %[[BLOCK_SIZE]] : i32 to i64
+  //       CHECK: %[[GRID_NARROW:.+]] = llvm.trunc %[[GRID_WIDE]] : i64 to i32
+  //       CHECK: %[[GRID_X:.+]] = llvm.insertvalue %[[GRID_NARROW]], %[[CONFIG_UNDEF]][0, 0] : !llvm.struct<(array<3 x i32>, array<3 x i32>, i32)>
+  //       CHECK: %[[DIM_ONE:.+]] = llvm.trunc %[[DIM_ONE_WIDE]] : i64 to i32
   //       CHECK: %[[GRID_Y:.+]] = llvm.insertvalue %[[DIM_ONE]], %[[GRID_X]][0, 1] : !llvm.struct<(array<3 x i32>, array<3 x i32>, i32)>
   //       CHECK: %[[GRID_Z:.+]] = llvm.insertvalue %[[DIM_ONE]], %[[GRID_Y]][0, 2] : !llvm.struct<(array<3 x i32>, array<3 x i32>, i32)>
-  //       CHECK: %[[BLOCK_X:.+]] = llvm.insertvalue %[[BLOCK_SIZE]], %[[GRID_Z]][1, 0] : !llvm.struct<(array<3 x i32>, array<3 x i32>, i32)>
+  //       CHECK: %[[BLOCK_NARROW:.+]] = llvm.trunc %[[BLOCK_WIDE]] : i64 to i32
+  //       CHECK: %[[BLOCK_X:.+]] = llvm.insertvalue %[[BLOCK_NARROW]], %[[GRID_Z]][1, 0] : !llvm.struct<(array<3 x i32>, array<3 x i32>, i32)>
   //       CHECK: %[[BLOCK_Y:.+]] = llvm.insertvalue %[[DIM_ONE]], %[[BLOCK_X]][1, 1] : !llvm.struct<(array<3 x i32>, array<3 x i32>, i32)>
   //       CHECK: %[[BLOCK_Z:.+]] = llvm.insertvalue %[[DIM_ONE]], %[[BLOCK_Y]][1, 2] : !llvm.struct<(array<3 x i32>, array<3 x i32>, i32)>
   //       CHECK: %[[CONFIG:.+]] = llvm.insertvalue %[[SMEM_BYTES]], %[[BLOCK_Z]][2] : !llvm.struct<(array<3 x i32>, array<3 x i32>, i32)>
@@ -373,7 +377,7 @@ module attributes {gpu.container_module} {
 module @uniform attributes {gpu.container_module} {
   // CHECK-LABEL: llvm.func @copy(
   //  CHECK-SAME: %[[RUNTIME_PTR:.+]]: !llvm.ptr, %[[ALLOCATED:.+]]: !llvm.ptr, %[[ALIGNED:.+]]: !llvm.ptr, %[[OFFSET:.+]]: i64, %[[SIZE0:.+]]: i64, %[[SIZE1:.+]]: i64, %[[STRIDE0:.+]]: i64, %[[STRIDE1:.+]]: i64) -> i32
-  //   CHECK-DAG: %[[PARAMS:.+]] = llvm.alloca %{{.+}} x !llvm.struct<(array<1 x ptr>, array<1 x i64>)> {alignment = 8 : i64} : (i64) -> !llvm.ptr
+  //   CHECK-DAG: %[[PARAMS:.+]] = llvm.getelementptr %{{.+}}[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(struct<(array<3 x i32>, array<3 x i32>, i32)>, struct<(array<1 x ptr>, array<1 x i64>)>)>
   //       CHECK: %[[DATA_SLOT:.+]] = llvm.getelementptr %[[PARAMS]][0, 1, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(array<1 x ptr>, array<1 x i64>)>
   //       CHECK: llvm.store %[[ALIGNED]], %[[DATA_SLOT]] : !llvm.ptr, !llvm.ptr
   //       CHECK: %[[FIRST_PARAM:.+]] = llvm.getelementptr %[[PARAMS]][0, 0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(array<1 x ptr>, array<1 x i64>)>
@@ -413,7 +417,7 @@ module @uniform attributes {gpu.container_module} {
 module @mixed attributes {gpu.container_module} {
   // CHECK-LABEL: llvm.func @mixed(
   //  CHECK-SAME: %[[RUNTIME_PTR:.+]]: !llvm.ptr, %[[A_ALLOCATED:.+]]: !llvm.ptr, %[[A:.+]]: !llvm.ptr, %[[A_OFFSET:.+]]: i64, %[[A_SIZE0:.+]]: i64, %[[A_SIZE1:.+]]: i64, %[[A_STRIDE0:.+]]: i64, %[[A_STRIDE1:.+]]: i64, %[[B_ALLOCATED:.+]]: !llvm.ptr, %[[B:.+]]: !llvm.ptr, %[[B_OFFSET:.+]]: i64, %[[B_SIZE:.+]]: i64, %[[B_STRIDE:.+]]: i64, %[[SCALE:.+]]: i32) -> i32
-  //   CHECK-DAG: %[[PARAMS:.+]] = llvm.alloca %{{.+}} x !llvm.struct<(array<5 x ptr>, array<5 x i64>)> {alignment = 8 : i64} : (i64) -> !llvm.ptr
+  //   CHECK-DAG: %[[PARAMS:.+]] = llvm.getelementptr %{{.+}}[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(struct<(array<3 x i32>, array<3 x i32>, i32)>, struct<(array<5 x ptr>, array<5 x i64>)>)>
   //       CHECK: %[[A_SLOT:.+]] = llvm.getelementptr %[[PARAMS]][0, 1, 0]
   //       CHECK: llvm.store %[[A]], %[[A_SLOT]] : !llvm.ptr, !llvm.ptr
   //       CHECK: %[[FIRST_PARAM:.+]] = llvm.getelementptr %[[PARAMS]][0, 0, 0]
@@ -522,11 +526,29 @@ module @helper_launch attributes {gpu.container_module} {
     %value = arith.constant 5 : i32
     return %value : i32
   }
-  // CHECK-LABEL: gpu.module @kernels
-  //       CHECK: func.func @empty() attributes {gpu.kernel, nv_tensor_ir.kernel_ordinal = 0 : i32}
+  // CHECK-LABEL: cuda_tile.module
+  //       CHECK: entry @empty
   gpu.module @kernels {
     func.func @empty() attributes {gpu.kernel} { return }
   }
   // CHECK-LABEL: llvm.func @tensor_ir_host_entry_dispatch_v1(
   //       CHECK: llvm.call @dispatch
+}
+
+//--- multiple-kernels.mlir
+// CHECK: nv_tensor_ir.host_entrypoints = [#nv_tensor_ir.entrypoint_metadata<name = "tensor_ir_host_entry_dispatch_v1", signature = (memref<8xf32>) -> memref<8xf32>>, #nv_tensor_ir.entrypoint_metadata<name = "tensor_ir_check_support_dispatch_v1", signature = (memref<8xf32>) -> memref<8xf32>>]
+// CHECK: entry @dispatch
+// CHECK: kernel_name = "dispatch", signature = () -> ()
+// CHECK: entry @dispatch_1
+// CHECK: kernel_name = "dispatch_1", signature = () -> ()
+module {
+  func.func @dispatch(%input: memref<8xf32>, %output: memref<8xf32>) attributes {
+    nv_tensor_ir.entrypoint_metadata = #nv_tensor_ir.entrypoint_metadata<name = "dispatch", signature = (memref<8xf32>) -> memref<8xf32>>
+  } {
+    scf.forall (%x) in (2) {
+    } {mapping = [#gpu.block<x>]}
+    scf.forall (%x) in (4) {
+    } {mapping = [#gpu.block<x>]}
+    return
+  }
 }

@@ -8,8 +8,6 @@ add_tensor_ir_library(NVTensorIRSupport
   MLIRSupport
 )
 
-# Assembles TileIR bytecode into a cubin via 'tileiras'; shared by Compiler
-# and Runtime.
 add_tensor_ir_library(NVTensorIRTileIRAssembly
   TileIRAssembly.cpp
   PARTIAL_SOURCES_INTENDED

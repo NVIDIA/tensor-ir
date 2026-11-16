@@ -178,7 +178,8 @@ def BufferizePass : Pass<"tir-bufferize", "mlir::ModuleOp"> {
     `bufferization.materialize_in_destination` operations bridge these buffers
     to the unchanged tensor computation. The pass emits no memory accesses,
     preserves tile-selection metadata, and performs no tiling or grid
-    construction.
+    construction. Records the logical input/result signature on the host
+    function as `nv_tensor_ir.entrypoint_metadata`.
   }];
   let dependentDialects = [
     "::mlir::arith::ArithDialect",
@@ -261,17 +262,38 @@ def OutlineKernelPass : Pass<"outline-tensor-ir-kernel", "mlir::ModuleOp"> {
     `#gpu.block<x>` into a destination-passing `func.func` marked `gpu.kernel`
     inside a shared, collision-free `gpu.module`. The original host function is
     retained or collision-safely renamed with a `_dispatch` suffix, and its
-    forall is replaced by a synchronous `gpu.launch_func` that forwards the
-    function arguments and preserves the grid's x dimension. The other grid
-    dimensions and all thread dimensions are unity placeholders; CudaTile
+    forall is replaced by a synchronous `gpu.launch_func` that passes the
+    closed region's captures and preserves the grid's x dimension. The other
+    grid dimensions and all thread dimensions are unity placeholders; CudaTile
     selects worker configuration later from entry-point optimization hints.
 
-    Pure, regionless shape, index, and TensorIR view setup captured by the
-    forall is cloned into the kernel. The forall induction variable and dynamic
-    grid bound become `gpu.block_id x` and `gpu.grid_dim x`; all other captures
-    must derive from wrapper arguments through pure setup operations.
+    The forall body is made isolated from above before outlining. Constants and
+    pure, regionless scalar setup are rematerialized inside the region; other
+    captured values, including host-side views, become kernel arguments.
+    Kernel memrefs retain their offsets: static offsets are encoded in the
+    type and dynamic offsets become signed i32 device parameters.
+    Captures are stably ordered by their earliest dependency on a host function
+    argument, with unmatched captures last. The forall induction variable and
+    dynamic grid bound become `gpu.block_id x` and `gpu.grid_dim x`.
+
+    Each kernel's `nv_tensor_ir.kernel_metadata` records its logical signature.
+    When the forall's upper bound is a constant in [1, INT32_MAX], it also
+    records `static_grid = [n, 1, 1]`, the grid of every launch of the kernel.
+
+    `capture-all-function-arguments` makes each kernel's parameters exactly the
+    host function's arguments, in order, including unused arguments, so a
+    runtime that launches kernels directly can pass the entrypoint's arguments.
+    These memref arguments must have statically zero offsets. Pure view setup
+    is rematerialized in the kernel in this mode; captures that require other
+    host computations are rejected.
   }];
+  let options = [
+    Option<"captureAllFunctionArguments", "capture-all-function-arguments",
+           "bool", "false",
+           "Pass every host function argument to each kernel, in order">
+  ];
   let dependentDialects = [
+    "::mlir::arith::ArithDialect",
     "::mlir::func::FuncDialect",
     "::mlir::gpu::GPUDialect",
     "::mlir::nv_tensor_ir::TensorIRDialect",
@@ -290,12 +312,16 @@ def HostAbiBridgePass : Pass<"tir-host-abi-bridge", "ModuleOp"> {
     forwards the caller's context; a nonzero callee status branches to a block
     that returns it, with poison for the caller's other results.
 
-    Public functions must return nothing. Calls to defined host functions must
+    Public functions must return nothing and their memref arguments must have
+    statically zero offsets. Calls to defined host functions must
     be directly in the caller's body, so SCF must be lowered to CF before this
     pass.
 
     The pass then exports a C entry point,
-    `func.func @tensor_ir_host_entry_<name>_v1`, for each public function. It
+    `func.func @tensor_ir_host_entry_<name>_v1`, for each public function,
+    where `<name>` is the name in the function's
+    `nv_tensor_ir.entrypoint_metadata`, or its symbol without metadata. Names
+    must be unique across public functions. It
     has the `TensorIRHostEntryV1` signature
     `(runtime, args, argCount) -> i32`, passes `runtime` as the context, and
     decodes the remaining arguments in order from the `TensorIRArgLayoutV1`
@@ -304,6 +330,13 @@ def HostAbiBridgePass : Pass<"tir-host-abi-bridge", "ModuleOp"> {
     strides) and gets a zero offset; a scalar takes its value bits. The entry
     point returns -2 when `argCount` differs from the number of arguments and
     otherwise the function's status.
+
+    Beside each launch entry it exports
+    `func.func @tensor_ir_check_support_<name>_v1`, which checks the same
+    arguments against the compiled signature without launching. Every
+    argument must have a runtime element type (`index` reads as si64 and
+    signless integers as signed) and memrefs a strided layout; otherwise the
+    pass fails.
   }];
   let dependentDialects = [
     "::mlir::nv_tensor_ir::TensorIRDialect",
@@ -317,18 +350,27 @@ def HostAbiBridgePass : Pass<"tir-host-abi-bridge", "ModuleOp"> {
 
 
 def HostToLLVMPass : Pass<"tir-host-to-llvm", "ModuleOp"> {
-  let summary = "Lower host operations to LLVM while preserving GPU modules";
+  let summary = "Lower host operations to LLVM while preserving CUDA Tile modules";
   let description = [{
-    Replaces host `gpu.launch_func` operations with indirect calls to the
+    Replaces host `nv_tensor_ir.launch` operations with indirect calls to the
     `TensorIRHostRuntimeV1` launch callback and converts arith, cf, func, memref,
-    ptr, and ub operations to LLVM. Device `gpu.module` bodies remain intact for
-    subsequent device compilation. Unlowered host operations or unresolved
+    ptr, and ub operations to LLVM. Host memref views are expanded into metadata
+    computations before lowering. Device `cuda_tile.module` bodies remain intact
+    for subsequent device compilation. Unlowered host operations or unresolved
     conversion casts cause pass failure.
+
+    Launches build their configuration and kernel parameters in the runtime's
+    `launchStorage`. The pass defines the constant
+    `tensor_ir_launch_storage_size_v1` with the number of bytes that the
+    module's launches need there.
 
     Requires SCF to be lowered to CF and the ABI bridge's marked runtime pointer
     argument and leading i32 status result. Launches must be synchronous and
-    have no cluster dimensions. Preserves explicit kernel ordinals and assigns
-    missing ordinals in host launch order.
+    have no cluster dimensions. Kernel ordinals follow device-entry order.
+
+    Kernel memrefs pass their aligned pointer, optional dynamic offset, dynamic
+    sizes, and explicit dynamic strides in that order. Offsets are in elements;
+    dynamic offsets are checked for signed i32 range before narrowing.
 
     Returns -3 on callback failure. Invalid launch configuration ranges return
     -5; unrepresentable dynamic device sizes or strides return -2. Range checks
@@ -337,9 +379,11 @@ def HostToLLVMPass : Pass<"tir-host-to-llvm", "ModuleOp"> {
   let dependentDialects = [
     "::mlir::nv_tensor_ir::TensorIRDialect",
     "::mlir::LLVM::LLVMDialect",
+    "::mlir::affine::AffineDialect",
     "::mlir::arith::ArithDialect",
     "::mlir::cf::ControlFlowDialect",
     "::mlir::func::FuncDialect",
+    "::mlir::memref::MemRefDialect",
     "::mlir::ub::UBDialect"
   ];
 }
@@ -410,6 +454,78 @@ def HostToObjectPass : Pass<"tir-host-to-object", "ModuleOp"> {
             )}]>,
     Option<"dropHostIR", "drop-host-ir", "bool", "false",
            "Drop the host IR after translation. Default is `false`">,
+  ];
+}
+
+class CudaTileRemarkOption<string name, string argument, string defaultValue,
+                           string description>
+    : Option<name, argument, "::mlir::nv_tensor_ir::RemarkCategory",
+             "::mlir::nv_tensor_ir::RemarkCategory::" # defaultValue,
+             description, [{llvm::cl::values(
+               clEnumValN(::mlir::nv_tensor_ir::RemarkCategory::None,
+                          "none", "Disable remarks"),
+               clEnumValN(::mlir::nv_tensor_ir::RemarkCategory::Inherit,
+                          "inherit", "Use the global remark category"),
+               clEnumValN(::mlir::nv_tensor_ir::RemarkCategory::All,
+                          "all", "Enable all categories"),
+               clEnumValN(::mlir::nv_tensor_ir::RemarkCategory::Memory,
+                          "memory", "Memory optimization remarks"),
+               clEnumValN(::mlir::nv_tensor_ir::RemarkCategory::TensorCore,
+                          "tensorcore", "Tensor-core optimization remarks")
+             )}]>;
+
+def CudaTileToBinaryPass : Pass<"tir-cuda-tile-to-binary", "ModuleOp"> {
+  let summary = "Serialize CUDA Tile device code into a module resource";
+  let description = [{
+    Translates the CUDA Tile module to TileIR bytecode or a cubin and attaches
+    a `CudaTileCompilationAttr` as `nv_tensor_ir.cuda_tile_compilation` on the
+    module. The result contains the binary resource, its format, target, and
+    known bytecode version, plus kernel metadata in ordinal order and optional
+    LLVM optimization remark YAML. Resolves final kernel symbols and per-entry
+    dependent launch support. Run after device conversion and dependency wait
+    insertion.
+  }];
+  let options = [
+    Option<"kernelTarget", "kernel-target", "std::string", "\"sm_100f\"",
+           "Kernel target architecture">,
+    Option<"bytecodeVersion", "bytecode-version", "std::string", "\"default\"",
+           "CUDA Tile bytecode version">,
+    Option<"artifactKind", "artifact-kind",
+           "::mlir::nv_tensor_ir::ArtifactKind",
+           "::mlir::nv_tensor_ir::ArtifactKind::TileIR", "Device binary format",
+           [{llvm::cl::values(
+             clEnumValN(
+               ::mlir::nv_tensor_ir::ArtifactKind::TileIR, "tileir",
+               "TileIR bytecode"),
+             clEnumValN(
+               ::mlir::nv_tensor_ir::ArtifactKind::Cubin, "cubin",
+               "Cubin with bytecode fallback"))}]>,
+    Option<"tileirasPath", "tileiras-path", "std::string", "\"\"",
+           "Path to the tileiras executable">,
+    Option<"cudaToolkitPath", "cuda-toolkit-path", "std::string", "\"\"",
+           "CUDA toolkit path">,
+    CudaTileRemarkOption<"remarksFilter", "remarks", "None",
+                         "Enable optimization remarks by category">,
+    CudaTileRemarkOption<"remarksPassedFilter", "remarks-passed", "Inherit",
+                         "Override passed remark category">,
+    CudaTileRemarkOption<"remarksMissedFilter", "remarks-missed", "Inherit",
+                         "Override missed remark category">,
+    CudaTileRemarkOption<"remarksFailedFilter", "remarks-failed", "Inherit",
+                         "Override failed remark category">,
+    CudaTileRemarkOption<"remarksAnalysisFilter", "remarks-analysis", "Inherit",
+                         "Override analysis remark category">,
+    Option<"remarksOutputFile", "remarks-output-file", "std::string", "\"\"",
+           "Remark YAML destination; empty uses stderr, - uses stdout">,
+    Option<"dumpTileIRBCPath", "dump-tile-ir-bc-path", "std::string", "\"\"",
+           "Path to dump TileIR bytecode">,
+    Option<"printCudaTileIR", "print-cuda-tile-ir", "bool", "false",
+           "Print CUDA Tile IR before serialization">,
+    Option<"dumpCudaTileIRPath", "dump-cuda-tile-ir-path", "std::string",
+           "\"\"", "Path to dump CUDA Tile IR">,
+  ];
+  let dependentDialects = [
+    "::mlir::nv_tensor_ir::TensorIRDialect",
+    "::mlir::cuda_tile::CudaTileDialect"
   ];
 }
 

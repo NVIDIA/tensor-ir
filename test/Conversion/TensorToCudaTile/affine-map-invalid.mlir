@@ -1,23 +1,22 @@
 // RUN: split-file %s %t
 // RUN: tensor_ir-opt %t/undiscovered.mlir -split-input-file \
-// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map" \
+// RUN:   -convert-tensor-to-cuda-tile \
 // RUN:   -verify-diagnostics
 // RUN: tensor_ir-opt %t/discovered.mlir -split-input-file \
 // RUN:   -discover-iteration-space-info \
-// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map" \
+// RUN:   -convert-tensor-to-cuda-tile \
 // RUN:   -verify-diagnostics
 // RUN: tensor_ir-opt %t/uniform-index.mlir -discover-iteration-space-info \
-// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map tile-size=2" \
+// RUN:   -convert-tensor-to-cuda-tile="tile-size=2" \
 // RUN:   -verify-diagnostics
 // RUN: tensor_ir-opt %t/dynamic-persistence.mlir -discover-iteration-space-info \
-// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map \
-// RUN:   persistence=static sm-count=1 tile-size=2,2" -verify-diagnostics
+// RUN:   -convert-tensor-to-cuda-tile="persistence=static sm-count=1 tile-size=2,2" -verify-diagnostics
 
 // RUN: tensor_ir-opt %t/fp4.mlir -split-input-file -discover-iteration-space-info \
-// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map tile-size=2,2" \
+// RUN:   -convert-tensor-to-cuda-tile="tile-size=2,2" \
 // RUN:   -verify-diagnostics
 // RUN: tensor_ir-opt %t/partition-shape.mlir -discover-iteration-space-info \
-// RUN:   -convert-tensor-to-cuda-tile="codegen-strategy=affine_map tile-size=4" \
+// RUN:   -convert-tensor-to-cuda-tile="tile-size=4" \
 // RUN:   -verify-diagnostics
 
 //--- undiscovered.mlir
@@ -228,7 +227,8 @@ nv_tensor_ir.graph @uniform_index(%value: f32, %n: index) -> tensor<?xf32> {
 
 // Dynamic descriptors are supported by ordinary lowering, but static
 // persistence requires a compile-time grid size even with explicit tiles.
-// expected-error @+1 {{cannot compute grid size: the graph's tensor shape is not statically known}}
+// expected-error @+2 {{affine static persistence requires statically known grid extents}}
+// expected-error @+1 {{failed to legalize operation 'nv_tensor_ir.graph'}}
 nv_tensor_ir.graph @dynamic_persistence(%a: tensor<8x?xf32>)
     -> tensor<8x?xf32> {
   %r = abs %a : tensor<8x?xf32>

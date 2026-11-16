@@ -262,17 +262,9 @@ getSingleTensorSource(LayoutSourceAttrInterface layout) {
   return {};
 }
 
-/// Strip analysis-only attributes from an operation.
-///
-/// Attributes describing layout propagation, iteration spaces, tile sizes, and
-/// candidate sets are compiler annotations consumed during grid formation.
-/// They must not survive into downstream lowering passes, which expect purely
-/// concrete SSA operations with explicit types.
+/// Strip the tile size and candidate annotations that grid formation consumes.
+/// Downstream lowering expects concrete SSA operations with explicit types.
 static void removeAnalysisAttrs(Operation *op) {
-  op->removeAttr(TensorIRDialect::getIterSpaceMapAttrName());
-  op->removeAttr(TensorIRDialect::getIterSpaceIdAttrName());
-  op->removeAttr(TensorIRDialect::getIterSpaceIdsAttrName());
-  op->removeAttr(TensorIRDialect::getIterSpaceDimDomainsAttrName());
   op->removeAttr(TensorIRDialect::getTileSizeAttrName());
   op->removeAttr(TensorIRDialect::getTileCandidatesAttrName());
 }
@@ -2311,6 +2303,7 @@ static LogicalResult formGrid(func::FuncOp function) {
 }
 
 struct FormGridPass : public impl::FormGridPassBase<FormGridPass> {
+  using FormGridPassBase::FormGridPassBase;
   void runOnOperation() override {
     if (failed(formGrid(getOperation()))) {
       signalPassFailure();

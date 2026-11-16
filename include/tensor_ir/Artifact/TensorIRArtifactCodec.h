@@ -11,9 +11,7 @@
 #include "tensor_ir/Runtime/Types.h"
 #include "tensor_ir/Support/Status.h"
 
-#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/MemoryBuffer.h"
-#include "llvm/Support/raw_ostream.h"
 
 #include <memory>
 
@@ -27,14 +25,6 @@ deserializeArtifact(llvm::MemoryBufferRef bytes);
 
 StatusOr<std::unique_ptr<llvm::MemoryBuffer>>
 serializeArtifact(const TensorIRArtifact &artifact);
-
-Status saveArtifact(const TensorIRArtifact &artifact, llvm::raw_ostream &os);
-
-/// `path == "-"` writes to stdout instead of opening a file.
-Status saveArtifact(const TensorIRArtifact &artifact, llvm::StringRef path);
-
-/// `path == "-"` reads from stdin instead of opening a file.
-StatusOr<std::unique_ptr<TensorIRArtifact>> loadArtifact(llvm::StringRef path);
 
 } // namespace tensor_ir::rt
 

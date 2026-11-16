@@ -5,6 +5,7 @@
 #define TENSOR_IR_COMPILER_CUDATILE_PIPELINES_H_
 
 #include "tensor_ir/Support/Status.h"
+#include "tensor_ir/Support/TileIRAssembly.h"
 
 #include "mlir/Pass/PassManager.h"
 
@@ -13,16 +14,16 @@ namespace mlir::nv_tensor_ir {
 struct CompilerInvocation;
 
 /// Add layout and tile analysis passes for the selected CUDA Tile codegen
-/// strategy. Invalid kernel targets return an error without adding passes.
-Status buildGraphAnalysisPipeline(mlir::OpPassManager &pm,
-                                  const CompilerInvocation &opts);
+/// strategy. `opts` must be valid.
+void buildGraphAnalysisPipeline(mlir::OpPassManager &pm,
+                                const CompilerInvocation &opts);
 
 /// Resolve a tile from the analyzed candidates or explicit conversion option.
 void buildTileSelectionPipeline(mlir::OpPassManager &pm,
                                 const CompilerInvocation &opts);
 
-/// Form the flattened grid and materialize contraction and persistence loops
-/// for layout-propagation lowering.
+/// Form the flattened grid, materialize contraction and persistence loops, and
+/// outline kernels for layout-propagation lowering.
 void buildTensorIRTiledProgramFormationPipeline(mlir::OpPassManager &pm,
                                                 const CompilerInvocation &opts);
 
@@ -30,21 +31,21 @@ void buildTensorIRTiledProgramFormationPipeline(mlir::OpPassManager &pm,
 /// bodies remain untouched in GPU modules for subsequent device conversion.
 void buildHostToLLVMPipeline(OpPassManager &pm, const CompilerInvocation &opts);
 
-/// Register the same host pipeline for textual IR tests and reproducer replay.
-void registerHostToLLVMPipeline();
-
 /// Add TensorIR-to-CudaTile conversion and cleanup passes without analysis.
 /// With `auto-gdc-insertion=conservative` on SM90+, also add the PDL wait
-/// insertion pass. Unsupported insertion modes and invalid kernel targets
-/// return an error without adding passes.
-Status
-buildTensorToCudaTileConversionOnlyPipeline(mlir::OpPassManager &pm,
-                                            const CompilerInvocation &opts);
+/// insertion pass. `opts` must be valid.
+void buildTensorToCudaTileConversionOnlyPipeline(
+    mlir::OpPassManager &pm, const CompilerInvocation &opts);
 
 /// Add the complete TensorIR-to-CudaTile analysis and conversion pipeline.
-/// Invalid kernel targets return an error without adding passes.
-Status buildTensorToCudaTileConversionPipeline(mlir::OpPassManager &pm,
-                                               const CompilerInvocation &opts);
+/// `opts` must be valid.
+void buildTensorToCudaTileConversionPipeline(mlir::OpPassManager &pm,
+                                             const CompilerInvocation &opts);
+
+/// Lower TensorIR and serialize device code and launch metadata into module attributes.
+void buildCudaTileCompilationPipeline(
+    mlir::OpPassManager &pm, const CompilerInvocation &opts,
+    TileIRAssemblerProvider assembler = TileIRAssemblerProvider::Automatic);
 
 } // namespace mlir::nv_tensor_ir
 

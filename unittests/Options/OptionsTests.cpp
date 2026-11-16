@@ -203,73 +203,28 @@ TEST(CompilerInvocation, ShaderNameSuffixIgnoresDebugAndRemarks) {
 }
 
 TEST(HostOptions, ParseAndRoundTrip) {
-  EXPECT_EQ(CodegenOptions{}.hostTarget, HostTarget::Auto);
   EXPECT_EQ(CodegenOptions{}.hostArch, HostArch::Native);
   EXPECT_EQ(CodegenOptions{}.hostOS, HostOS::Linux);
-  auto options =
-      parseOptions("host-target=native host-arch=aarch64 host-os=windows");
-  EXPECT_EQ(options.codegen.hostTarget, HostTarget::Native);
+  auto options = parseOptions("host-arch=aarch64 host-os=windows");
   EXPECT_EQ(options.codegen.hostArch, HostArch::AArch64);
   EXPECT_EQ(options.codegen.hostOS, HostOS::Windows);
   expectRoundTrip(options);
-  options = parseOptions("host-target=auto");
-  EXPECT_EQ(options.codegen.hostTarget, HostTarget::Auto);
   expectRoundTrip(options);
-  for (const char *invalid :
-       {"host-target=jit", "host-arch=x86", "host-os=darwin"}) {
+  for (const char *invalid : {"host-arch=x86", "host-os=darwin"}) {
     EXPECT_TRUE(failed(options.parseFromString(invalid))) << invalid;
   }
 }
 
-TEST(HostOptions, ResolveAutomaticTarget) {
-  CompilerInvocation options;
-  EXPECT_EQ(options.getEffectiveHostTarget(), HostTarget::Native);
-  options.codegen.compilerBackend = CompilerBackend::CudaTile;
-  EXPECT_EQ(options.getEffectiveHostTarget(), HostTarget::Native);
-  options.codegen.hostTarget = HostTarget::Interpreter;
-  EXPECT_EQ(options.getEffectiveHostTarget(), HostTarget::Interpreter);
-  options.codegen.hostTarget = HostTarget::Auto;
-  options.cudaTile.codegenStrategy = CudaTileCodegenStrategy::AffineMap;
-  EXPECT_TRUE(options.validate().ok());
-  EXPECT_EQ(options.getEffectiveHostTarget(), HostTarget::Interpreter);
-  // Explicit requests are preserved for validation to reject.
-  options.codegen.hostTarget = HostTarget::Native;
-  EXPECT_EQ(options.getEffectiveHostTarget(), HostTarget::Native);
-}
-
-TEST(HostOptions, NativeRequiresOssCudaTileLayoutPropagation) {
-  CompilerInvocation options;
-  options.codegen.hostTarget = HostTarget::Native;
-  EXPECT_TRUE(options.validate().ok()); // Auto selects CUDA Tile.
-  options.codegen.compilerBackend = CompilerBackend::CudaTile;
-  EXPECT_TRUE(options.validate().ok());
-  options.cudaTile.codegenStrategy = CudaTileCodegenStrategy::AffineMap;
-  EXPECT_FALSE(options.validate().ok());
-  options.codegen.hostTarget = HostTarget::Interpreter;
-  EXPECT_TRUE(options.validate().ok());
-}
-
 TEST(HostOptions, AffectsCacheKey) {
   CompilerInvocation options;
-  const std::string defaultSuffix = options.toShaderNameSuffix();
-  options.codegen.hostTarget = HostTarget::Native;
-  EXPECT_NE(options.toShaderNameSuffix(), defaultSuffix);
-  const std::string nativeSuffix = options.toShaderNameSuffix();
-  options.codegen.hostTarget = HostTarget::Interpreter;
-  EXPECT_NE(options.toShaderNameSuffix(), defaultSuffix);
-  EXPECT_NE(options.toShaderNameSuffix(), nativeSuffix);
-  options.codegen.hostTarget = HostTarget::Native;
-  for (HostArch arch : {HostArch::X86_64, HostArch::AArch64}) {
-    for (HostOS os : {HostOS::Linux, HostOS::Windows}) {
-      options.codegen.hostArch = arch;
-      options.codegen.hostOS = os;
-      auto interpreterOptions = options;
-      interpreterOptions.codegen.hostTarget = HostTarget::Interpreter;
-      if (arch != HostArch::X86_64 || os != HostOS::Linux) {
-        EXPECT_NE(interpreterOptions.toShaderNameSuffix(), defaultSuffix);
-      }
-    }
-  }
+  options.codegen.hostArch = HostArch::X86_64;
+  options.codegen.hostOS = HostOS::Linux;
+  const auto baseline = options.toShaderNameSuffix();
+  options.codegen.hostArch = HostArch::AArch64;
+  EXPECT_NE(options.toShaderNameSuffix(), baseline);
+  options.codegen.hostArch = HostArch::X86_64;
+  options.codegen.hostOS = HostOS::Windows;
+  EXPECT_NE(options.toShaderNameSuffix(), baseline);
 }
 
 TEST(EnumOptions, ComponentValidationRejectsInvalidValues) {
@@ -286,7 +241,6 @@ TEST(EnumOptions, ComponentValidationRejectsInvalidValues) {
   };
   expectInvalid(CodegenOptions{}, &CodegenOptions::compilerBackend,
                 "compiler-backend");
-  expectInvalid(CodegenOptions{}, &CodegenOptions::hostTarget, "host-target");
   expectInvalid(CodegenOptions{}, &CodegenOptions::hostArch, "host-arch");
   expectInvalid(CodegenOptions{}, &CodegenOptions::hostOS, "host-os");
   expectInvalid(CudaTileOptions{}, &CudaTileOptions::codegenStrategy,

@@ -299,20 +299,23 @@ namespace {
 
 FailureOr<std::pair<mlir::RankedTensorType, tcg::Stride>>
 getTensorTypeAndStrideFromGraph(mlir::nv_tensor_ir::GraphOp graphOp) {
-  // Prefer inputs when available
-  if (!graphOp.getArgumentTypes().empty()) {
+  // Prefer used inputs when available. Unused inputs do not shape the
+  // iteration space.
+  auto used =
+      llvm::find_if(graphOp.getArguments(),
+                    [](mlir::BlockArgument arg) { return !arg.use_empty(); });
+  if (used != graphOp.getArguments().end()) {
     const mlir::RankedTensorType tensorType =
-        mlir::dyn_cast<mlir::RankedTensorType>(graphOp.getArgumentTypes()[0]);
+        mlir::dyn_cast<mlir::RankedTensorType>((*used).getType());
     if (!tensorType) {
       return graphOp.emitError(
-          "the graph's first argument must have a tensor type");
+          "the graph's first used argument must have a tensor type");
     }
-    MLIR_ASSIGN_OR_RETURN(auto stride,
-                          getStrideFromGraph(graphOp.getArgument(0)));
+    MLIR_ASSIGN_OR_RETURN(auto stride, getStrideFromGraph(*used));
     return std::make_pair(tensorType, stride);
   }
 
-  // Zero-input graphs: derive from first result
+  // Graphs without used inputs: derive from first result
   if (!graphOp.getResultTypes().empty()) {
     const mlir::RankedTensorType tensorType =
         mlir::dyn_cast<mlir::RankedTensorType>(graphOp.getResultTypes()[0]);
@@ -398,100 +401,6 @@ analyzeTileSizeForGraph(TileAnalyzer &tileAnalyzer,
   }
 
   return tileSize;
-}
-
-FailureOr<llvm::SmallVector<DimSize>>
-calculateGridSizeForGraph(const TileAnalyzer &tileAnalyzer,
-                          llvm::ArrayRef<DimSize> tileSize,
-                          mlir::nv_tensor_ir::GraphOp graphOp) {
-  MLIR_ASSIGN_OR_RETURN(auto typeAndStride,
-                        getTensorTypeAndStrideFromGraph(graphOp));
-  auto [tensorType, _] = typeAndStride;
-  auto shape = toSmallVector(getShapeRef(tensorType));
-  if (failed(shape)) {
-    return graphOp.emitError("cannot compute grid size: the graph's tensor "
-                             "shape is not statically known");
-  }
-
-  // For broadcast operations, use the output shape for grid size calculation
-  llvm::SmallVector<DimSize> gridCalculationShape =
-      *shape; // Default to input shape
-
-  if (useOutputTensorShapeForGrid(graphOp)) {
-    // Find the first output tensor to use its shape
-    for (Type resType : graphOp.getFunctionType().getResults()) {
-      if (auto outputType = mlir::dyn_cast<mlir::RankedTensorType>(resType)) {
-        auto outputShapeVector = toSmallVector(getShapeRef(outputType));
-        if (succeeded(outputShapeVector)) {
-          gridCalculationShape = *outputShapeVector;
-          break;
-        }
-      }
-    }
-  }
-
-  if (!tileAnalyzer.isValidTileSize(
-          tileSize, *shape,
-          tensorType.getElementType().getIntOrFloatBitWidth() / CHAR_BIT)) {
-    return graphOp.emitError(
-        "invalid tile size for the given tensor shape and element size");
-  }
-
-  llvm::SmallVector<DimSize> gridSize;
-  gridSize.reserve(tileSize.size());
-  for (size_t i = 0; i < tileSize.size(); ++i) {
-    // Use gridCalculationShape (output shape for broadcast ops, input shape
-    // otherwise)
-    gridSize.push_back((gridCalculationShape[i] + tileSize[i] - 1) /
-                       tileSize[i]);
-  }
-  return gridSize;
-}
-
-FailureOr<llvm::SmallVector<DimSize>> calculatePersistentGridSizeForGraph(
-    const TileAnalyzer &tileAnalyzer, llvm::ArrayRef<DimSize> tileSize,
-    mlir::nv_tensor_ir::GraphOp graphOp, int64_t persistentCtaCount,
-    int64_t *totalTiles) {
-  if (persistentCtaCount <= 0) {
-    graphOp.emitError("persistent CTA count must be positive");
-  }
-
-  // Calculate the base grid size (total work to be done).
-  MLIR_ASSIGN_OR_RETURN(
-      llvm::SmallVector<DimSize> baseGridSize,
-      calculateGridSizeForGraph(tileAnalyzer, tileSize, graphOp));
-  // Compute total tile count from grid dimensions
-  int64_t totalWorkTiles =
-      std::accumulate(baseGridSize.begin(), baseGridSize.end(), int64_t{1},
-                      std::multiplies<>());
-
-  // Return total tiles via output parameter if requested
-  if (totalTiles != nullptr) {
-    *totalTiles = totalWorkTiles;
-  }
-
-  // Persistent kernels use a one-dimensional grid capped by the available
-  // work.
-  int64_t persistentGridSize = std::min(persistentCtaCount, totalWorkTiles);
-  return llvm::SmallVector<DimSize>{static_cast<DimSize>(persistentGridSize)};
-}
-
-bool useOutputTensorShapeForGrid(mlir::nv_tensor_ir::GraphOp graphOp) {
-  // Check which operations require using output tensor shape for grid
-  // computation. This logic must be kept in sync between compile-time
-  // (calculateGridSizeForGraph) and runtime
-  // (KernelMetadata::gridShapeTensorIdx).
-  //
-  // - BroadcastOp: grid should cover the broadcast output dimensions
-  // - ConcatenateOp: grid should cover the full concatenated output dimensions,
-  //   not only the first input operand's shape
-  // - MatmulOp: grid should cover output dimensions (M, N), not input (M, K)
-  //   because the reduction dimension K is handled inside each CTA
-  return llvm::any_of(graphOp.getBody()->getOperations(), [](Operation &op) {
-    return mlir::isa<mlir::nv_tensor_ir::MatmulOp>(op) ||
-           mlir::isa<mlir::nv_tensor_ir::ConcatenateOp>(op) ||
-           mlir::isa<mlir::nv_tensor_ir::BroadcastOp>(op);
-  });
 }
 
 } // namespace nv_tensor_ir

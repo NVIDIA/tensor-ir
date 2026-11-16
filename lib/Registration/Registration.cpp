@@ -32,6 +32,7 @@
 #include "mlir/Dialect/GPU/IR/ValueBoundsOpInterfaceImpl.h"
 #include "mlir/Dialect/GPU/Transforms/IndexedAccessOpInterfaceImpl.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/LLVMIR/NVVMDialect.h"
 #include "mlir/Dialect/LLVMIR/Transforms/InlinerInterfaceImpl.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/IR/ValueBoundsOpInterfaceImpl.h"
@@ -121,6 +122,7 @@ void nv_tensor_ir::registerDialects(DialectRegistry &registry) {
     cf::ControlFlowDialect,
     gpu::GPUDialect,
     LLVM::LLVMDialect,
+    NVVM::NVVMDialect,
     linalg::LinalgDialect,
     math::MathDialect,
     memref::MemRefDialect,
@@ -195,7 +197,6 @@ void nv_tensor_ir::registerPasses() {
   transform::registerPreloadLibraryPass();
   cuda_tile::registerCudaTilePasses();
 
-  registerHostToLLVMPipeline();
   registerTensorToLinalgPasses();
   registerLinalgPipeline();
 }

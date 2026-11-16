@@ -5,6 +5,7 @@
 #define TENSOR_IR_TRANSFORM_PASSES_H
 
 #include "tensor_ir/Options/OptionsEnums.h"
+#include "tensor_ir/Support/TileIRAssembly.h"
 
 #include "mlir/Pass/Pass.h"
 
@@ -14,6 +15,10 @@ namespace nv_tensor_ir {
 #define GEN_PASS_DECL
 #define GEN_PASS_REGISTRATION
 #include "tensor_ir/Transform/Passes.h.inc"
+
+std::unique_ptr<Pass>
+createCudaTileToBinaryPass(const CudaTileToBinaryPassOptions &options,
+                           TileIRAssemblerProvider assembler);
 
 } // namespace nv_tensor_ir
 } // namespace mlir

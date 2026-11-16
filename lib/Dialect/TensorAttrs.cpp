@@ -12,6 +12,7 @@
 #include "llvm/Support/Debug.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <numeric>
 #include <optional>
@@ -56,9 +57,11 @@ CudaTileBinaryAttr::verify(function_ref<InFlightDiagnostic()> emitError,
   return success();
 }
 
+/// Kernel signatures may carry host-computed views, whose offsets are either
+/// dynamic or fit in signed i32. Entrypoint memrefs have static zero offsets.
 static LogicalResult
 verifyLogicalSignature(function_ref<InFlightDiagnostic()> emitError,
-                       FunctionType signature) {
+                       FunctionType signature, bool allowOffsets) {
   SmallVector<Type> arguments(signature.getInputs());
   llvm::append_range(arguments, signature.getResults());
   for (Type type : arguments) {
@@ -81,7 +84,13 @@ verifyLogicalSignature(function_ref<InFlightDiagnostic()> emitError,
     if (!strided && !layout.isIdentity()) {
       return emitError() << "logical memref layout must be identity or strided";
     }
-    if (strided && strided.getOffset() != 0) {
+    int64_t offset = strided ? strided.getOffset() : 0;
+    if (allowOffsets && !ShapedType::isDynamic(offset) &&
+        (offset < INT32_MIN || offset > INT32_MAX)) {
+      return emitError()
+             << "logical kernel memref offset must fit in signed i32";
+    }
+    if (!allowOffsets && offset != 0) {
       return emitError()
              << "logical memref layout must have static zero offset";
     }
@@ -98,11 +107,17 @@ verifyLogicalSignature(function_ref<InFlightDiagnostic()> emitError,
 LogicalResult
 KernelMetadataAttr::verify(function_ref<InFlightDiagnostic()> emitError,
                            StringRef kernelName, FunctionType signature,
-                           bool usesPDL) {
+                           bool usesPDL, DenseI32ArrayAttr staticGrid) {
   if (kernelName.empty()) {
     return emitError() << "kernel name must be nonempty";
   }
-  return verifyLogicalSignature(emitError, signature);
+  if (staticGrid && (staticGrid.size() != 3 ||
+                     llvm::any_of(staticGrid.asArrayRef(),
+                                  [](int32_t dim) { return dim < 1; }))) {
+    return emitError()
+           << "static grid must have three dimensions of at least one";
+  }
+  return verifyLogicalSignature(emitError, signature, /*allowOffsets=*/true);
 }
 
 LogicalResult
@@ -121,17 +136,11 @@ CudaTileCompilationAttr::verify(function_ref<InFlightDiagnostic()> emitError,
 
 LogicalResult
 EntrypointMetadataAttr::verify(function_ref<InFlightDiagnostic()> emitError,
-                               FunctionType signature) {
-  return verifyLogicalSignature(emitError, signature);
-}
-
-LogicalResult
-ExportedEntrypointAttr::verify(function_ref<InFlightDiagnostic()> emitError,
                                StringRef name, FunctionType signature) {
   if (name.empty()) {
-    return emitError() << "exported entrypoint name must be nonempty";
+    return emitError() << "entrypoint name must be nonempty";
   }
-  return verifyLogicalSignature(emitError, signature);
+  return verifyLogicalSignature(emitError, signature, /*allowOffsets=*/false);
 }
 
 bool isValidElementType(Type type) {

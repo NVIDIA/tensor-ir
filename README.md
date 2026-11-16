@@ -157,10 +157,10 @@ option list and defaults, run `build/bin/tensor_ir-compiler --help`.
   `max(compatibility, 13.3)`.
 - `--codegen-strategy=<strategy>` - TensorIR-to-CUDA-Tile lowering path:
   `layout-propagation` (default) or `affine-map`
-- `--host-target=<target>` - Host execution: `auto` (default) selects native
-  code for OSS CUDA Tile layout propagation and interpreter execution for other
-  pipelines. Use `interpreter` to opt out, or `native` to require native support.
-  Native compilation and loading failures are reported without interpreter retry.
+- `--host-arch=<native|x86_64|aarch64>` - Architecture for native host functions;
+  `native` uses the current process target
+- `--host-os=<linux|windows>` - Host operating system for an explicit host
+  architecture. Executable artifacts always include native host code.
 - `--kernel-target=<sm_XX[a|f]>` - Target GPU architecture (for example,
   `sm_100`, `sm_100a`, or `sm_100f`); defaults to the SM100 family target
   `sm_100f`
@@ -353,21 +353,20 @@ artifact = nv_tensor_ir.compile(module, options=options)
 ```
 
 Compilation and deserialization return an `Artifact`, the Python counterpart
-of C++ `TensorIRArtifact`. Its optional device image contains either TileIR
-bytecode or a cubin. `artifact.get_bytecode()` returns those bytes, or `None`
-when no device kernel is needed. Host code and argument metadata remain part
-of an artifact without a device image.
+of C++ `TensorIRArtifact`. It holds a native host object and a device image
+containing either TileIR bytecode or a cubin; `artifact.get_bytecode()` returns
+the device image bytes.
 
-Compilation and deserialization do not load host or device code. Calling
-`artifact.load()` creates an independently owned `RuntimeKernel` and initializes
-its host and device state before returning. With a device image, the caller
-must make the target device's CUDA context current. Loading may compile device
-bytecode or fail if the artifact targets an incompatible GPU. Use a context
-manager or `kernel.destroy()` to unload it. Destroying the artifact does not
-invalidate kernels already loaded from it.
-
-Artifacts without a device image load and execute their host code when present
-and validate arguments without querying CUDA devices or launching a kernel.
+Compilation and deserialization do not load host or device code.
+`artifact.create_kernel()` creates an independently owned `RuntimeKernel` with
+only its host code loaded. It needs no GPU or CUDA context, and
+`kernel.check_support(...)` works immediately. `kernel.load()` then loads the
+device code that launches require; the caller must make the target device's
+CUDA context current. Loading may compile device bytecode or fail if the
+artifact targets an incompatible GPU. `artifact.load()` does both steps and
+returns a ready-to-launch kernel. Use a context manager or `kernel.destroy()`
+to unload a kernel. Destroying the artifact does not invalidate kernels already
+created from it.
 
 A compiled `artifact` can be serialized and written to disk, so a separate
 runtime process can load and launch it later without depending on the

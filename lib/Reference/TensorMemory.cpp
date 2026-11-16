@@ -97,12 +97,11 @@ Status DeviceBuffer::copyTo(void *host) const {
 
 static tensor_ir::rt::Any makeTensorArg(const SimplifiedTensor &tensor,
                                         void *devicePtr) {
-  tensor_ir::rt::TensorView arg = {
+  return tensor_ir::rt::makeTensorArg(
       devicePtr, static_cast<int32_t>(tensor.getDims().size()),
       const_cast<int64_t *>(tensor.getDims().data()),
       const_cast<int64_t *>(tensor.getDesc().strides.data()),
-      toElementType(tensor.getDesc().dtype)};
-  return tensor_ir::rt::Any(arg);
+      toElementType(tensor.getDesc().dtype));
 }
 
 StatusOr<DeviceRun>

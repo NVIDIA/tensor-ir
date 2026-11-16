@@ -1,27 +1,26 @@
-// RUN: tensor_ir-opt %s --outline-tensor-ir-kernel --split-input-file --verify-diagnostics
+// RUN: split-file %s %t
+// RUN: tensor_ir-opt %t/default.mlir --outline-tensor-ir-kernel --split-input-file --verify-diagnostics
+// RUN: tensor_ir-opt %t/capture-all.mlir --outline-tensor-ir-kernel=capture-all-function-arguments --split-input-file --verify-diagnostics
 
-// Every forwarded memref must have a static zero offset, even when unused.
-// expected-error @below {{kernel memref arguments must be strided with a statically zero offset}}
-func.func @static_offset(%input: memref<16xf32, strided<[1], offset: 3>>) {
-  scf.forall (%x) in (1) {
+//--- default.mlir
+
+// Kernel ABI restrictions apply to captured values, including host views.
+func.func @captured_offset(%input: memref<16xf32>) {
+  %view = memref.reinterpret_cast %input to offset: [2147483648], sizes: [4], strides: [1]
+      : memref<16xf32> to memref<4xf32, strided<[1], offset: 2147483648>>
+  // expected-error @below {{kernel memref offset must fit in signed i32}}
+  scf.forall (%x) in (4) {
+    %value = memref.load %view[%x] : memref<4xf32, strided<[1], offset: 2147483648>>
   } {mapping = [#gpu.block<x>]}
   return
 }
 
 // -----
 
-// expected-error @below {{kernel memref arguments must be strided with a statically zero offset}}
-func.func @dynamic_offset(%input: memref<16xf32, strided<[1], offset: ?>>) {
-  scf.forall (%x) in (1) {
-  } {mapping = [#gpu.block<x>]}
-  return
-}
-
-// -----
-
-// expected-error @below {{kernel memref arguments must be strided with a statically zero offset}}
-func.func @unranked_memref(%input: memref<*xf32>) {
-  scf.forall (%x) in (1) {
+func.func @captured_tensor(%input: tensor<4xf32>) {
+  // expected-error @below {{logical signature requires supported scalar or memref element types}}
+  scf.forall (%x) in (4) {
+    %value = tensor.extract %input[%x] : tensor<4xf32>
   } {mapping = [#gpu.block<x>]}
   return
 }
@@ -46,6 +45,42 @@ func.func @wrong_mapping() {
 
 // -----
 
+func.func @nonzero_lower_bound() {
+  // expected-error @below {{expected a normalized forall with lower bound 0 and step 1}}
+  scf.forall (%x) = (1) to (4) step (1) {
+  } {mapping = [#gpu.block<x>]}
+  return
+}
+
+// -----
+
+func.func @dynamic_lower_bound(%lower: index) {
+  // expected-error @below {{expected a normalized forall with lower bound 0 and step 1}}
+  scf.forall (%x) = (%lower) to (4) step (1) {
+  } {mapping = [#gpu.block<x>]}
+  return
+}
+
+// -----
+
+func.func @nonunit_step() {
+  // expected-error @below {{expected a normalized forall with lower bound 0 and step 1}}
+  scf.forall (%x) = (0) to (4) step (2) {
+  } {mapping = [#gpu.block<x>]}
+  return
+}
+
+// -----
+
+func.func @dynamic_step(%step: index) {
+  // expected-error @below {{expected a normalized forall with lower bound 0 and step 1}}
+  scf.forall (%x) = (0) to (4) step (%step) {
+  } {mapping = [#gpu.block<x>]}
+  return
+}
+
+// -----
+
 func.func @shared_output(%init: tensor<4xf32>) {
   // expected-error @below {{expected destination passing through memref arguments, not scf.forall shared outputs}}
   %result = scf.forall (%x) in (4) shared_outs(%out = %init) -> tensor<4xf32> {
@@ -59,29 +94,23 @@ func.func @shared_output(%init: tensor<4xf32>) {
   return
 }
 
-// -----
+//--- capture-all.mlir
 
 func.func private @capture_source() -> index
 
-func.func @unexpected_capture(%tiles: index) {
-  // expected-error @below {{cannot outline capture because 'func.call' is not a pure, regionless setup operation}}
-  %capture = func.call @capture_source() : () -> index
-  scf.forall (%x) in (%tiles) {
-    %use = arith.addi %x, %capture : index
+func.func @host_call(%output: memref<4xindex>) {
+  %value = func.call @capture_source() : () -> index
+  // expected-error @below {{capturing all function arguments requires captures to derive from function arguments through pure, regionless setup}}
+  scf.forall (%x) in (4) {
+    memref.store %value, %output[%x] : memref<4xindex>
   } {mapping = [#gpu.block<x>]}
   return
 }
 
 // -----
 
-func.func @collision() {
-  scf.forall (%x) in (1) {
-  } {mapping = [#gpu.block<x>]}
-  return
-}
-
-// expected-error @below {{cannot reserve kernel symbol @collision; it is already used by 'func.func'}}
-func.func @collision_dispatch() {
+func.func @unused_offset(%input: memref<16xf32, strided<[1], offset: 3>>) {
+  // expected-error @below {{kernel memref arguments must have a statically zero offset}}
   scf.forall (%x) in (1) {
   } {mapping = [#gpu.block<x>]}
   return
@@ -89,10 +118,8 @@ func.func @collision_dispatch() {
 
 // -----
 
-// expected-error @below {{expected exactly one mapped scf.forall to outline}}
-func.func @multiple_foralls() {
-  scf.forall (%x) in (1) {
-  } {mapping = [#gpu.block<x>]}
+func.func @unused_dynamic_offset(%input: memref<16xf32, strided<[1], offset: ?>>) {
+  // expected-error @below {{kernel memref arguments must have a statically zero offset}}
   scf.forall (%x) in (1) {
   } {mapping = [#gpu.block<x>]}
   return

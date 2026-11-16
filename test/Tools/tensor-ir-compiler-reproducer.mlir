@@ -1,8 +1,7 @@
+// RUN: rm -rf %t-*
 // RUN: tensor_ir-compiler %s --reproducer-dir=%t
-// RUN: cat %t-*/analyze-tensorir-graph.mlir | FileCheck %s
-// RUN: cat %t-*/lower-tensorir-to-cudatile.mlir | FileCheck %s
-// RUN: cat %t-*/select-tile.mlir | FileCheck %s
-// RUN: cat %t-*/select-tile.mlir | FileCheck %s --check-prefix=RESOLVED
+// RUN: cat %t-*/tensor-to-cuda-tile.mlir | FileCheck %s
+// RUN: tensor_ir-opt %t-*/tensor-to-cuda-tile.mlir --run-reproducer | FileCheck %s --check-prefix=REPLAY
 
 
 module {
@@ -15,10 +14,10 @@ module {
     %size = dim %mul dimension = 0 : tensor<8x8xf32>
     // CHECK: mlir_reproducer
     // CHECK: pipeline
+    // CHECK-SAME: tir-cuda-tile-to-binary
     results %mul : tensor<8x8xf32>
   }
 }
 
-// RESOLVED: arith.constant 8 : index
-// RESOLVED-NOT: dim
-// RESOLVED: results
+// REPLAY: nv_tensor_ir.cuda_tile_compilation = #nv_tensor_ir.cuda_tile_compilation<binary = <data = dense_resource<
+// REPLAY: kernels = [#nv_tensor_ir.kernel_metadata<
