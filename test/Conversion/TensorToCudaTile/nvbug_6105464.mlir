@@ -66,8 +66,8 @@ module {
 // CHECK: %[[MUL1:.*]] = mulf %[[CONV1_UP]], %[[BCAST0]]  : tile<64xf32>
 // CHECK: %[[NEG:.*]] = negf %[[MUL1]] : tile<64xf32>
 // CHECK: %[[EXP:.*]] = exp %[[NEG]]  : tile<64xf32>
-// CHECK: %[[ONEPLUS:.*]] = addf %[[ONE]], %[[EXP]]  : tile<64xf32>
-// CHECK: %[[SIGMOID:.*]] = divf %[[ONE]], %[[ONEPLUS]]  : tile<64xf32>
+// CHECK: %[[ONEPLUS:.*]] = addf %[[EXP]], %[[ONE]]  : tile<64xf32>
+// CHECK: %[[SIGMOID:.*]] = divf %[[ONE]], %[[ONEPLUS]] rounding<full> : tile<64xf32>
 // CHECK: %[[SWISH:.*]] = mulf %[[SIGMOID]], %[[MUL1]]  : tile<64xf32>
 // CHECK: %[[PROD:.*]] = mulf %[[MUL0]], %[[SWISH]]  : tile<64xf32>
 // CHECK: %[[RESHAPE1:.*]] = reshape %[[SCALAR1]] : tile<f32> -> tile<1xf32>

@@ -13,55 +13,16 @@
 namespace mlir::nv_tensor_ir {
 namespace tensor_to_cuda_tile {
 
-static bool isLowPrecisionFloat(Type type) {
-  return type.isF16() || type.isBF16();
-}
-
-/// Build exp lowering. ExpOp supplies its policy; composite activations without
-/// a mode retain XLA's CUDA policy:
-/// - f32/f64 use the full libdevice-backed exp path.
-/// - f16/bf16 are computed with f32 approximate exp and rounded back.
+/// Build exp lowering with the given accuracy policy. ExpandOps widens
+/// unsupported operand types, including half-precision inputs to approx.
 Value buildExp(OpBuilder &rewriter, Location loc, Value tile,
-               Type resultElementType,
-               std::optional<ExpRoundingMode> roundingMode) {
-  ExpRoundingMode mode = roundingMode.value_or(
-      isLowPrecisionFloat(resultElementType) ? ExpRoundingMode::Approx
-                                             : ExpRoundingMode::Full);
+               ExpRoundingMode mode) {
   auto cudaMode = mode == ExpRoundingMode::Approx
                       ? cuda_tile::RoundingMode::APPROX
                       : cuda_tile::RoundingMode::FULL;
-  auto tileType = cast<ShapedType>(tile.getType());
-  if (isLowPrecisionFloat(resultElementType)) {
-    auto f32TileType =
-        tileType.clone(tileType.getShape(), rewriter.getF32Type());
-    Value f32Tile =
-        cuda_tile::FToFOp::create(rewriter, loc, f32TileType, tile,
-                                  cuda_tile::RoundingMode::NEAREST_EVEN);
-    Value exp = cuda_tile::ExpOp::create(rewriter, loc, f32Tile, cudaMode);
-    return cuda_tile::FToFOp::create(rewriter, loc, tileType, exp,
-                                     cuda_tile::RoundingMode::NEAREST_EVEN);
-  }
-
   return cuda_tile::ExpOp::create(rewriter, loc, tile, cudaMode);
 }
 
-/// Sigmoid computation builder (common).
-Value buildSigmoid(OpBuilder &rewriter, Value tile) {
-  ShapedType tileType = cast<ShapedType>(tile.getType());
-  Value oneTile = createConstant(rewriter, tile.getLoc(), tileType, 1.0);
-
-  // Compute exp(-x)
-  Value negX = cuda_tile::NegFOp::create(rewriter, tile.getLoc(), tile);
-  Value expNegX =
-      buildExp(rewriter, tile.getLoc(), negX, tileType.getElementType());
-
-  // Compute 1 / (1 + exp(-x))
-  auto roundingMode = cuda_tile::RoundingMode::NEAREST_EVEN;
-  Value onePlusExp = cuda_tile::AddFOp::create(rewriter, tile.getLoc(), oneTile,
-                                               expNegX, roundingMode);
-  return cuda_tile::DivFOp::create(rewriter, tile.getLoc(), oneTile, onePlusExp,
-                                   roundingMode);
-}
 //===----------------------------------------------------------------------===//
 // Erf and GELU operations
 //===----------------------------------------------------------------------===//
@@ -121,8 +82,7 @@ Value buildErfApprox(OpBuilder &rewriter, Location loc, Value tile) {
   Value xSquared =
       cuda_tile::MulFOp::create(rewriter, loc, absX, absX, roundingMode);
   Value negXSquared = cuda_tile::NegFOp::create(rewriter, loc, xSquared);
-  Value expTerm =
-      buildExp(rewriter, loc, negXSquared, tileType.getElementType());
+  Value expTerm = buildExp(rewriter, loc, negXSquared, ExpRoundingMode::Full);
   Value scaledExp = cuda_tile::MulFOp::create(rewriter, loc, polyTimesT,
                                               expTerm, roundingMode);
   Value positiveErf =
@@ -197,7 +157,7 @@ LogicalResult validatePointwiseOpLowerable(Operation *op) {
         }
         return success();
       })
-      .Case<ErfOp, GeluFwdOp>([&](auto typedOp) -> LogicalResult {
+      .Case<ErfOp>([&](ErfOp typedOp) -> LogicalResult {
         Type elementType = typedOp.getType().getElementType();
         if (!elementType.isF32() && !elementType.isF64()) {
           return typedOp.emitError("unsupported element type");

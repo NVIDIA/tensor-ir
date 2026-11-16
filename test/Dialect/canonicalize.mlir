@@ -649,3 +649,14 @@ nv_tensor_ir.graph @shape_cast_identity(%input: tensor<?x32xf32>) -> tensor<?x32
   %cast = shape_cast %input : tensor<?x32xf32> -> tensor<?x32xf32>
   results %cast : tensor<?x32xf32>
 }
+
+// -----
+
+// CHECK-LABEL: func.func @unit_reduce_compute_conversion(
+//  CHECK-SAME:    %[[X:[^:]+]]: tensor<1xf32>
+//       CHECK:   %[[R:.*]] = nv_tensor_ir.reduce(%[[X]]) <dimensions = [0], reduction_mode = <min>, compute_type = f16>
+//       CHECK:   return %[[R]] : tensor<1xf32>
+func.func @unit_reduce_compute_conversion(%x: tensor<1xf32>) -> tensor<1xf32> {
+  %r = nv_tensor_ir.reduce(%x) <dimensions = [0], reduction_mode = <min>, compute_type = f16> : tensor<1xf32> -> tensor<1xf32>
+  return %r : tensor<1xf32>
+}

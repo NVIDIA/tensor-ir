@@ -96,14 +96,13 @@ getResultType(Operation *op, const TypeConverter &typeConverter) {
   return type;
 }
 
-static bool isLowPrecisionFloat(Type type) {
-  return type.isF16() || type.isBF16();
-}
-
+/// Lowers floating-point division with CudaTile's `full` mode, which only f32
+/// provides. ExpandOps evaluates `nv_tensor_ir.div` on f16 and bf16 in f32;
+/// `arith.divf` in user-defined reduction bodies divides in f32 here.
 static LogicalResult lowerFloatingDiv(Operation *op, Value lhs, Value rhs,
                                       Type elementType,
                                       ConversionPatternRewriter &rewriter) {
-  if (isLowPrecisionFloat(elementType)) {
+  if (isa<Float16Type, BFloat16Type>(elementType)) {
     auto sourceType = cast<cuda_tile::TileType>(lhs.getType());
     auto f32Type = sourceType.clone(rewriter.getF32Type());
     Value convertedLhs =
@@ -318,9 +317,8 @@ public:
           return replaceUnary<cuda_tile::TanHOp>(op, input, rewriter);
         })
         .Case<ExpOp>([&](ExpOp exponential) {
-          rewriter.replaceOp(op,
-                             buildExp(rewriter, loc, input, resultElementType,
-                                      exponential.getRoundingMode()));
+          rewriter.replaceOp(op, buildExp(rewriter, loc, input,
+                                          exponential.getRoundingMode()));
           return success();
         })
         .Case<Exp2Op>([&](Exp2Op exp2) {
@@ -414,6 +412,7 @@ public:
           return success();
         })
         .Case<PowOp>([&](PowOp pow) {
+          Value lhs = operands[0];
           Value rhs = operands[1];
           Type exponentType = pow.getRhs().getType().getElementType();
           // fpowi interprets its exponent as signed.
@@ -424,12 +423,25 @@ public:
                                                               rhs);
               return success();
             }
+            // The fpowf fallback converts the exponent to float. Use at least
+            // f32 so that conversion cannot overflow or lose bits in half.
+            if (resultElementType.isF16() || resultElementType.isBF16()) {
+              auto f32Type = resultType.clone(rewriter.getF32Type());
+              lhs = cuda_tile::FToFOp::create(
+                  rewriter, loc, f32Type, lhs,
+                  cuda_tile::RoundingMode::NEAREST_EVEN);
+            }
             rhs = cuda_tile::IToFOp::create(
-                rewriter, loc, operands[0].getType(), rhs,
-                getSignedness(exponentType),
+                rewriter, loc, lhs.getType(), rhs, getSignedness(exponentType),
                 cuda_tile::RoundingMode::NEAREST_EVEN);
           }
-          rewriter.replaceOpWithNewOp<cuda_tile::FPowFOp>(op, operands[0], rhs);
+          Value power = cuda_tile::FPowFOp::create(rewriter, loc, lhs, rhs);
+          if (power.getType() != resultType) {
+            power = cuda_tile::FToFOp::create(
+                rewriter, loc, resultType, power,
+                cuda_tile::RoundingMode::NEAREST_EVEN);
+          }
+          rewriter.replaceOp(op, power);
           return success();
         })
         .Case<Atan2Op>([&](auto) -> LogicalResult {
@@ -511,32 +523,6 @@ public:
               op, zero, input, /*propagate_nan=*/true);
           return success();
         })
-        .Case<SigmoidFwdOp>([&](auto) {
-          rewriter.replaceOp(op, buildSigmoid(rewriter, input));
-          return success();
-        })
-        .Case<GeluApproxTanhFwdOp>([&](auto) {
-          rewriter.replaceOp(op, buildGeluApproxTanh(rewriter, loc, input));
-          return success();
-        })
-        .Case<SoftplusFwdOp>([&](SoftplusFwdOp activation) {
-          rewriter.replaceOp(
-              op, buildSoftplus(rewriter, loc, input,
-                                activation.getBeta().convertToDouble()));
-          return success();
-        })
-        .Case<SwishFwdOp>([&](SwishFwdOp activation) {
-          rewriter.replaceOp(
-              op, buildSwish(rewriter, loc, input,
-                             activation.getBeta().convertToDouble()));
-          return success();
-        })
-        .Case<EluFwdOp>([&](EluFwdOp activation) {
-          rewriter.replaceOp(op,
-                             buildElu(rewriter, loc, input,
-                                      activation.getBeta().convertToDouble()));
-          return success();
-        })
         .Case<ErfOp>([&](auto) {
           Value result;
           if (enableExperimentalCudaTileOps) {
@@ -545,11 +531,6 @@ public:
             result = buildErfApprox(rewriter, loc, input);
           }
           rewriter.replaceOp(op, result);
-          return success();
-        })
-        .Case<GeluFwdOp>([&](auto) {
-          rewriter.replaceOp(op, buildGelu(rewriter, loc, input,
-                                           enableExperimentalCudaTileOps));
           return success();
         })
         .Default([&](Operation *) {
@@ -710,102 +691,6 @@ private:
       return op.emitError("unsupported type conversion");
     }
     return success();
-  }
-
-  static Value buildGeluApproxTanh(OpBuilder &builder, Location loc,
-                                   Value input) {
-    auto type = cast<ShapedType>(input.getType());
-    auto rounding = cuda_tile::RoundingMode::NEAREST_EVEN;
-    Value scale =
-        createConstant(builder, loc, type, std::sqrt(2.0 / llvm::numbers::pi));
-    Value coefficient = createConstant(builder, loc, type, 0.044715);
-    Value one = createConstant(builder, loc, type, 1.0);
-    Value half = createConstant(builder, loc, type, 0.5);
-    Value square =
-        cuda_tile::MulFOp::create(builder, loc, input, input, rounding);
-    Value cube =
-        cuda_tile::MulFOp::create(builder, loc, square, input, rounding);
-    Value polynomial =
-        cuda_tile::MulFOp::create(builder, loc, coefficient, cube, rounding);
-    polynomial =
-        cuda_tile::AddFOp::create(builder, loc, input, polynomial, rounding);
-    polynomial =
-        cuda_tile::MulFOp::create(builder, loc, scale, polynomial, rounding);
-    polynomial = cuda_tile::TanHOp::create(builder, loc, polynomial);
-    polynomial =
-        cuda_tile::AddFOp::create(builder, loc, one, polynomial, rounding);
-    Value scaledInput =
-        cuda_tile::MulFOp::create(builder, loc, half, input, rounding);
-    return cuda_tile::MulFOp::create(builder, loc, scaledInput, polynomial,
-                                     rounding);
-  }
-
-  static Value buildSoftplus(OpBuilder &builder, Location loc, Value input,
-                             double beta) {
-    auto type = cast<ShapedType>(input.getType());
-    auto rounding = cuda_tile::RoundingMode::NEAREST_EVEN;
-    Value betaTile = createConstant(builder, loc, type, beta);
-    Value one = createConstant(builder, loc, type, 1.0);
-    Value inverseBeta = createConstant(builder, loc, type, 1.0 / beta);
-    Value scaled =
-        cuda_tile::MulFOp::create(builder, loc, input, betaTile, rounding);
-    Value exponent = buildExp(builder, loc, scaled, type.getElementType());
-    Value sum =
-        cuda_tile::AddFOp::create(builder, loc, one, exponent, rounding);
-    Value logarithm = cuda_tile::LogOp::create(builder, loc, sum);
-    return cuda_tile::MulFOp::create(builder, loc, inverseBeta, logarithm,
-                                     rounding);
-  }
-
-  static Value buildSwish(OpBuilder &builder, Location loc, Value input,
-                          double beta) {
-    auto type = cast<ShapedType>(input.getType());
-    auto rounding = cuda_tile::RoundingMode::NEAREST_EVEN;
-    Value betaTile = createConstant(builder, loc, type, beta);
-    Value scaled =
-        cuda_tile::MulFOp::create(builder, loc, input, betaTile, rounding);
-    Value sigmoid = buildSigmoid(builder, scaled);
-    return cuda_tile::MulFOp::create(builder, loc, input, sigmoid, rounding);
-  }
-
-  static Value buildElu(OpBuilder &builder, Location loc, Value input,
-                        double beta) {
-    auto type = cast<ShapedType>(input.getType());
-    auto rounding = cuda_tile::RoundingMode::NEAREST_EVEN;
-    Value zero = createConstant(builder, loc, type, 0.0);
-    Value one = createConstant(builder, loc, type, 1.0);
-    Value betaTile = createConstant(builder, loc, type, beta);
-    Value exponent = buildExp(builder, loc, input, type.getElementType());
-    Value shifted =
-        cuda_tile::SubFOp::create(builder, loc, exponent, one, rounding);
-    Value negative =
-        cuda_tile::MulFOp::create(builder, loc, shifted, betaTile, rounding);
-    Value positive = cuda_tile::CmpFOp::create(
-        builder, loc, cuda_tile::ComparisonPredicate::GREATER_THAN,
-        cuda_tile::ComparisonOrdering::ORDERED, input, zero);
-    return cuda_tile::SelectOp::create(builder, loc, positive, input, negative);
-  }
-
-  static Value buildGelu(OpBuilder &builder, Location loc, Value input,
-                         bool enableExperimentalCudaTileOps) {
-    auto type = cast<ShapedType>(input.getType());
-    auto rounding = cuda_tile::RoundingMode::NEAREST_EVEN;
-    Value sqrtTwo = createConstant(builder, loc, type, std::sqrt(2.0));
-    Value one = createConstant(builder, loc, type, 1.0);
-    Value half = createConstant(builder, loc, type, 0.5);
-    Value scaled =
-        cuda_tile::DivFOp::create(builder, loc, input, sqrtTwo, rounding);
-    Value erf;
-    if (enableExperimentalCudaTileOps) {
-    }
-    if (!erf) {
-      erf = buildErfApprox(builder, loc, scaled);
-    }
-    Value factor = cuda_tile::AddFOp::create(builder, loc, one, erf, rounding);
-    Value scaledInput =
-        cuda_tile::MulFOp::create(builder, loc, input, half, rounding);
-    return cuda_tile::MulFOp::create(builder, loc, scaledInput, factor,
-                                     rounding);
   }
 };
 

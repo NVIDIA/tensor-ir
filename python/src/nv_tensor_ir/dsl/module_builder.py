@@ -469,11 +469,17 @@ def _build_node(
         )
     elif node.kind == NodeKind.REDUCE:
         (operand,) = node.args
+        compute_type = node.kwargs["compute_type"]
         op = nv_tensor_ir.ReduceOp(
             result_type,
             values[operand],
             list(node.kwargs["dimensions"]),
             node.kwargs["mode"],
+            compute_type=(
+                ir.TypeAttr.get(_scalar_type(compute_type))
+                if compute_type is not None
+                else None
+            ),
             loc=loc,
         )
     elif node.kind == NodeKind.CMP:

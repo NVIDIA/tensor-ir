@@ -1170,3 +1170,19 @@ nv_tensor_ir.graph @invalid_cast(%input: tensor<2x32xf32>) -> tensor<2x32xf16> {
   %cast = shape_cast %input : tensor<2x32xf32> -> tensor<2x32xf16>
   results %cast : tensor<2x32xf16>
 }
+
+// -----
+
+nv_tensor_ir.graph @softplus_zero_beta(%input: tensor<8xf32>) -> tensor<8xf32> {
+  // expected-error @below {{'nv_tensor_ir.softplus_fwd' op requires a beta that is nonzero in the compute type}}
+  %result = softplus_fwd<beta = -0.0 : f32> %input : tensor<8xf32>
+  results %result : tensor<8xf32>
+}
+
+// -----
+
+nv_tensor_ir.graph @softplus_underflowing_beta(%input: tensor<8xf16>) -> tensor<8xf16> {
+  // expected-error @below {{'nv_tensor_ir.softplus_fwd' op requires a beta that is nonzero in the compute type}}
+  %result = softplus_fwd<beta = 1.0e-50 : f64> %input : tensor<8xf16>
+  results %result : tensor<8xf16>
+}

@@ -229,8 +229,10 @@ static StatusOr<llvm::SmallVector<char, 0>> assembleWithExecutable(
           ? Status::Ok()
           : processError("tileiras compilation", compile, stderrFile.path);
   if (remarkFilters) {
-    appendError(status, forwardOutput(stdoutFile.path, "-"));
-    // processError includes stderr on failure, avoiding duplicate diagnostics.
+    // Assembler output is diagnostic, so it goes to stderr and leaves stdout
+    // to the caller. processError includes stderr on failure, avoiding
+    // duplicate diagnostics.
+    appendError(status, forwardOutput(stdoutFile.path, ""));
     if (compile.exitCode == 0) {
       appendError(status, forwardOutput(stderrFile.path, ""));
     }

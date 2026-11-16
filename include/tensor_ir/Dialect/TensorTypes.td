@@ -36,6 +36,13 @@ def TensorIR_FloatTensor : TensorIR_TensorTypeOf<[TensorIR_Float]>;
 def TensorIR_BaseFloatTensor : TensorIR_TensorTypeOf<[F16, BF16, F32, F64]>;
 def TensorIR_FloatTensorLike : AnyTypeOf<[TensorIR_Float, TensorIR_FloatTensor]>;
 
+// Floating-point types with a compute type; see "Numerics" in the dialect
+// description. Other floating-point types are storage formats that only data
+// movement, conversion, and matmul accept.
+def TensorIR_ArithmeticFloat
+    : Type<CPred<"::mlir::nv_tensor_ir::isArithmeticFloatType($_self)">,
+           "f16, bf16, f32, f64, f8E4M3FN, or f8E5M2">;
+
 
 // Boolean Type (I1)
 def TensorIR_BoolTensor : TensorIR_TensorTypeOf<[I1]>;
@@ -53,6 +60,8 @@ def TensorIR_UnsignedIntTensor : TensorIR_TensorTypeOf<[I1, TensorIR_UnsignedInt
 
 def TensorIR_TensorElementType : AnyTypeOf<[TensorIR_Float, I1, TensorIR_Int]>;
 def TensorIR_TensorType : TensorIR_TensorTypeOf<[TensorIR_TensorElementType]>;
+def TensorIR_ArithmeticTensor
+    : TensorIR_TensorTypeOf<[TensorIR_ArithmeticFloat, I1, TensorIR_Int]>;
 def TensorIR_TensorLike : AnyTypeOf<[TensorIR_FloatTensorLike, TensorIR_BoolTensorLike, TensorIR_IntTensorLike]>;
 
 // Only graph transport accepts collections. Do not extend TensorIR_TensorType:

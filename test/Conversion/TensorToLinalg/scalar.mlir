@@ -8,31 +8,37 @@
 // RUN: tensor_ir-opt %s --split-input-file --tir-linalg-pipeline | FileCheck %s --check-prefix=LLVM --implicit-check-not=arith.flush_denormals
 
 // CHECK-LABEL: func.func @add_float(
-nv_tensor_ir.graph @add_float(%a: tensor<2xf32>, %b: tensor<2xf32>) -> tensor<2xf32> {
-  %r = add %a, %b : tensor<2xf32>
-  results %r : tensor<2xf32>
+nv_tensor_ir.graph @add_float(%a: tensor<2xf16>, %b: tensor<2xf16>) -> tensor<2xf16> {
+  %r = add %a, %b : tensor<2xf16>
+  results %r : tensor<2xf16>
 }
-// CHECK: arith.addf
+// CHECK-NOT: arith.extf
+// CHECK: arith.addf {{.*}} : f16
+// CHECK-NOT: arith.truncf
 // CHECK: linalg.yield
 
 // -----
 
 // CHECK-LABEL: func.func @sub_float(
-nv_tensor_ir.graph @sub_float(%a: tensor<2xf32>, %b: tensor<2xf32>) -> tensor<2xf32> {
-  %r = sub %a, %b : tensor<2xf32>
-  results %r : tensor<2xf32>
+nv_tensor_ir.graph @sub_float(%a: tensor<2xbf16>, %b: tensor<2xbf16>) -> tensor<2xbf16> {
+  %r = sub %a, %b : tensor<2xbf16>
+  results %r : tensor<2xbf16>
 }
-// CHECK: arith.subf
+// CHECK-NOT: arith.extf
+// CHECK: arith.subf {{.*}} : bf16
+// CHECK-NOT: arith.truncf
 // CHECK: linalg.yield
 
 // -----
 
 // CHECK-LABEL: func.func @mul_float(
-nv_tensor_ir.graph @mul_float(%a: tensor<2xf32>, %b: tensor<2xf32>) -> tensor<2xf32> {
-  %r = mul %a, %b : tensor<2xf32>
-  results %r : tensor<2xf32>
+nv_tensor_ir.graph @mul_float(%a: tensor<2xf16>, %b: tensor<2xf16>) -> tensor<2xf16> {
+  %r = mul %a, %b : tensor<2xf16>
+  results %r : tensor<2xf16>
 }
-// CHECK: arith.mulf
+// CHECK-NOT: arith.extf
+// CHECK: arith.mulf {{.*}} : f16
+// CHECK-NOT: arith.truncf
 // CHECK: linalg.yield
 
 // -----
@@ -58,21 +64,25 @@ nv_tensor_ir.graph @rem_float(%a: tensor<2xf32>, %b: tensor<2xf32>) -> tensor<2x
 // -----
 
 // CHECK-LABEL: func.func @min_float(
-nv_tensor_ir.graph @min_float(%a: tensor<2xf32>, %b: tensor<2xf32>) -> tensor<2xf32> {
-  %r = min %a, %b : tensor<2xf32>
-  results %r : tensor<2xf32>
+nv_tensor_ir.graph @min_float(%a: tensor<2xbf16>, %b: tensor<2xbf16>) -> tensor<2xbf16> {
+  %r = min %a, %b : tensor<2xbf16>
+  results %r : tensor<2xbf16>
 }
-// CHECK: arith.minimumf
+// CHECK-NOT: arith.extf
+// CHECK: arith.minimumf {{.*}} : bf16
+// CHECK-NOT: arith.truncf
 // CHECK: linalg.yield
 
 // -----
 
 // CHECK-LABEL: func.func @max_float(
-nv_tensor_ir.graph @max_float(%a: tensor<2xf32>, %b: tensor<2xf32>) -> tensor<2xf32> {
-  %r = max %a, %b : tensor<2xf32>
-  results %r : tensor<2xf32>
+nv_tensor_ir.graph @max_float(%a: tensor<2xf16>, %b: tensor<2xf16>) -> tensor<2xf16> {
+  %r = max %a, %b : tensor<2xf16>
+  results %r : tensor<2xf16>
 }
-// CHECK: arith.maximumf
+// CHECK-NOT: arith.extf
+// CHECK: arith.maximumf {{.*}} : f16
+// CHECK-NOT: arith.truncf
 // CHECK: linalg.yield
 
 // -----
@@ -88,11 +98,13 @@ nv_tensor_ir.graph @atan2_float(%a: tensor<2xf32>, %b: tensor<2xf32>) -> tensor<
 // -----
 
 // CHECK-LABEL: func.func @abs_float(
-nv_tensor_ir.graph @abs_float(%a: tensor<2xf32>) -> tensor<2xf32> {
-  %r = abs %a : tensor<2xf32>
-  results %r : tensor<2xf32>
+nv_tensor_ir.graph @abs_float(%a: tensor<2xf16>) -> tensor<2xf16> {
+  %r = abs %a : tensor<2xf16>
+  results %r : tensor<2xf16>
 }
-// CHECK: math.absf
+// CHECK-NOT: arith.extf
+// CHECK: math.absf {{.*}} : f16
+// CHECK-NOT: arith.truncf
 // CHECK: linalg.yield
 
 // -----
@@ -148,11 +160,13 @@ nv_tensor_ir.graph @log_float(%a: tensor<2xf32>) -> tensor<2xf32> {
 // -----
 
 // CHECK-LABEL: func.func @neg_float(
-nv_tensor_ir.graph @neg_float(%a: tensor<2xf32>) -> tensor<2xf32> {
-  %r = neg %a : tensor<2xf32>
-  results %r : tensor<2xf32>
+nv_tensor_ir.graph @neg_float(%a: tensor<2xbf16>) -> tensor<2xbf16> {
+  %r = neg %a : tensor<2xbf16>
+  results %r : tensor<2xbf16>
 }
-// CHECK: arith.negf
+// CHECK-NOT: arith.extf
+// CHECK: arith.negf {{.*}} : bf16
+// CHECK-NOT: arith.truncf
 // CHECK: linalg.yield
 
 // -----
@@ -208,14 +222,20 @@ nv_tensor_ir.graph @erf_float(%a: tensor<2xf32>) -> tensor<2xf32> {
 // -----
 
 // CHECK-LABEL: func.func @floor_modulo(
-nv_tensor_ir.graph @floor_modulo(%a: tensor<2xf32>, %b: tensor<2xf32>) -> tensor<2xf32> {
-  %r = mod %a, %b : tensor<2xf32>
-  results %r : tensor<2xf32>
+nv_tensor_ir.graph @floor_modulo(%a: tensor<2xf16>, %b: tensor<2xf16>) -> tensor<2xf16> {
+  %r = mod %a, %b : tensor<2xf16>
+  results %r : tensor<2xf16>
 }
-// CHECK: %[[Q:.*]] = arith.divf %[[A:.*]], %[[B:.*]] : f32
-// CHECK: %[[F:.*]] = math.floor %[[Q]] : f32
-// CHECK: %[[P:.*]] = arith.mulf %[[F]], %[[B]] : f32
-// CHECK: %[[R:.*]] = arith.subf %[[A]], %[[P]] : f32
+// CHECK-NOT: arith.extf
+// CHECK: %[[REM:.*]] = arith.remf %{{.*}}, %[[B:.*]] : f16
+// CHECK: arith.cmpf one, %[[REM]], %{{.*}} : f16
+// CHECK: arith.cmpf olt, %[[REM]], %{{.*}} : f16
+// CHECK: arith.cmpf olt, %[[B]], %{{.*}} : f16
+// CHECK: arith.xori
+// CHECK: %[[FIX:.*]] = arith.andi
+// CHECK: %[[SUM:.*]] = arith.addf %[[REM]], %[[B]] : f16
+// CHECK: %[[R:.*]] = arith.select %[[FIX]], %[[SUM]], %[[REM]] : f16
+// CHECK-NOT: arith.truncf
 // CHECK: linalg.yield %[[R]]
 
 // -----
@@ -343,11 +363,13 @@ nv_tensor_ir.graph @compare_oge(%a: tensor<2xf32>, %b: tensor<2xf32>) -> tensor<
 // -----
 
 // CHECK-LABEL: func.func @compare_olt(
-nv_tensor_ir.graph @compare_olt(%a: tensor<2xf32>, %b: tensor<2xf32>) -> tensor<2xi1> {
-  %r = cmp %a olt %b : tensor<2xf32>
+nv_tensor_ir.graph @compare_olt(%a: tensor<2xbf16>, %b: tensor<2xbf16>) -> tensor<2xi1> {
+  %r = cmp %a olt %b : tensor<2xbf16>
   results %r : tensor<2xi1>
 }
-// CHECK: arith.cmpf olt,
+// CHECK-NOT: arith.extf
+// CHECK: arith.cmpf olt, {{.*}} : bf16
+// CHECK-NOT: arith.truncf
 // CHECK: linalg.yield
 
 // -----
@@ -479,4 +501,22 @@ nv_tensor_ir.graph @ftz(%a: tensor<2xf32>, %b: tensor<2xf32>, %c: tensor<2xf32>)
   %0 = exp2 %a <ftz> : tensor<2xf32>
   %1 = fma %0, %b, %c <ftz> : tensor<2xf32>
   results %1 : tensor<2xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @pow_f16_ui32(
+//  CHECK-SAME:    %[[A:[^ ,:)]+]]: tensor<2xf16>, %[[B:[^ ,:)]+]]: tensor<2xi32>
+//       CHECK:   %[[RESULT:[^ ,:)]+]] = linalg.generic
+//  CHECK-SAME:    ins(%[[A]], %[[B]] : tensor<2xf16>, tensor<2xi32>)
+//       CHECK:     ^bb0(%[[X:[^ ,:)]+]]: f16, %[[Y:[^ ,:)]+]]: i32, %{{[^ ,:)]+}}: f16):
+//       CHECK:     %[[BASE:[^ ,:)]+]] = arith.extf %[[X]] : f16 to f32
+//       CHECK:     %[[EXPONENT:[^ ,:)]+]] = arith.uitofp %[[Y]] : i32 to f32
+//       CHECK:     %[[POWER:[^ ,:)]+]] = math.powf %[[BASE]], %[[EXPONENT]] : f32
+//       CHECK:     %[[NARROW:[^ ,:)]+]] = arith.truncf %[[POWER]] : f32 to f16
+//       CHECK:     linalg.yield %[[NARROW]] : f16
+//       CHECK:   return %[[RESULT]] : tensor<2xf16>
+nv_tensor_ir.graph @pow_f16_ui32(%a: tensor<2xf16>, %b: tensor<2xui32>) -> tensor<2xf16> {
+  %r = pow %a, %b : (tensor<2xf16>, tensor<2xui32>) -> tensor<2xf16>
+  results %r : tensor<2xf16>
 }

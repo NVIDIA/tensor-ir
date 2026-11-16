@@ -6,6 +6,7 @@
 
 #include "tensor_ir/Conversion/TensorToLinalg/TensorToLinalg.h"
 
+#include "tensor_ir/Analysis/ShapeOracle.h"
 #include "tensor_ir/Dialect/TensorIR.h" // IWYU pragma: keep
 
 #include "mlir/Analysis/TopologicalSortUtils.h"
@@ -122,24 +123,6 @@ static Value buildSigmoid(ScalarBuilder &scalar, Value input) {
   return scalar.sdiv(one, denominator);
 }
 
-static Value buildGeluApproxTanh(ScalarBuilder &scalar, Value input) {
-  Type type = input.getType();
-  Value half = scalar.constant(type, 0.5);
-  Value one = scalar.constant(type, 1.0);
-  Value coefficient = scalar.constant(type, 0.044715);
-  constexpr double kPi = 3.14159265358979323846;
-  Value scale = scalar.constant(type, std::sqrt(2.0 / kPi));
-  Value squared = scalar.mul(input, input);
-  Value cubed = scalar.mul(squared, input);
-  Value scaledCube = scalar.mul(coefficient, cubed);
-  Value polynomial = scalar.add(input, scaledCube);
-  Value scaledPolynomial = scalar.mul(scale, polynomial);
-  Value tanh = scalar.tanh(scaledPolynomial);
-  Value factor = scalar.add(one, tanh);
-  Value halfInput = scalar.mul(half, input);
-  return scalar.mul(halfInput, factor);
-}
-
 static Value buildSelectPositive(ScalarBuilder &scalar, Value input,
                                  Value positive, Value nonPositive) {
   Value zero = scalar.constant(input.getType(), 0);
@@ -198,6 +181,21 @@ static FailureOr<Value> buildPointwiseScalar(Operation *operation,
         return FailureOr<Value>(scalar.add(values[0], square));
       })
       .Case<ModOp>([&](auto) {
+        if (isa<FloatType>(resultType)) {
+          // The remainder is exact; only the sign correction rounds. For fp8,
+          // rounding the correction to f32 and then to fp8 equals rounding
+          // once, since f32 carries more than 2p + 2 significand bits.
+          Value zero = scalar.constant(resultType, 0);
+          Value remainder = scalar.srem(values[0], values[1]);
+          Value nonzero = scalar.scmp(Comparator::one, remainder, zero);
+          Value negative = scalar.scmp(Comparator::olt, remainder, zero);
+          Value rhsNegative = scalar.scmp(Comparator::olt, values[1], zero);
+          Value signsDiffer = scalar._xor(negative, rhsNegative);
+          Value needsCorrection = scalar._and(nonzero, signsDiffer);
+          Value corrected = scalar.add(remainder, values[1]);
+          return FailureOr<Value>(
+              scalar.select(needsCorrection, corrected, remainder));
+        }
         Value quotient = (scalar.*floorDiv)(values[0], values[1]);
         Value product = scalar.mul(quotient, values[1]);
         return FailureOr<Value>(scalar.sub(values[0], product));
@@ -277,23 +275,6 @@ static FailureOr<Value> buildPointwiseScalar(Operation *operation,
         Value zero = scalar.constant(resultType, 0);
         return FailureOr<Value>((scalar.*max)(zero, values[0]));
       })
-      .Case<SigmoidFwdOp>([&](auto) {
-        return FailureOr<Value>(buildSigmoid(scalar, values[0]));
-      })
-      .Case<GeluApproxTanhFwdOp>([&](auto) {
-        return FailureOr<Value>(buildGeluApproxTanh(scalar, values[0]));
-      })
-      .Case<GeluFwdOp>([&](auto) {
-        Value half = scalar.constant(resultType, 0.5);
-        Value one = scalar.constant(resultType, 1);
-        constexpr double kInverseSqrtTwo = 0.70710678118654752440;
-        Value invSqrtTwo = scalar.constant(resultType, kInverseSqrtTwo);
-        Value scaled = scalar.mul(values[0], invSqrtTwo);
-        Value erf = scalar.erf(scaled);
-        Value factor = scalar.add(one, erf);
-        Value halfInput = scalar.mul(half, values[0]);
-        return FailureOr<Value>(scalar.mul(halfInput, factor));
-      })
       .Case<ReluBwdOp>([&](auto) {
         Value zero = scalar.constant(resultType, 0);
         return FailureOr<Value>(
@@ -357,34 +338,6 @@ static FailureOr<Value> buildPointwiseScalar(Operation *operation,
         Value derivative = scalar.mul(half, derivativeSum);
         return FailureOr<Value>(scalar.mul(values[1], derivative));
       })
-      .Case<SoftplusFwdOp>([&](SoftplusFwdOp op) {
-        double betaValue = op.getBeta().convertToDouble();
-        Value one = scalar.constant(resultType, 1);
-        Value beta = scalar.constant(resultType, betaValue);
-        Value scaled = scalar.mul(beta, values[0]);
-        Value exp = scalar.exp(scaled);
-        Value onePlusExp = scalar.add(one, exp);
-        Value log = scalar.log(onePlusExp);
-        Value inverseBeta = scalar.constant(resultType, 1.0 / betaValue);
-        return FailureOr<Value>(scalar.mul(inverseBeta, log));
-      })
-      .Case<SwishFwdOp>([&](SwishFwdOp op) {
-        Value beta =
-            scalar.constant(resultType, op.getBeta().convertToDouble());
-        Value betaInput = scalar.mul(beta, values[0]);
-        Value sigmoid = buildSigmoid(scalar, betaInput);
-        return FailureOr<Value>(scalar.mul(values[0], sigmoid));
-      })
-      .Case<EluFwdOp>([&](EluFwdOp op) {
-        Value one = scalar.constant(resultType, 1);
-        Value beta =
-            scalar.constant(resultType, op.getBeta().convertToDouble());
-        Value exp = scalar.exp(values[0]);
-        Value expMinusOne = scalar.sub(exp, one);
-        Value negative = scalar.mul(beta, expMinusOne);
-        return FailureOr<Value>(
-            buildSelectPositive(scalar, values[0], values[0], negative));
-      })
       .Case<SoftplusBwdOp>([&](SoftplusBwdOp op) {
         Value beta =
             scalar.constant(resultType, op.getBeta().convertToDouble());
@@ -435,6 +388,59 @@ static Value createParallelGeneric(
   return generic.getResult(0);
 }
 
+/// Supplies the extents of dynamic splats in the graph body that omit them,
+/// computed from graph arguments.
+static LogicalResult materializeOmittedSplatSizes(GraphOp graph) {
+  SmallVector<SplatOp> splats;
+  for (auto op : graph.getBody()->getOps<SplatOp>()) {
+    if (!op.getType().hasStaticShape() && op.getDynamicSizes().empty()) {
+      splats.push_back(op);
+    }
+  }
+  if (splats.empty()) {
+    return success();
+  }
+
+  ShapeOracle oracle(graph);
+  if (failed(oracle.verify())) {
+    return failure();
+  }
+  SmallVector<SmallVector<PolyExpr>> shapes;
+  for (SplatOp op : splats) {
+    FailureOr<SmallVector<PolyExpr>> shape = oracle.getShape(op.getResult());
+    if (failed(shape)) {
+      return op.emitOpError("cannot determine the result extents");
+    }
+    shapes.push_back(std::move(*shape));
+  }
+
+  // Materialization only inserts computations of graph arguments, so the
+  // oracle stays valid until every splat has its sizes.
+  OpBuilder builder = OpBuilder::atBlockBegin(graph.getBody());
+  MaterializationCache cache;
+  SmallVector<SmallVector<Value>> sizes;
+  for (auto [op, shape] : llvm::zip_equal(splats, shapes)) {
+    SmallVector<Value> &opSizes = sizes.emplace_back();
+    for (auto [dim, extent] : llvm::enumerate(shape)) {
+      if (!op.getType().isDynamicDim(dim)) {
+        continue;
+      }
+      FailureOr<OpFoldResult> size =
+          oracle.materialize(builder, op.getLoc(), extent, cache);
+      if (failed(size)) {
+        return op.emitOpError() << "cannot express dimension " << dim
+                                << " using graph arguments";
+      }
+      opSizes.push_back(
+          getValueOrCreateConstantIndexOp(builder, op.getLoc(), *size));
+    }
+  }
+  for (auto [op, opSizes] : llvm::zip_equal(splats, sizes)) {
+    op.getDynamicSizesMutable().assign(opSizes);
+  }
+  return success();
+}
+
 namespace {
 template <typename OpTy>
 class PointwiseOpConversion : public OpConversionPattern<OpTy> {
@@ -454,20 +460,47 @@ public:
             op, "unsigned integer pow supports input widths up to 32 bits");
       }
     }
+    Type elementType = getElementTypeOrSelf(op->getOperand(0).getType());
+    if (elementType != getEvaluationElementType(op.getOperation())) {
+      return rewriter.notifyMatchFailure(
+          op, "requires tir-expand-ops to materialize the evaluation type");
+    }
     SmallVector<Value> inputs(adaptor.getOperands());
     Value empty = createEmptyTensor(
         rewriter, op.getLoc(), resultType,
         op.getMixedResultSizes(rewriter, inputs, /*resultNumber=*/0));
 
+    // Creating the destination does not change the source op or its types.
+    Type evaluationType = elementType;
+    if (auto power = dyn_cast<PowOp>(op.getOperation());
+        power && isa<FloatType>(elementType) &&
+        isa<IntegerType>(power.getRhs().getType().getElementType())) {
+      // math.powf requires a floating exponent. Convert it in at least f32
+      // so a large integer does not overflow or lose bits in half precision.
+      evaluationType = getComputeElementType(elementType);
+    }
+    Type resultElementType =
+        cast<RankedTensorType>(op->getResult(0).getType()).getElementType();
+    Type scalarResultType =
+        resultElementType == elementType ? evaluationType : resultElementType;
     Value result = createParallelGeneric(
         rewriter, op.getLoc(), inputs, empty,
-        [&](OpBuilder &builder, Location loc, ValueRange args) {
+        [&](OpBuilder &builder, Location loc, ValueRange args) -> Value {
+          SmallVector<Value> scalarArgs;
+          for (Value arg : args) {
+            if (arg.getType() == elementType && evaluationType != elementType) {
+              arg = arith::ExtFOp::create(builder, loc, evaluationType, arg);
+            }
+            scalarArgs.push_back(arg);
+          }
           FailureOr<Value> scalar = buildPointwiseScalar(
-              op.getOperation(), args, builder, loc,
-              cast<RankedTensorType>(op->getResult(0).getType())
-                  .getElementType());
+              op.getOperation(), scalarArgs, builder, loc, scalarResultType);
           assert(succeeded(scalar) && "registered pointwise op must lower");
-          return *scalar;
+          if (scalarResultType == resultElementType) {
+            return *scalar;
+          }
+          return arith::TruncFOp::create(builder, loc, resultElementType,
+                                         *scalar);
         });
     rewriter.replaceOp(op, result);
     return success();
@@ -866,6 +899,12 @@ public:
     }
     Type sourceType =
         cast<RankedTensorType>(op->getResult(0).getType()).getElementType();
+    if (builtin &&
+        (builtin.getInput().getType().getElementType() != sourceType ||
+         getEvaluationElementType(builtin) != sourceType)) {
+      return rewriter.notifyMatchFailure(
+          op, "requires tir-expand-ops to materialize the compute type");
+    }
     if (mode == ReductionMode::norm2 &&
         !isa<FloatType>(cast<RankedTensorType>(operands.front().getType())
                             .getElementType())) {
@@ -1036,14 +1075,13 @@ public:
 
 using SupportedPointwiseOps =
     std::tuple<AbsOp, AddOp, AddSquareOp, Atan2Op, BinarySelectOp, CeilOp,
-               CmpOp, CosOp, CoshOp, DivOp, EluBwdOp, EluFwdOp, ErfOp, ExpOp,
-               Exp2Op, FloorOp, FmaOp, GeluApproxTanhBwdOp, GeluApproxTanhFwdOp,
-               GeluBwdOp, GeluFwdOp, LogOp, Log2Op, AndOp, LogicalNotOp, OrOp,
-               MaxOp, MinOp, ModOp, MulOp, MulHighOp, NegOp, NegIOp, PowOp,
-               ReciprocalOp, ReluBwdOp, ReluFwdOp, RemOp, RsqrtOp, SigmoidBwdOp,
-               SigmoidFwdOp, SinOp, SinhOp, SoftplusBwdOp, SoftplusFwdOp,
-               SqrtOp, SubOp, SwishBwdOp, SwishFwdOp, TanOp, TanhBwdOp,
-               TanhFwdOp, ConvertOp, XorOp, ShiftLeftOp, ShiftRightOp>;
+               CmpOp, CosOp, CoshOp, DivOp, EluBwdOp, ErfOp, ExpOp, Exp2Op,
+               FloorOp, FmaOp, GeluApproxTanhBwdOp, GeluBwdOp, LogOp, Log2Op,
+               AndOp, LogicalNotOp, OrOp, MaxOp, MinOp, ModOp, MulOp, MulHighOp,
+               NegOp, NegIOp, PowOp, ReciprocalOp, ReluBwdOp, ReluFwdOp, RemOp,
+               RsqrtOp, SigmoidBwdOp, SinOp, SinhOp, SoftplusBwdOp, SqrtOp,
+               SubOp, SwishBwdOp, TanOp, TanhBwdOp, TanhFwdOp, ConvertOp, XorOp,
+               ShiftLeftOp, ShiftRightOp>;
 
 template <typename... OpTys>
 void addPointwisePatterns(RewritePatternSet &patterns,
@@ -1065,6 +1103,11 @@ public:
   using TensorToLinalgConversionPassBase::TensorToLinalgConversionPassBase;
 
   void runOnOperation() override {
+    for (auto graph : getOperation().getOps<GraphOp>()) {
+      if (failed(materializeOmittedSplatSizes(graph))) {
+        return signalPassFailure();
+      }
+    }
     WalkResult result = getOperation()->walk([&](DynamicDimsOpInterface op) {
       return failed(nv_tensor_ir::detail::verifyDynamicDimsOpInterface(
                  op.getOperation()))
@@ -1104,6 +1147,9 @@ public:
                         ReduceUDOp>();
     markPointwiseOpsIllegal(target,
                             static_cast<SupportedPointwiseOps *>(nullptr));
+    // tir-expand-ops expands composite operations.
+    target.addIllegalOp<EluFwdOp, ExpM1Op, GeluApproxTanhFwdOp, GeluFwdOp,
+                        Log1POp, SigmoidFwdOp, SoftplusFwdOp, SwishFwdOp>();
 
     RewritePatternSet patterns(context);
     patterns.add<GraphOpConversion, ResultsOpConversion, ConstantOpConversion,

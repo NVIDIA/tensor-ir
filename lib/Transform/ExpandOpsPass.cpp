@@ -6,6 +6,12 @@
 
 #include "mlir/Transforms/WalkPatternRewriteDriver.h"
 
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/Support/MathExtras.h"
+
+#include <cmath>
+
 #define DEBUG_TYPE "expand-ops"
 
 #include "tensor_ir/Transform/Passes.h"
@@ -18,8 +24,387 @@ namespace mlir::nv_tensor_ir {
 
 } // namespace mlir::nv_tensor_ir
 
-namespace mlir::nv_tensor_ir {
+using namespace mlir;
+using namespace mlir::nv_tensor_ir;
+
+/// Create a splat floating-point TensorIR constant with the type of `like`.
+/// Dynamic splats omit their extents; consumers derive them from the iteration
+/// space.
+static Value createConstant(OpBuilder &rewriter, Location loc, Value like,
+                            APFloat value) {
+  auto type = cast<RankedTensorType>(like.getType());
+  auto elementType = cast<FloatType>(type.getElementType());
+  bool losesInfo;
+  value.convert(elementType.getFloatSemantics(), APFloat::rmNearestTiesToEven,
+                &losesInfo);
+  auto scalarAttr = rewriter.getFloatAttr(elementType, value);
+  if (type.hasStaticShape()) {
+    return ConstantOp::create(rewriter, loc,
+                              DenseElementsAttr::get(type, scalarAttr));
+  }
+  Value scalar = ConstantOp::create(rewriter, loc, scalarAttr);
+  return SplatOp::create(rewriter, loc, type, scalar, ValueRange{});
+}
+
+/// Replace the unary `op` with `expand(input, expMode)`, where `input` is the
+/// operand converted to the compute type of its element type. The result
+/// rounds once to the element type. When the compute type is wider, `expMode`
+/// is `approx`, matching the CUDA exp policy for f16 and bf16; otherwise it
+/// is `full`.
+static LogicalResult expandInComputeType(
+    Operation *op, PatternRewriter &rewriter,
+    function_ref<Value(Value input, ExpRoundingMode expMode)> expand) {
+  Type elementType = getElementTypeOrSelf(op->getResult(0).getType());
+  Type computeType = getComputeElementType(elementType);
+  bool promote = computeType != elementType;
+  Value input = op->getOperand(0);
+  if (promote) {
+    input = ConvertOp::create(rewriter, op->getLoc(), input, computeType);
+  }
+  Value result =
+      expand(input, promote ? ExpRoundingMode::Approx : ExpRoundingMode::Full);
+  if (promote) {
+    result = ConvertOp::create(rewriter, op->getLoc(), result, elementType);
+  }
+  rewriter.replaceOp(op, result);
+  return success();
+}
+
+/// Returns log(1 + input) with Kahan's method:
+///   u = 1 + x; select(u == inf, u, select(u == 1, x, log(u) * (x / (u - 1))))
+/// The `u == inf` case is needed since x / (u - 1) = inf / inf = NaN.
+static Value buildLog1p(PatternRewriter &rewriter, Location loc, Value input) {
+  auto boolType =
+      cast<RankedTensorType>(input.getType()).clone(rewriter.getI1Type());
+  auto oeq = ComparatorAttr::get(rewriter.getContext(), Comparator::oeq);
+  Value one = createConstant(rewriter, loc, input, APFloat(1.0));
+  Value u = AddOp::create(rewriter, loc, input, one);
+  Value uMinusOne = SubOp::create(rewriter, loc, u, one);
+  Value rhs = DivOp::create(rewriter, loc, input, uMinusOne);
+  Value lhs = LogOp::create(rewriter, loc, u);
+  Value log1pApprox = MulOp::create(rewriter, loc, lhs, rhs);
+  Value isOne = CmpOp::create(rewriter, loc, boolType, oeq, u, one);
+  Value approx =
+      BinarySelectOp::create(rewriter, loc, isOne, input, log1pApprox);
+  Value inf = createConstant(rewriter, loc, input,
+                             APFloat::getInf(APFloat::IEEEdouble()));
+  Value isInf = CmpOp::create(rewriter, loc, boolType, oeq, u, inf);
+  return BinarySelectOp::create(rewriter, loc, isInf, u, approx);
+}
+
+/// Returns `select(condition > 0, positive, nonPositive)`.
+static Value selectPositive(PatternRewriter &rewriter, Location loc,
+                            Value condition, Value positive,
+                            Value nonPositive) {
+  Value zero = createConstant(rewriter, loc, condition, APFloat(0.0));
+  auto predicate = ComparatorAttr::get(rewriter.getContext(), Comparator::ogt);
+  auto boolType =
+      cast<RankedTensorType>(condition.getType()).clone(rewriter.getI1Type());
+  Value isPositive =
+      CmpOp::create(rewriter, loc, boolType, predicate, condition, zero);
+  return BinarySelectOp::create(rewriter, loc, isPositive, positive,
+                                nonPositive);
+}
+
 namespace {
+class ExpandElu : public OpRewritePattern<EluFwdOp> {
+public:
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(EluFwdOp op,
+                                PatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    double betaValue = op.getBeta().convertToDouble();
+    return expandInComputeType(
+        op, rewriter, [&](Value input, ExpRoundingMode) -> Value {
+          // expm1(x) = 2t / (1 - t) with t = tanh(x / 2). For x <= 0, 1 - t
+          // does not cancel, so the result stays accurate near zero.
+          Value half = createConstant(rewriter, loc, input, APFloat(0.5));
+          Value halfInput = MulOp::create(rewriter, loc, half, input);
+          Value t = TanhFwdOp::create(rewriter, loc, halfInput);
+          Value twiceT = AddOp::create(rewriter, loc, t, t);
+          Value one = createConstant(rewriter, loc, input, APFloat(1.0));
+          Value denominator = SubOp::create(rewriter, loc, one, t);
+          Value negative = DivOp::create(rewriter, loc, twiceT, denominator);
+          if (betaValue != 1.0) {
+            Value beta =
+                createConstant(rewriter, loc, input, APFloat(betaValue));
+            negative = MulOp::create(rewriter, loc, beta, negative);
+          }
+          return selectPositive(rewriter, loc, input, input, negative);
+        });
+  }
+};
+
+class ExpandSigmoid : public OpRewritePattern<SigmoidFwdOp> {
+public:
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(SigmoidFwdOp op,
+                                PatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    return expandInComputeType(
+        op, rewriter, [&](Value input, ExpRoundingMode expMode) -> Value {
+          Value negative = NegOp::create(rewriter, loc, input);
+          Value exponent = ExpOp::create(rewriter, loc, negative, expMode);
+          Value one = createConstant(rewriter, loc, input, APFloat(1.0));
+          Value denominator = AddOp::create(rewriter, loc, one, exponent);
+          return DivOp::create(rewriter, loc, one, denominator);
+        });
+  }
+};
+
+class ExpandSwish : public OpRewritePattern<SwishFwdOp> {
+public:
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(SwishFwdOp op,
+                                PatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    double betaValue = op.getBeta().convertToDouble();
+    return expandInComputeType(
+        op, rewriter, [&](Value input, ExpRoundingMode expMode) -> Value {
+          Value beta = createConstant(rewriter, loc, input, APFloat(betaValue));
+          Value scaled = MulOp::create(rewriter, loc, beta, input);
+          Value negative = NegOp::create(rewriter, loc, scaled);
+          Value exponent = ExpOp::create(rewriter, loc, negative, expMode);
+          Value one = createConstant(rewriter, loc, input, APFloat(1.0));
+          Value denominator = AddOp::create(rewriter, loc, one, exponent);
+          return DivOp::create(rewriter, loc, input, denominator);
+        });
+  }
+};
+
+class ExpandSoftplus : public OpRewritePattern<SoftplusFwdOp> {
+public:
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(SoftplusFwdOp op,
+                                PatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    double betaValue = op.getBeta().convertToDouble();
+    return expandInComputeType(
+        op, rewriter, [&](Value input, ExpRoundingMode expMode) -> Value {
+          // softplus(x) = (max(z, 0) + log1p(exp(-|z|))) / beta, z = beta * x.
+          // The exponential argument is nonpositive, so it cannot overflow.
+          Value beta = createConstant(rewriter, loc, input, APFloat(betaValue));
+          Value scaled = MulOp::create(rewriter, loc, beta, input);
+          Value magnitude = AbsOp::create(rewriter, loc, scaled);
+          Value negative = NegOp::create(rewriter, loc, magnitude);
+          Value exponent = ExpOp::create(rewriter, loc, negative, expMode);
+          Value logarithm = buildLog1p(rewriter, loc, exponent);
+          Value correction = DivOp::create(rewriter, loc, logarithm, beta);
+          // Select x rather than max(z, 0) / beta, which overflows when z does.
+          Value zero = createConstant(rewriter, loc, input, APFloat(0.0));
+          Value linear = selectPositive(rewriter, loc, scaled, input, zero);
+          return AddOp::create(rewriter, loc, linear, correction);
+        });
+  }
+};
+
+class ExpandGelu : public OpRewritePattern<GeluFwdOp> {
+public:
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(GeluFwdOp op,
+                                PatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    return expandInComputeType(
+        op, rewriter, [&](Value input, ExpRoundingMode) -> Value {
+          // gelu(x) = 0.5 * x * (1 + erf(x / sqrt(2)))
+          Value sqrtTwo =
+              createConstant(rewriter, loc, input, APFloat(std::sqrt(2.0)));
+          Value scaled = DivOp::create(rewriter, loc, input, sqrtTwo);
+          Value erf = ErfOp::create(rewriter, loc, scaled);
+          Value one = createConstant(rewriter, loc, input, APFloat(1.0));
+          Value factor = AddOp::create(rewriter, loc, one, erf);
+          Value half = createConstant(rewriter, loc, input, APFloat(0.5));
+          Value halfInput = MulOp::create(rewriter, loc, half, input);
+          return MulOp::create(rewriter, loc, halfInput, factor);
+        });
+  }
+};
+
+class ExpandGeluApproxTanh : public OpRewritePattern<GeluApproxTanhFwdOp> {
+public:
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(GeluApproxTanhFwdOp op,
+                                PatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    return expandInComputeType(
+        op, rewriter, [&](Value input, ExpRoundingMode) -> Value {
+          Value scale =
+              createConstant(rewriter, loc, input,
+                             APFloat(std::sqrt(2.0 / llvm::numbers::pi)));
+          Value coefficient =
+              createConstant(rewriter, loc, input, APFloat(0.044715));
+          Value one = createConstant(rewriter, loc, input, APFloat(1.0));
+          Value half = createConstant(rewriter, loc, input, APFloat(0.5));
+          Value square = MulOp::create(rewriter, loc, input, input);
+          Value cube = MulOp::create(rewriter, loc, square, input);
+          Value polynomial = MulOp::create(rewriter, loc, coefficient, cube);
+          polynomial = AddOp::create(rewriter, loc, input, polynomial);
+          polynomial = MulOp::create(rewriter, loc, scale, polynomial);
+          polynomial = TanhFwdOp::create(rewriter, loc, polynomial);
+          polynomial = AddOp::create(rewriter, loc, one, polynomial);
+          Value scaledInput = MulOp::create(rewriter, loc, half, input);
+          return MulOp::create(rewriter, loc, scaledInput, polynomial);
+        });
+  }
+};
+
+class ExpandLog1p : public OpRewritePattern<Log1POp> {
+public:
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(Log1POp op,
+                                PatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    return expandInComputeType(op, rewriter,
+                               [&](Value input, ExpRoundingMode) -> Value {
+                                 return buildLog1p(rewriter, loc, input);
+                               });
+  }
+};
+
+class ExpandExpm1 : public OpRewritePattern<ExpM1Op> {
+public:
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(ExpM1Op op,
+                                PatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    return expandInComputeType(
+        op, rewriter, [&](Value input, ExpRoundingMode) -> Value {
+          // Kahan's method: u = exp(x);
+          //   select(u == inf, u, select(u == 1, x,
+          //          select(u - 1 == -1, -1, (u - 1) * (x / log(u)))))
+          // The `u == inf` case is needed since x / log(u) = inf / inf = NaN.
+          auto boolType = cast<RankedTensorType>(input.getType())
+                              .clone(rewriter.getI1Type());
+          auto oeq =
+              ComparatorAttr::get(rewriter.getContext(), Comparator::oeq);
+          Value one = createConstant(rewriter, loc, input, APFloat(1.0));
+          Value minusOne = createConstant(rewriter, loc, input, APFloat(-1.0));
+          Value u = ExpOp::create(rewriter, loc, input);
+          Value logU = LogOp::create(rewriter, loc, u);
+          Value rhs = DivOp::create(rewriter, loc, input, logU);
+          Value um1 = SubOp::create(rewriter, loc, u, one);
+          Value approx0 = MulOp::create(rewriter, loc, um1, rhs);
+          Value isMinusOne =
+              CmpOp::create(rewriter, loc, boolType, oeq, um1, minusOne);
+          Value approx1 = BinarySelectOp::create(rewriter, loc, isMinusOne,
+                                                 minusOne, approx0);
+          Value isOne = CmpOp::create(rewriter, loc, boolType, oeq, u, one);
+          Value approx2 =
+              BinarySelectOp::create(rewriter, loc, isOne, input, approx1);
+          Value inf = createConstant(rewriter, loc, input,
+                                     APFloat::getInf(APFloat::IEEEdouble()));
+          Value isInf = CmpOp::create(rewriter, loc, boolType, oeq, u, inf);
+          return BinarySelectOp::create(rewriter, loc, isInf, u, approx2);
+        });
+  }
+};
+
+/// Promotes composite evaluation and legalizes unsupported CudaTile operand
+/// types and accuracy modes. Primitive arithmetic keeps its element type
+/// whenever CudaTile supports it.
+class PromotePointwise : public OpTraitRewritePattern<OpTrait::Elementwise> {
+public:
+  using OpTraitRewritePattern::OpTraitRewritePattern;
+
+  LogicalResult matchAndRewrite(Operation *op,
+                                PatternRewriter &rewriter) const override {
+    if (op->getName().getDialectNamespace() !=
+            TensorIRDialect::getDialectNamespace() ||
+        op->getNumOperands() == 0 ||
+        isa<BinarySelectOp, ConvertOp, ShapeCastOp>(op)) {
+      return rewriter.notifyMatchFailure(op, "expected TensorIR arithmetic");
+    }
+    Type elementType = getElementTypeOrSelf(op->getOperand(0).getType());
+    Type evaluationType = getCudaTileEvaluationType(op);
+    if (isa<DivOp>(op) && (elementType.isF16() || elementType.isBF16())) {
+      // div.full requires f32. CUDA Tile conversion also widens divisions
+      // that later passes create.
+      evaluationType = rewriter.getF32Type();
+    }
+    if (evaluationType == elementType) {
+      return rewriter.notifyMatchFailure(op, "element type is supported");
+    }
+
+    SmallVector<Type> resultTypes;
+    for (Type type : op->getResultTypes()) {
+      auto tensorType = cast<RankedTensorType>(type);
+      resultTypes.push_back(tensorType.getElementType() == elementType
+                                ? tensorType.clone(evaluationType)
+                                : tensorType);
+    }
+    OperationState state(op->getLoc(), op->getName());
+    state.addTypes(resultTypes);
+    state.addAttributes(op->getDiscardableAttrDictionary().getValue());
+    state.propertiesAttr = op->getPropertiesAsAttribute();
+    DenseMap<Value, Value> promotedOperands;
+    for (Value operand : op->getOperands()) {
+      if (getElementTypeOrSelf(operand.getType()) != elementType) {
+        state.addOperands(operand);
+        continue;
+      }
+      Value &promoted = promotedOperands[operand];
+      if (!promoted) {
+        promoted =
+            ConvertOp::create(rewriter, op->getLoc(), operand, evaluationType);
+      }
+      state.addOperands(promoted);
+    }
+    Operation *promoted = rewriter.create(state);
+    SmallVector<Value> results(promoted->getResults());
+    // Only new sibling ops have been created; the original result types are
+    // unchanged until the replacement below.
+    for (auto [result, originalType] :
+         llvm::zip_equal(MutableArrayRef(results), op->getResultTypes())) {
+      if (result.getType() != originalType) {
+        result = ConvertOp::create(rewriter, op->getLoc(), result, elementType);
+      }
+    }
+    rewriter.replaceOp(op, results);
+    return success();
+  }
+};
+
+/// Materializes the reduction's compute type before tiling. Exact fp8 extrema
+/// widen to f16 for CudaTile support.
+class PromoteReduction : public OpRewritePattern<ReduceOp> {
+public:
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(ReduceOp op,
+                                PatternRewriter &rewriter) const override {
+    Type inputType = op.getInput().getType().getElementType();
+    Type resultType = op.getType().getElementType();
+    Type computeType = getCudaTileEvaluationType(op);
+    if (computeType == inputType && computeType == resultType) {
+      return rewriter.notifyMatchFailure(op, "already in the compute type");
+    }
+    Location loc = op.getLoc();
+    Value input = op.getInput();
+    if (inputType != computeType) {
+      input = ConvertOp::create(rewriter, loc, input, computeType);
+    }
+    // New sibling operations do not change the source reduction or its types.
+    rewriter.modifyOpInPlace(op, [&] {
+      op.getInputMutable().assign(input);
+      op.getResult().setType(op.getType().clone(computeType));
+    });
+    if (computeType != resultType) {
+      rewriter.setInsertionPointAfter(op);
+      auto result =
+          ConvertOp::create(rewriter, loc, op.getResult(), resultType);
+      rewriter.replaceAllUsesExcept(op.getResult(), result, result);
+    }
+    return success();
+  }
+};
 
 /// Rewrites a matmul whose result type CudaTile does not support for its input
 /// types. Tensor IR must follow the CudaTile rules, but we want to accept
@@ -90,148 +475,22 @@ private:
   bool &errorFlag;
 };
 
-/// Create a splat floating-point TensorIR constant of the given type.
-Value createConstant(OpBuilder &rewriter, Location loc, RankedTensorType type,
-                     const APFloat value) {
-  auto scalarAttr = rewriter.getFloatAttr(type.getElementType(), value);
-  auto denseAttr = DenseElementsAttr::get(type, scalarAttr);
-  return ConstantOp::create(rewriter, loc, denseAttr);
-}
-
-struct FloatConstants {
-  FloatConstants(FloatType type) : fltSem(type.getFloatSemantics()) {}
-
-  const llvm::fltSemantics &fltSem;
-  APFloat inf = APFloat::getInf(fltSem);
-  APFloat one = APFloat::getOne(fltSem, /*negative=*/false);
-  APFloat negOne = APFloat::getOne(fltSem, /*negative=*/true);
-};
-
-class Log1pOpPattern : public OpRewritePattern<Log1POp> {
-public:
-  Log1pOpPattern(MLIRContext *ctx, bool &errorFlag)
-      : OpRewritePattern<Log1POp>(ctx, 1), errorFlag(errorFlag) {}
-
-  llvm::LogicalResult
-  matchAndRewrite(Log1POp op, mlir::PatternRewriter &rewriter) const override {
-    Location loc = op.getLoc();
-
-    auto resultType = cast<RankedTensorType>(op.getResult().getType());
-    if (!resultType.hasStaticShape()) {
-      op.emitError("dynamic result shapes are not supported");
-      errorFlag = true;
-      return failure();
-    }
-
-    if (!resultType.getElementType().isFloat()) {
-      op.emitError("non-float element types are not supported");
-      errorFlag = true;
-      return failure();
-    }
-
-    auto boolType = resultType.clone(rewriter.getI1Type());
-    Value input = op.getOperand();
-    auto cst = FloatConstants(cast<FloatType>(resultType.getElementType()));
-    auto oeq = ComparatorAttr::get(getContext(), Comparator::oeq);
-
-    // Implements Kahan's method for log(1 + x)
-    // Check if rounded sum of `1 + x` is equal to 1. Use `x` if yes, otherwise
-    // use the computed approximation
-    // log1p(x): u = 1 + x;
-    //   select(u == inf, u, select(u == 1, x, log(u) * (x / (u - 1))))
-    // The `u == inf` case is needed since x / (u - 1) = inf / inf = NaN.
-    Value one = createConstant(rewriter, loc, resultType, cst.one);
-    Value u = AddOp::create(rewriter, loc, input, one);
-    Value uMinusOne = SubOp::create(rewriter, loc, u, one);
-    Value rhs = DivOp::create(rewriter, loc, input, uMinusOne);
-    Value lhs = LogOp::create(rewriter, loc, u);
-    Value log1pApprox = MulOp::create(rewriter, loc, lhs, rhs);
-    Value isOne = CmpOp::create(rewriter, loc, boolType, oeq, u, one);
-    Value approx =
-        BinarySelectOp::create(rewriter, loc, isOne, input, log1pApprox);
-    Value inf = createConstant(rewriter, loc, resultType, cst.inf);
-    Value isInf = CmpOp::create(rewriter, loc, boolType, oeq, u, inf);
-    Value result = BinarySelectOp::create(rewriter, loc, isInf, u, approx);
-    rewriter.replaceOp(op, result);
-    return success();
-  }
-
-private:
-  bool &errorFlag;
-};
-
-class Expm1OpPattern : public OpRewritePattern<ExpM1Op> {
-public:
-  Expm1OpPattern(MLIRContext *ctx, bool &errorFlag)
-      : OpRewritePattern<ExpM1Op>(ctx, 1), errorFlag(errorFlag) {}
-
-  llvm::LogicalResult
-  matchAndRewrite(ExpM1Op op, mlir::PatternRewriter &rewriter) const override {
-    Location loc = op.getLoc();
-
-    auto resultType = cast<RankedTensorType>(op.getResult().getType());
-    if (!resultType.hasStaticShape()) {
-      op.emitError("dynamic result shapes are not supported");
-      errorFlag = true;
-      return failure();
-    }
-
-    if (!resultType.getElementType().isFloat()) {
-      op.emitError("non-float element types are not supported");
-      errorFlag = true;
-      return failure();
-    }
-
-    auto boolType = resultType.clone(rewriter.getI1Type());
-    Value input = op.getOperand();
-
-    // Implements Kahan's method for exp(x) - 1
-    // expm1(x): u = exp(x);
-    //   select(u == inf, u, select(u == 1, x,
-    //          select(u - 1 == -1, -1, (u - 1) * (x / log(u)))))
-    // The `u == inf` case is needed since x / log(u) = inf / inf = NaN.
-
-    MLIRContext *ctx = rewriter.getContext();
-    auto cst = FloatConstants(cast<FloatType>(resultType.getElementType()));
-    auto oeq = ComparatorAttr::get(ctx, Comparator::oeq);
-
-    Value one = createConstant(rewriter, loc, resultType, cst.one);
-    Value minusOne = createConstant(rewriter, loc, resultType, cst.negOne);
-    Value u = ExpOp::create(rewriter, loc, input);
-    Value logU = LogOp::create(rewriter, loc, u);
-    Value rhs = DivOp::create(rewriter, loc, input, logU);
-    Value um1 = SubOp::create(rewriter, loc, u, one);
-    Value approx0 = MulOp::create(rewriter, loc, um1, rhs);
-    Value isMinusOne =
-        CmpOp::create(rewriter, loc, boolType, oeq, um1, minusOne);
-    Value approx1 =
-        BinarySelectOp::create(rewriter, loc, isMinusOne, minusOne, approx0);
-    Value isOne = CmpOp::create(rewriter, loc, boolType, oeq, u, one);
-    Value approx2 =
-        BinarySelectOp::create(rewriter, loc, isOne, input, approx1);
-    Value inf = createConstant(rewriter, loc, resultType, cst.inf);
-    Value isInf = CmpOp::create(rewriter, loc, boolType, oeq, u, inf);
-    Value result = BinarySelectOp::create(rewriter, loc, isInf, u, approx2);
-    rewriter.replaceOp(op, result);
-    return success();
-  }
-
-private:
-  bool &errorFlag;
-};
-
 /// Expand Ops
 ///
 /// Rewrites ops that Tensor IR accepts but CudaTile cannot represent directly.
-/// The pass runs before the conversion to CudaTile. Each rewrite replaces the
-/// unsupported op, or the unsupported form of an op, with ops that CudaTile
-/// supports. After this pass, the graph is compatible with CudaTile.
+/// The pass runs before the conversions to CudaTile and to Linalg. Each
+/// rewrite replaces the unsupported op, or the unsupported form of an op, with
+/// ops that CudaTile supports. After this pass, the graph is compatible with
+/// CudaTile.
 ///
 /// The pass applies these kinds of rewrite:
 ///  - Op forms with an unsupported type combination. The pattern does the
 ///    operation in a supported type. Then it converts the result to the type
 ///    that the user requested.
-///  - Compound ops. The pattern replaces the op with a sequence of simpler ops.
+///  - Compound ops. The pattern replaces the op with a sequence of simpler ops
+///    in the compute type of the op's element type.
+///  - Primitive ops with unsupported element types or accuracy modes. Exact
+///    fp8 comparisons and extrema use f16; other unsupported forms use f32.
 ///
 /// A pattern emits a diagnostic and the pass fails if the pattern cannot
 /// rewrite an op. A pattern that does not match leaves the op unchanged.
@@ -246,10 +505,14 @@ struct ExpandOpsPass
     MLIRContext *ctx = &getContext();
     bool rewriteFailureFlag = false;
 
+    // Expand composite definitions before the generic promotion, since the
+    // walk driver does not revisit newly created operations.
     RewritePatternSet patterns(ctx);
+    patterns.add<ExpandElu, ExpandExpm1, ExpandGelu, ExpandGeluApproxTanh,
+                 ExpandLog1p, ExpandSigmoid, ExpandSoftplus, ExpandSwish,
+                 PromoteReduction>(ctx, /*benefit=*/2);
+    patterns.add<PromotePointwise>(ctx, /*benefit=*/1);
     patterns.add<RewriteMatmulOpPattern>(ctx, rewriteFailureFlag);
-    patterns.add<Log1pOpPattern>(ctx, rewriteFailureFlag);
-    patterns.add<Expm1OpPattern>(ctx, rewriteFailureFlag);
     walkAndApplyPatterns(getOperation(), std::move(patterns));
 
     if (rewriteFailureFlag) {
@@ -259,4 +522,3 @@ struct ExpandOpsPass
   }
 };
 } // namespace
-} // namespace mlir::nv_tensor_ir

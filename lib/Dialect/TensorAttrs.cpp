@@ -155,6 +155,19 @@ bool isValidElementType(Type type) {
   return isa<FloatType>(type);
 }
 
+bool isArithmeticFloatType(Type type) {
+  return isa<Float16Type, BFloat16Type, Float32Type, Float64Type,
+             Float8E4M3FNType, Float8E5M2Type>(type);
+}
+
+Type getComputeElementType(Type elementType) {
+  if (isArithmeticFloatType(elementType) &&
+      cast<FloatType>(elementType).getWidth() < 32) {
+    return Float32Type::get(elementType.getContext());
+  }
+  return elementType;
+}
+
 namespace {
 
 /// Calculate product of dimension sizes, yields one for an empty range.

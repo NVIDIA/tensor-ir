@@ -30,20 +30,6 @@ nv_tensor_ir.graph @negative_not_non_boolean(
 
 // -----
 
-// Exact GELU depends on erf, and TensorToCudaTile restricts erf/gelu_fwd to
-// f32 and f64 element types (see PointwiseOps.cpp). cuda_tile.erf itself also
-// accepts f16/bf16 since it was promoted out of the experimental op set.
-nv_tensor_ir.graph @negative_gelu_fwd_f16(
-    %arg0: tensor<128xf16>) -> (tensor<128xf16>)
-    attributes {tile_size = array<i32: 128>} {
-  // expected-error @below {{unsupported element type}}
-  // expected-error @below {{failed to legalize operation 'nv_tensor_ir.gelu_fwd'}}
-  %out = gelu_fwd %arg0 : tensor<128xf16>
-  results %out : tensor<128xf16>
-}
-
-// -----
-
 // A tensor-typed constant must carry a splat literal; a non-splat dense literal
 // is unsupported by the lowering.
 nv_tensor_ir.graph @negative_non_splat_constant(

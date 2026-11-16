@@ -1133,8 +1133,56 @@ SmallVector<AffineMap> ReduceUDOp::getOperandIndexingMaps() {
       *this, cast<RankedTensorType>(getOperand(0).getType()).getRank());
 }
 
+Type ReduceOp::getEffectiveComputeType() {
+  if (auto type = getComputeType()) {
+    return *type;
+  }
+  Type elementType = getInput().getType().getElementType();
+  switch (getReductionMode()) {
+  case ReductionMode::min:
+  case ReductionMode::max:
+  case ReductionMode::amax:
+    return elementType;
+  default:
+    return getComputeElementType(elementType);
+  }
+}
+
+Type mlir::nv_tensor_ir::getEvaluationElementType(Operation *op) {
+  Builder builder(op->getContext());
+  if (auto reduce = dyn_cast<ReduceOp>(op)) {
+    Type computeType = reduce.getEffectiveComputeType();
+    return isa<Float8E4M3FNType, Float8E5M2Type>(computeType)
+               ? builder.getF16Type()
+               : computeType;
+  }
+  Type elementType = getElementTypeOrSelf(op->getOperand(0).getType());
+  if (op->hasTrait<OpTrait::nv_tensor_ir::EvaluatesInComputeType>()) {
+    return getComputeElementType(elementType);
+  }
+  if (!isa<Float8E4M3FNType, Float8E5M2Type>(elementType) ||
+      isa<ConvertOp, ShapeCastOp>(op)) {
+    return elementType;
+  }
+  return isa<CmpOp, MinOp, MaxOp, ReluFwdOp, ReluBwdOp>(op)
+             ? builder.getF16Type()
+             : builder.getF32Type();
+}
+
 LogicalResult ReduceOp::verify() {
   auto inputType = getInput().getType();
+  Type inputElementType = inputType.getElementType();
+  Type outputElementType = getOutput().getType().getElementType();
+  if (getComputeTypeAttr() && (!isa<FloatType>(inputElementType) ||
+                               !isa<FloatType>(outputElementType))) {
+    return emitOpError("compute_type requires floating-point input and result");
+  }
+  if (inputElementType != outputElementType &&
+      (!isa<FloatType>(inputElementType) ||
+       !isa<FloatType>(outputElementType))) {
+    return emitOpError("integer reductions require matching input and result "
+                       "element types");
+  }
   FailureOr<llvm::SmallBitVector> reducedDimensions = verifyReductionDimensions(
       getOperation(), inputType.getRank(), getDimensions());
   if (failed(reducedDimensions)) {
@@ -1666,14 +1714,24 @@ SliceOp::inferResultLayout(ArrayRef<LayoutSourceAttrInterface> inputLayouts) {
   return inputLayouts[0].slice(getStarts(), getLimits(), getStrides());
 }
 
+LogicalResult SoftplusFwdOp::verify() {
+  APFloat beta = getBeta();
+  if (auto computeType = dyn_cast<FloatType>(
+          getComputeElementType(getX().getType().getElementType()))) {
+    bool losesInfo;
+    beta.convert(computeType.getFloatSemantics(), APFloat::rmNearestTiesToEven,
+                 &losesInfo);
+  }
+  if (beta.isZero()) {
+    return emitOpError("requires a beta that is nonzero in the compute type");
+  }
+  return success();
+}
+
 LogicalResult ExpOp::verify() {
   Type elementType = getInput().getType().getElementType();
-  if (!elementType.isF16() && !elementType.isBF16() && !elementType.isF32() &&
-      !elementType.isF64()) {
-    return emitOpError("rounding_mode requires f16, bf16, f32, or f64");
-  }
   if (getRoundingMode() == ExpRoundingMode::Approx && elementType.isF64()) {
-    return emitOpError("approx rounding_mode requires f16, bf16, or f32");
+    return emitOpError("approx rounding_mode does not support f64");
   }
   return success();
 }

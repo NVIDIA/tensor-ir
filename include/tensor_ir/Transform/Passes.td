@@ -56,10 +56,20 @@ def ExpandOpsPass : Pass<"tir-expand-ops"> {
   let summary = "Expand ops that CudaTile does not support into supported forms";
   let description = [{
     This pass rewrites TensorIR ops that CudaTile cannot represent directly.
-    It runs before the conversion to CudaTile. After this pass, the graph is
-    compatible with CudaTile.
+    It runs before the conversions to CudaTile and to Linalg. After this pass,
+    the graph is compatible with CudaTile.
     Add new rewrites for unsupported ops to this pass. Do not add them to
     later passes.
+
+    Composite operations with the EvaluatesInComputeType trait evaluate in
+    their compute type. Reductions use their explicit compute_type or the
+    mode-dependent default for their entire evaluation, including partial
+    reductions. Exact fp8 extrema widen to f16 for CudaTile support.
+
+    Primitive operations retain supported element types and accuracy modes.
+    Unsupported forms are widened independently of the compute-type trait:
+    fp8 comparisons and extrema use f16, while other fp8 arithmetic and
+    half-precision div.full, exp.approx, and erf use f32.
   }];
 }
 

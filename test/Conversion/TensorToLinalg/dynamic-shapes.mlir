@@ -56,6 +56,19 @@ nv_tensor_ir.graph @dynamic_splat_iota(%n: index, %v: f32) -> (tensor<?x4xf32>, 
 
 // -----
 
+// CHECK-LABEL: func.func @dynamic_splat_omitted_sizes(
+// CHECK-SAME: %[[A:[^:]+]]: tensor<?x4xf32>, %[[V:.*]]: f32
+nv_tensor_ir.graph @dynamic_splat_omitted_sizes(%a: tensor<?x4xf32>, %v: f32) -> tensor<?x4xf32> {
+  %s = splat %v : tensor<?x4xf32>
+  %r = add %a, %s : tensor<?x4xf32>
+  results %r : tensor<?x4xf32>
+}
+// CHECK: %[[N:.*]] = tensor.dim %[[A]], %{{.*}} : tensor<?x4xf32>
+// CHECK: %[[EMPTY:.*]] = tensor.empty(%[[N]]) : tensor<?x4xf32>
+// CHECK: linalg.fill ins(%[[V]] : f32) outs(%[[EMPTY]] : tensor<?x4xf32>)
+
+// -----
+
 // CHECK-LABEL: func.func @dynamic_reduce(
 // CHECK-SAME: %[[A:.*]]: tensor<?x?xf32>
 nv_tensor_ir.graph @dynamic_reduce(%a: tensor<?x?xf32>) -> tensor<?x1xf32> {

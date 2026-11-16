@@ -19,6 +19,7 @@ add_tensor_ir_library(NVTensorIRLinalgPipelines
     MLIRSCFToControlFlow
     MLIRTransforms
     NVTensorIR::ToLinalgConversion
+    NVTensorIR::Transform
 )
 
 add_tensor_ir_library(NVTensorIRCudaTilePipelines

@@ -61,7 +61,8 @@ def test_exp_rounding_mode(mode, dtype, tmp_path):
     assert len(exp_lines) == 1
     expected_approx = mode == "approx"
     assert ("rounding<approx>" in exp_lines[0]) == expected_approx
-    assert "xf32>" in exp_lines[0]
+    expected_dtype = tir.DataType.F32 if expected_approx else dtype
+    assert f"x{expected_dtype.value}>" in exp_lines[0]
 
 
 @pytest.mark.parametrize("mode", [None, "full"])

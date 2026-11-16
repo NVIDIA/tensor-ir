@@ -375,7 +375,12 @@ NodeResult makeNode(Operation *op, const NodeFactory &factory) {
       .Case<IotaOp>([&](auto iota) {
         return factory.make<IotaNode, 0>(iota.getDimension());
       })
-      .Case<ReduceOp>([&](auto reduce) {
+      .Case<ReduceOp>([&](auto reduce) -> NodeResult {
+        if (reduce.getComputeTypeAttr()) {
+          return Status::NotSupported(
+              "explicit compute_type is not supported by the reference "
+              "interpreter");
+        }
         return factory.make<ReduceNode, 1>(copyIndices(reduce.getDimensions()),
                                            reduce.getReductionMode());
       })

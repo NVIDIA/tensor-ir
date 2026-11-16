@@ -363,7 +363,8 @@ struct NumericConverter<To, bool> {
   }
 };
 
-/// Compute type shared by pointwise and reduction reference kernels.
+/// Compute type shared by pointwise and reduction reference kernels. The
+/// floating-point cases must match `getComputeElementType`.
 template <typename T>
 struct ReferenceComputeType {
   using Type = T;

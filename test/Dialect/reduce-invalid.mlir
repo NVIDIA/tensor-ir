@@ -1,5 +1,37 @@
 // RUN: tensor_ir-opt %s --split-input-file --verify-diagnostics
 
+func.func @invalid_compute_type(%x: tensor<8xf32>) {
+  // expected-error @below {{attribute 'compute_type' failed to satisfy constraint}}
+  %r = nv_tensor_ir.reduce(%x) <dimensions = [0], reduction_mode = <add>, compute_type = f8E4M3FN> : tensor<8xf32> -> tensor<1xf32>
+  return
+}
+
+// -----
+
+func.func @integer_compute_type(%x: tensor<8xsi32>) {
+  // expected-error @below {{compute_type requires floating-point input and result}}
+  %r = nv_tensor_ir.reduce(%x) <dimensions = [0], reduction_mode = <add>, compute_type = f32> : tensor<8xsi32> -> tensor<1xsi32>
+  return
+}
+
+// -----
+
+func.func @integer_result_compute_type(%x: tensor<8xf32>) {
+  // expected-error @below {{compute_type requires floating-point input and result}}
+  %r = nv_tensor_ir.reduce(%x) <dimensions = [0], reduction_mode = <add>, compute_type = f32> : tensor<8xf32> -> tensor<1xsi32>
+  return
+}
+
+// -----
+
+func.func @mismatched_integer_result(%x: tensor<8xsi32>) {
+  // expected-error @below {{integer reductions require matching input and result element types}}
+  %r = nv_tensor_ir.reduce(%x) <dimensions = [0], reduction_mode = <add>> : tensor<8xsi32> -> tensor<1xsi64>
+  return
+}
+
+// -----
+
 nv_tensor_ir.graph @emptyDimensions(
   %input: tensor<8x32xf32>
 ) -> (tensor<8x32xf32>) {

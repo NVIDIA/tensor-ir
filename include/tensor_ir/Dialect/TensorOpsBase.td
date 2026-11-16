@@ -23,6 +23,14 @@ include "mlir/IR/RegionKindInterface.td"
 class TensorIR_Op<string mnemonic, list<Trait> traits = []>
     : Op<TensorIR_Dialect, mnemonic, traits> {}
 
+/// Floating-point instances of the operation evaluate in the compute type of
+/// their element type and round once to the result type. See "Numerics" in
+/// the dialect description.
+def TensorIR_EvaluatesInComputeType
+    : NativeOpTrait<"EvaluatesInComputeType"> {
+  let cppNamespace = "::mlir::OpTrait::nv_tensor_ir";
+}
+
 /// SymbolTraits for operations implementing SymbolOpInterface.
 /// Older LLVM still provides these accessors through SymbolOpInterface defaults.
 /// NOTE: This can be simplified when all supported LLVM versions have incorporated
@@ -81,6 +89,12 @@ class TensorIR_PointWiseOpUnary<string mnemonic, list<Trait> traits = [],
   let assemblyFormat = "$input attr-dict `:` type($output)";
 }
 
+/// Unary elementwise arithmetic.
+class TensorIR_ArithmeticOpUnary<string mnemonic, list<Trait> traits = [],
+                                 Type inputType = TensorIR_ArithmeticTensor>
+    : TensorIR_PointWiseOpUnary<mnemonic, traits, inputType>;
+
+/// Binary elementwise arithmetic.
 class TensorIR_PointWiseOpBinary<string mnemonic, list<Trait> traits = []>
     : TensorIR_PointWiseOpBase<
           mnemonic,
@@ -97,8 +111,8 @@ class TensorIR_PointWiseOpBinary<string mnemonic, list<Trait> traits = []>
     - NaN propagation, infinity handling?
   }];
   let arguments = (ins
-    Arg<TensorIR_TensorType, "Left-hand side tensor of the operation">:$lhs,
-    Arg<TensorIR_TensorType, "Right-hand side tensor of the operation">:$rhs
+    Arg<TensorIR_ArithmeticTensor, "Left-hand side tensor of the operation">:$lhs,
+    Arg<TensorIR_ArithmeticTensor, "Right-hand side tensor of the operation">:$rhs
   );
   let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($output)";
 }
@@ -124,10 +138,10 @@ class TensorIR_ActivationFwdWithBetaOp<
   let description = [{
     This operation takes a tensor and returns a new tensor of the same
     shape. The beta parameter controls the shape of the activation function.
-    Beta can be any TensorIR floating-point value (f16, bf16, f32, f64).
+    The activation evaluates in the compute type of `x`, including `beta`.
   }];
   let arguments = (ins
-    TensorIR_TensorType:$x,
+    TensorIR_ArithmeticTensor:$x,
     TensorIR_FloatAttr:$beta
   );
   let assemblyFormat =
@@ -142,15 +156,15 @@ class TensorIR_ActivationBwdWithBetaOp<
   let description = [{
     This operation takes two tensors and returns a new tensor of the same
     shape as the inputs. The 'x' and 'dL_by_dy' tensors must have the same type.
-    The 'beta' parameter controls the shape of the activation function.
-    Beta can be any TensorIR floating-point value (f16, bf16, f32, f64).
+    The 'beta' parameter controls the shape of the activation function. The
+    gradient evaluates in the compute type of `x`, including `beta`.
 
     Computes the gradient of the corresponding forward activation function
     with respect to the input, scaled by the upstream gradient dL_by_dy.
   }];
   let arguments = (ins
-    TensorIR_TensorType:$x,
-    TensorIR_TensorType:$dL_by_dy,
+    TensorIR_ArithmeticTensor:$x,
+    TensorIR_ArithmeticTensor:$dL_by_dy,
     TensorIR_FloatAttr:$beta
   );
   let assemblyFormat =

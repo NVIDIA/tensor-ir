@@ -11,8 +11,9 @@
 // RUN: tensor_ir-opt %s --tir-linalg-pipeline --dump-pass-pipeline -o /dev/null 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=LLVM-PIPELINE --implicit-check-not=convert-arith-to-llvm --implicit-check-not=convert-func-to-llvm --implicit-check-not=convert-math-to-llvm --implicit-check-not=finalize-memref-to-llvm --implicit-check-not=convert-cf-to-llvm
 
-// EARLY-PIPELINE: Pass Manager with 1 passes:
+// EARLY-PIPELINE: Pass Manager with 2 passes:
 // EARLY-PIPELINE-NEXT: builtin.module(
+// EARLY-PIPELINE-NEXT: tir-expand-ops,
 // EARLY-PIPELINE-NEXT: convert-tensor-to-linalg
 // EARLY-PIPELINE-NEXT: )
 // LLVM-PIPELINE: convert-to-llvm

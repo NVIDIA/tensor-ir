@@ -48,7 +48,7 @@ nv_tensor_ir.graph @broadcastMissingDynamicSizes(
 // -----
 
 nv_tensor_ir.graph @splatMissingDynamicSizes(%input: tensor<1xf32>, %scalar: f32) -> tensor<?xf32> {
-  // expected-error @below {{requires one dynamic_dims operand for every dynamic result dimension, but got 0 operand(s) for 1 dynamic dimension(s)}}
+  // expected-error @below {{cannot express dimension 0 using graph arguments}}
   %result = splat %scalar : tensor<?xf32>
   results %result : tensor<?xf32>
 }
@@ -67,4 +67,20 @@ nv_tensor_ir.graph @iotaMissingDynamicSizes(%input: tensor<1xf32>, %scalar: f32)
   // expected-error @below {{requires one dynamic_dims operand for every dynamic result dimension, but got 0 operand(s) for 1 dynamic dimension(s)}}
   %result = iota dimension = 0 : tensor<?xf32>
   results %result : tensor<?xf32>
+}
+
+// -----
+
+nv_tensor_ir.graph @unexpandedComposite(%input: tensor<2xf32>) -> tensor<2xf32> {
+  // expected-error @below {{failed to legalize operation 'nv_tensor_ir.sigmoid_fwd' that was explicitly marked illegal}}
+  %result = sigmoid_fwd %input : tensor<2xf32>
+  results %result : tensor<2xf32>
+}
+
+// -----
+
+nv_tensor_ir.graph @unpromotedReduction(%input: tensor<4xf16>) -> tensor<1xf16> {
+  // expected-error @below {{failed to legalize operation 'nv_tensor_ir.reduce' that was explicitly marked illegal}}
+  %result = reduce(%input)<dimensions = [0], reduction_mode = <add>> : tensor<4xf16> -> tensor<1xf16>
+  results %result : tensor<1xf16>
 }

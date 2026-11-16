@@ -44,6 +44,24 @@ bool isTensorType(Type type);
 /// Returns whether `type` is a scalar element type supported by TensorIR.
 bool isValidElementType(Type type);
 
+/// Returns whether TensorIR arithmetic accepts the floating-point `type`:
+/// f16, bf16, f32, f64, f8E4M3FN, or f8E5M2.
+bool isArithmeticFloatType(Type type);
+
+/// Returns the type used for composite evaluation and reduction accumulation:
+/// f32 for arithmetic floating-point types narrower than f32, and
+/// `elementType` otherwise. See "Numerics" in the dialect description.
+Type getComputeElementType(Type elementType);
+
+/// Returns the element type in which backends evaluate the elementwise or
+/// built-in reduction `op`. Operations with the `EvaluatesInComputeType` trait
+/// use the compute type of their first operand, and built-in reductions use
+/// their effective compute type. Targets lack fp8 arithmetic, so fp8
+/// comparisons and extrema use f16, which represents both fp8 formats exactly,
+/// and other fp8 arithmetic uses f32. Other operations, including conversions
+/// and shape casts, use the element type of their first operand.
+Type getEvaluationElementType(Operation *op);
+
 /// Map native scan_slice input dimensions to carry axes. Non-unit dimensions
 /// must match a prefix of the non-unit carry dimensions, in order. Unit slice
 /// dimensions map to -1. No dimensions are split or merged.
@@ -104,6 +122,14 @@ private:
 };
 
 } // namespace mlir::nv_tensor_ir
+
+namespace mlir::OpTrait::nv_tensor_ir {
+/// Marks operations whose floating-point instances evaluate in the compute
+/// type of their element type.
+template <typename ConcreteType>
+class EvaluatesInComputeType
+    : public TraitBase<ConcreteType, EvaluatesInComputeType> {};
+} // namespace mlir::OpTrait::nv_tensor_ir
 
 // Disable clang-format to prevent the includes to be rearranged
 // and break dependencies between them.

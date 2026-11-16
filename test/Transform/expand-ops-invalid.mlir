@@ -30,21 +30,3 @@ nv_tensor_ir.graph @matmul_invalid_mixed_i8_f16(
   %c = matmul(%a, %b) : (tensor<128x64xsi8>, tensor<64x128xf16>) -> tensor<128x128xf32>
   results %c : tensor<128x128xf32>
 }
-
-// -----
-
-nv_tensor_ir.graph @tir_log1p(
-    %input: tensor<32x?xf32>) -> tensor<32x?xf32> {
-  // expected-error@below {{dynamic result shapes are not supported}}
-  %result = log1p %input : tensor<32x?xf32>
-  results %result : tensor<32x?xf32>
-}
-
-// -----
-
-nv_tensor_ir.graph @tir_expm1(
-    %input: tensor<32x?xf32>) -> tensor<32x?xf32> {
-  // expected-error@below {{dynamic result shapes are not supported}}
-  %result = expm1 %input : tensor<32x?xf32>
-  results %result : tensor<32x?xf32>
-}

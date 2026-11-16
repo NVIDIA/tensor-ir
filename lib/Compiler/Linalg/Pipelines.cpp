@@ -4,6 +4,7 @@
 #include "tensor_ir/Compiler/Linalg/Pipelines.h"
 
 #include "tensor_ir/Conversion/TensorToLinalg/TensorToLinalg.h"
+#include "tensor_ir/Transform/Passes.h"
 
 #include "mlir/Conversion/AffineToStandard/AffineToStandard.h"
 #include "mlir/Conversion/ConvertToLLVM/ToLLVMPass.h"
@@ -46,6 +47,7 @@ struct LinalgPipelineCLIOptions
 
 void mlir::nv_tensor_ir::buildLinalgPipeline(
     OpPassManager &pm, const LinalgPipelineOptions &options) {
+  pm.addPass(createExpandOpsPass());
   pm.addPass(createTensorToLinalgConversionPass());
   if (options.stopAfter == LinalgPipelinePhase::Linalg) {
     return;

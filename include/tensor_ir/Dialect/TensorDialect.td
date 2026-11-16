@@ -25,6 +25,29 @@ def TensorIR_Dialect : Dialect {
     extents are incompatible. A *broadcast merge* additionally allows a unit
     extent to broadcast. When an operation derives a result from multiple
     operands, the declared result extent must equal the merged extent.
+
+    Numerics. Each arithmetic floating-point element type has a *compute
+    type*: f32 for f16, bf16, f8E4M3FN, and f8E5M2, and the type itself for f32
+    and f64. Primitive arithmetic operates in its element type. Composite
+    operations with the `EvaluatesInComputeType` trait evaluate operands,
+    attributes such as `beta`, and intermediate values in the compute type,
+    then round the final result to the element type. For example,
+    `sigmoid_fwd` keeps its intermediate values in the compute type, whereas
+    separate `exp`, `add`, and `div` operations each round to their element
+    type.
+
+    Built-in reductions may specify an explicit `compute_type` for their
+    entire evaluation, independently of input and result types. By default,
+    `add`, `mul`, `mul_no_zeros`, `avg`, `norm1`, and `norm2` use the compute
+    type; exact `min`, `max`, and `amax` use the input element type.
+    Backends may widen primitive operations to satisfy
+    target type support or an operation's accuracy policy. Such legalization
+    does not require the `EvaluatesInComputeType` trait.
+
+    Other floating-point types, such as f4E2M1FN and f8E8M0FNU, are storage
+    formats: data movement, `convert`, and matmul accept them, but arithmetic
+    does not. `fma` and `exp2` carry rounding or flush-to-zero attributes that
+    apply to their element type, and `matmul` accumulates in its result type.
   }];
 
   let extraClassDeclaration = [{

@@ -21,6 +21,12 @@ namespace mlir::nv_tensor_ir {
 inline constexpr const char *kResolvedTileSizeAttrName =
     "tensor_ir.resolved_tile_size";
 
+/// Returns the element type that CUDA Tile conversion requires for the
+/// elementwise or built-in reduction `op`: `getEvaluationElementType`, widened
+/// to f32 for f16 and bf16 erf and approximate exp, which CUDA Tile supports
+/// only in f32. `tir-expand-ops` materializes this type.
+Type getCudaTileEvaluationType(Operation *op);
+
 } // namespace mlir::nv_tensor_ir
 
 #endif // TENSOR_IR_CONVERSION_TENSORTOCUDATILE_TENSORTOCUDATILE_H

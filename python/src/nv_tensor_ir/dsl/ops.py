@@ -839,17 +839,39 @@ _REDUCTION_MODES = {
 }
 
 
-def reduce(value: object, *, dimensions: object, mode: str = "add") -> TracedTensor:
+def reduce(
+    value: object,
+    *,
+    dimensions: object,
+    mode: str = "add",
+    compute_type: DataType | None = None,
+) -> TracedTensor:
     """Reduce a tensor over dimensions while keeping reduced dimensions.
 
     Supported modes are ``add`` (sum), ``avg`` (mean), ``max``, ``min``,
     ``mul`` (product), ``mul_no_zeros`` (product with zeros treated as one),
     ``amax`` (max of absolute values), ``norm1`` (sum of absolute values), and
     ``norm2`` (sqrt of summed squares).
+
+    ``compute_type`` selects F16, BF16, F32, or F64 for all reduction arithmetic,
+    including input conversion and normalization. The result keeps the input
+    dtype. By default, sums, products, averages, and norms use F32 for narrow
+    floats; extrema and F32/F64 reductions retain the input dtype.
     """
     tensor = _ensure_traced(value, "reduce")
     if tensor.tensor_info.dtype == DataType.BOOL:
         raise TypeError("reduce does not support bool tensors")
+    if compute_type is not None:
+        compute_type = normalize_dtype(compute_type)
+        if compute_type not in {
+            DataType.F16,
+            DataType.BF16,
+            DataType.F32,
+            DataType.F64,
+        }:
+            raise TypeError("reduce compute_type must be F16, BF16, F32, or F64")
+        if not is_float_dtype(tensor.tensor_info.dtype):
+            raise TypeError("reduce compute_type requires floating-point input")
     if mode not in _REDUCTION_MODES:
         raise TypeError(
             f"reduce mode must be one of {sorted(_REDUCTION_MODES)}, got {mode!r}"
@@ -869,7 +891,7 @@ def reduce(value: object, *, dimensions: object, mode: str = "add") -> TracedTen
         "reduce",
         (tensor._id,),
         result_info,
-        kwargs={"dimensions": reduce_dims, "mode": mode},
+        kwargs={"dimensions": reduce_dims, "mode": mode, "compute_type": compute_type},
     )
 
 

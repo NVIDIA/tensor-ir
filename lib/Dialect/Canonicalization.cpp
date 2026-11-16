@@ -605,6 +605,10 @@ OpFoldResult ReduceOp::fold(FoldAdaptor) {
   if (inputType != outputType) {
     return {};
   }
+  if (std::optional<Type> computeType = getComputeType();
+      computeType && *computeType != inputType.getElementType()) {
+    return {};
+  }
   // A unit reduction is its input only when the mode applies no prologue or
   // epilogue to a single element.
   switch (getReductionMode()) {

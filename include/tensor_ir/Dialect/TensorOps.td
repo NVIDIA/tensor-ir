@@ -384,7 +384,8 @@ def TensorIR_FmaOp : TensorIR_PointWiseOpBase<"fma",
   let hasVerifier = 1;
 }
 
-def TensorIR_AddSquareOp : TensorIR_PointWiseOpBinary<"add_square">;
+def TensorIR_AddSquareOp : TensorIR_PointWiseOpBinary<
+    "add_square", [TensorIR_EvaluatesInComputeType]>;
 def TensorIR_Atan2Op
     : TensorIR_PointWiseOpBinary<"atan2", [ResultsAreFloatLike]>;
 
@@ -403,8 +404,8 @@ def TensorIR_PowOp : TensorIR_PointWiseOpBase<"pow",
     Any other combination of element types is not supported.
   }];
   let arguments = (ins
-    Arg<TensorIR_TensorType, "The base of the power operation">:$lhs,
-    Arg<TensorIR_TensorType, "The exponent of the power operation">:$rhs
+    Arg<TensorIR_ArithmeticTensor, "The base of the power operation">:$lhs,
+    Arg<TensorIR_ArithmeticTensor, "The exponent of the power operation">:$rhs
   );
   let hasVerifier = 1;
   let assemblyFormat =
@@ -413,20 +414,21 @@ def TensorIR_PowOp : TensorIR_PointWiseOpBase<"pow",
 }
 
 // Unary Operations
-def TensorIR_AbsOp : TensorIR_PointWiseOpUnary<"abs">;
-def TensorIR_CeilOp : TensorIR_PointWiseOpUnary<"ceil", [ResultsAreFloatLike]>;
-def TensorIR_CosOp : TensorIR_PointWiseOpUnary<"cos", [ResultsAreFloatLike]>;
-def TensorIR_CoshOp : TensorIR_PointWiseOpUnary<
+def TensorIR_AbsOp : TensorIR_ArithmeticOpUnary<"abs">;
+def TensorIR_CeilOp : TensorIR_ArithmeticOpUnary<"ceil", [ResultsAreFloatLike]>;
+def TensorIR_CosOp : TensorIR_ArithmeticOpUnary<"cos", [ResultsAreFloatLike]>;
+def TensorIR_CoshOp : TensorIR_ArithmeticOpUnary<
     "cosh", [ResultsAreFloatLike], TensorIR_BaseFloatTensor>;
-def TensorIR_ExpOp : TensorIR_PointWiseOpUnary<"exp", [ResultsAreFloatLike]> {
+def TensorIR_ExpOp : TensorIR_ArithmeticOpUnary<"exp", [ResultsAreFloatLike]> {
   // clang-format off
   let description = [{
     Computes element-wise exp with a per-operation accuracy policy, defaulting
     to `full`. `full` selects CUDA Math exponential evaluation; it does not
     promise correctly rounded results. `approx` selects a fast hardware
     approximation using exp2 with log2(e) scaling and requires Tile IR 13.3
-    or newer. Half-precision inputs are evaluated in f32 with the selected
-    policy, then rounded back to their input dtype. `approx` is not supported
+    or newer. CUDA Tile emulates f16 and bf16 `full` evaluation in f32.
+    Its `approx` mode requires f32, so narrow inputs are widened before
+    evaluation and the result is rounded back. `approx` is not supported
     for f64.
 
     Example:
@@ -438,7 +440,7 @@ def TensorIR_ExpOp : TensorIR_PointWiseOpUnary<"exp", [ResultsAreFloatLike]> {
   }];
   // clang-format on
   let arguments = (ins
-    Arg<TensorIR_TensorType, "Input tensor">:$input,
+    Arg<TensorIR_ArithmeticTensor, "Input tensor">:$input,
     DefaultValuedAttr<ExpRoundingModeAttr, "ExpRoundingMode::Full">:$rounding_mode
   );
   let assemblyFormat = "$input prop-dict attr-dict `:` type($input)";
@@ -453,7 +455,8 @@ def TensorIR_Exp2Op : TensorIR_PointWiseOpBase<"exp2",
   let assemblyFormat = "$input prop-dict attr-dict `:` type($output)";
   let hasVerifier = 1;
 }
-def TensorIR_ExpM1Op : TensorIR_PointWiseOpUnary<"expm1", [ResultsAreFloatLike]> {
+def TensorIR_ExpM1Op : TensorIR_ArithmeticOpUnary<
+    "expm1", [ResultsAreFloatLike, TensorIR_EvaluatesInComputeType]> {
   let summary =
       "Compute exp(x) - 1 for each element in the tensor";
   let description = [{
@@ -469,11 +472,12 @@ def TensorIR_ExpM1Op : TensorIR_PointWiseOpUnary<"expm1", [ResultsAreFloatLike]>
 }
 
 def TensorIR_FloorOp
-    : TensorIR_PointWiseOpUnary<"floor", [ResultsAreFloatLike]>;
-def TensorIR_LogOp : TensorIR_PointWiseOpUnary<"log", [ResultsAreFloatLike]>;
-def TensorIR_Log2Op : TensorIR_PointWiseOpUnary<
+    : TensorIR_ArithmeticOpUnary<"floor", [ResultsAreFloatLike]>;
+def TensorIR_LogOp : TensorIR_ArithmeticOpUnary<"log", [ResultsAreFloatLike]>;
+def TensorIR_Log2Op : TensorIR_ArithmeticOpUnary<
     "log2", [ResultsAreFloatLike], TensorIR_BaseFloatTensor>;
-def TensorIR_Log1POp : TensorIR_PointWiseOpUnary<"log1p", [ResultsAreFloatLike]> {
+def TensorIR_Log1POp : TensorIR_ArithmeticOpUnary<
+    "log1p", [ResultsAreFloatLike, TensorIR_EvaluatesInComputeType]> {
   let summary =
       "Compute log(1 + x) for each element in the tensor";
   let description = [{
@@ -488,7 +492,7 @@ def TensorIR_Log1POp : TensorIR_PointWiseOpUnary<"log1p", [ResultsAreFloatLike]>
     type must be a floating-point type.
   }];
 }
-def TensorIR_NegOp : TensorIR_PointWiseOpUnary<"neg", [ResultsAreFloatLike]>;
+def TensorIR_NegOp : TensorIR_ArithmeticOpUnary<"neg", [ResultsAreFloatLike]>;
 def TensorIR_NegIOp : TensorIR_PointWiseOpBase<"negi",
     [SameOperandsAndResultType, ElementwiseMappable]> {
   let summary = "Negate an integer tensor pointwise";
@@ -508,18 +512,18 @@ def TensorIR_NegIOp : TensorIR_PointWiseOpBase<"negi",
   let hasVerifier = 1;
 }
 def TensorIR_RsqrtOp
-    : TensorIR_PointWiseOpUnary<"rsqrt", [ResultsAreFloatLike]>;
-def TensorIR_SinOp : TensorIR_PointWiseOpUnary<"sin", [ResultsAreFloatLike]>;
-def TensorIR_SinhOp : TensorIR_PointWiseOpUnary<
+    : TensorIR_ArithmeticOpUnary<"rsqrt", [ResultsAreFloatLike]>;
+def TensorIR_SinOp : TensorIR_ArithmeticOpUnary<"sin", [ResultsAreFloatLike]>;
+def TensorIR_SinhOp : TensorIR_ArithmeticOpUnary<
     "sinh", [ResultsAreFloatLike], TensorIR_BaseFloatTensor>;
-def TensorIR_SqrtOp : TensorIR_PointWiseOpUnary<"sqrt", [ResultsAreFloatLike]>;
-def TensorIR_TanOp : TensorIR_PointWiseOpUnary<"tan", [ResultsAreFloatLike]>;
-def TensorIR_ErfOp : TensorIR_PointWiseOpUnary<"erf", [ResultsAreFloatLike]>;
+def TensorIR_SqrtOp : TensorIR_ArithmeticOpUnary<"sqrt", [ResultsAreFloatLike]>;
+def TensorIR_TanOp : TensorIR_ArithmeticOpUnary<"tan", [ResultsAreFloatLike]>;
+def TensorIR_ErfOp : TensorIR_ArithmeticOpUnary<"erf", [ResultsAreFloatLike]>;
 def TensorIR_ReciprocalOp
-    : TensorIR_PointWiseOpUnary<"reciprocal", [ResultsAreFloatLike]>;
+    : TensorIR_ArithmeticOpUnary<"reciprocal", [ResultsAreFloatLike]>;
 
 // Activation Operations
-def TensorIR_ReluFwdOp : TensorIR_PointWiseOpUnary<"relu_fwd", [ResultsAreFloatLike]> {
+def TensorIR_ReluFwdOp : TensorIR_ArithmeticOpUnary<"relu_fwd", [ResultsAreFloatLike]> {
   let summary = "Apply the rectified linear unit pointwise";
   let description = [{
     Computes `max(0, input)` for each floating-point element. NaNs propagate:
@@ -528,36 +532,56 @@ def TensorIR_ReluFwdOp : TensorIR_PointWiseOpUnary<"relu_fwd", [ResultsAreFloatL
 }
 
 def TensorIR_TanhFwdOp
-    : TensorIR_PointWiseOpUnary<"tanh_fwd", [ResultsAreFloatLike]>;
+    : TensorIR_ArithmeticOpUnary<"tanh_fwd", [ResultsAreFloatLike]>;
 def TensorIR_SigmoidFwdOp
-    : TensorIR_PointWiseOpUnary<"sigmoid_fwd", [ResultsAreFloatLike]>;
+    : TensorIR_ArithmeticOpUnary<
+          "sigmoid_fwd", [ResultsAreFloatLike, TensorIR_EvaluatesInComputeType]>;
 def TensorIR_GeluFwdOp
-    : TensorIR_PointWiseOpUnary<"gelu_fwd", [ResultsAreFloatLike]>;
+    : TensorIR_ArithmeticOpUnary<
+          "gelu_fwd", [ResultsAreFloatLike, TensorIR_EvaluatesInComputeType]>;
 def TensorIR_GeluApproxTanhFwdOp
-    : TensorIR_PointWiseOpUnary<"gelu_approx_tanh_fwd", [ResultsAreFloatLike]>;
+    : TensorIR_ArithmeticOpUnary<
+          "gelu_approx_tanh_fwd", [ResultsAreFloatLike, TensorIR_EvaluatesInComputeType]>;
 
 def TensorIR_GeluBwdOp
-    : TensorIR_PointWiseOpBinary<"gelu_bwd", [ResultsAreFloatLike]>;
+    : TensorIR_PointWiseOpBinary<
+          "gelu_bwd", [ResultsAreFloatLike, TensorIR_EvaluatesInComputeType]>;
 def TensorIR_SigmoidBwdOp
-    : TensorIR_PointWiseOpBinary<"sigmoid_bwd", [ResultsAreFloatLike]>;
+    : TensorIR_PointWiseOpBinary<
+          "sigmoid_bwd", [ResultsAreFloatLike, TensorIR_EvaluatesInComputeType]>;
 def TensorIR_TanhBwdOp
-    : TensorIR_PointWiseOpBinary<"tanh_bwd", [ResultsAreFloatLike]>;
+    : TensorIR_PointWiseOpBinary<
+          "tanh_bwd", [ResultsAreFloatLike, TensorIR_EvaluatesInComputeType]>;
 def TensorIR_GeluApproxTanhBwdOp
-    : TensorIR_PointWiseOpBinary<"gelu_approx_tanh_bwd", [ResultsAreFloatLike]>;
+    : TensorIR_PointWiseOpBinary<
+          "gelu_approx_tanh_bwd", [ResultsAreFloatLike, TensorIR_EvaluatesInComputeType]>;
 def TensorIR_ReluBwdOp
     : TensorIR_PointWiseOpBinary<"relu_bwd", [ResultsAreFloatLike]>;
 
-def TensorIR_SoftplusFwdOp : TensorIR_ActivationFwdWithBetaOp<"softplus_fwd">;
+def TensorIR_SoftplusFwdOp : TensorIR_ActivationFwdWithBetaOp<
+    "softplus_fwd", [ResultsAreFloatLike, TensorIR_EvaluatesInComputeType]> {
+  let description = [{
+    Computes `log(1 + exp(beta * x)) / beta` for each element of `x`. The
+    activation evaluates in the compute type of `x`, where `beta` must be
+    nonzero.
+  }];
+  let hasVerifier = 1;
+}
 
-def TensorIR_SwishFwdOp : TensorIR_ActivationFwdWithBetaOp<"swish_fwd">;
+def TensorIR_SwishFwdOp : TensorIR_ActivationFwdWithBetaOp<
+    "swish_fwd", [ResultsAreFloatLike, TensorIR_EvaluatesInComputeType]>;
 
-def TensorIR_EluFwdOp : TensorIR_ActivationFwdWithBetaOp<"elu_fwd">;
+def TensorIR_EluFwdOp : TensorIR_ActivationFwdWithBetaOp<
+    "elu_fwd", [ResultsAreFloatLike, TensorIR_EvaluatesInComputeType]>;
 
-def TensorIR_SoftplusBwdOp : TensorIR_ActivationBwdWithBetaOp<"softplus_bwd">;
+def TensorIR_SoftplusBwdOp : TensorIR_ActivationBwdWithBetaOp<
+    "softplus_bwd", [ResultsAreFloatLike, TensorIR_EvaluatesInComputeType]>;
 
-def TensorIR_SwishBwdOp : TensorIR_ActivationBwdWithBetaOp<"swish_bwd">;
+def TensorIR_SwishBwdOp : TensorIR_ActivationBwdWithBetaOp<
+    "swish_bwd", [ResultsAreFloatLike, TensorIR_EvaluatesInComputeType]>;
 
-def TensorIR_EluBwdOp : TensorIR_ActivationBwdWithBetaOp<"elu_bwd">;
+def TensorIR_EluBwdOp : TensorIR_ActivationBwdWithBetaOp<
+    "elu_bwd", [ResultsAreFloatLike, TensorIR_EvaluatesInComputeType]>;
 
 def TensorIR_BinarySelectOp : TensorIR_PointWiseOpBase<"binary_select",
   [AllTypesMatch<["lhs", "rhs", "output"]>,
@@ -611,8 +635,8 @@ def TensorIR_CmpOp : TensorIR_PointWiseOpBase<"cmp",
   }];
   let arguments = (ins
     Comparator:$comparator,
-    Arg<TensorIR_TensorType, "Left-hand side tensor of the operation">:$lhs,
-    Arg<TensorIR_TensorType, "Right-hand side tensor of the operation">:$rhs
+    Arg<TensorIR_ArithmeticTensor, "Left-hand side tensor of the operation">:$lhs,
+    Arg<TensorIR_ArithmeticTensor, "Right-hand side tensor of the operation">:$rhs
   );
   let results = (outs
     TensorIR_BoolTensor:$output
@@ -721,6 +745,20 @@ def TensorIR_ReduceOp
     that slice is NaN. `amax` first takes the absolute value of each element
     and then applies the same NaN-propagating maximum reduction.
 
+    The optional `compute_type` specifies the floating-point type used for
+    input conversion, intermediate arithmetic, partial reductions, and
+    finalization. For example, `norm2` squares inputs, sums, and takes the
+    square root in this type; `avg` also divides in this type. The final value
+    is converted to the result element type. Explicit types may be f16, bf16,
+    f32, or f64 and require floating-point inputs and results.
+
+    Without `compute_type`, floating-point `add`, `mul`, `mul_no_zeros`,
+    `avg`, `norm1`, and `norm2` use the compute type of the input element type.
+    The exact `min`, `max`, and `amax` modes use the input element type.
+    Integer reductions retain their input element type. Backends may widen
+    unsupported arithmetic only while preserving the specified precision.
+    The reference interpreter does not support explicit `compute_type`.
+
     ```mlir
     %reduce = nv_tensor_ir.reduce(%input)<
         dimensions = [1],
@@ -742,18 +780,23 @@ def TensorIR_ReduceOp
     equal their input extents.
   }];
   let arguments = (ins
-    TensorIR_TensorType:$input,
+    TensorIR_ArithmeticTensor:$input,
     ConfinedAttr<DenseI32ArrayAttr, [DenseArrayMinCt<1>]>:$dimensions,
-    ReductionModeAttr:$reduction_mode
+    ReductionModeAttr:$reduction_mode,
+    OptionalAttr<TypeAttrOf<AnyTypeOf<[F16, BF16, F32, F64]>>>:$compute_type
   );
-  let results = (outs TensorIR_TensorType:$output);
+  let results = (outs TensorIR_ArithmeticTensor:$output);
   let assemblyFormat = [{`(`$input`)` `<`
                          `dimensions` `=` $dimensions `,`
-                         `reduction_mode` `=` $reduction_mode `>`
+                         `reduction_mode` `=` $reduction_mode
+                         (`,` `compute_type` `=` $compute_type^)? `>`
                          attr-dict `:` type($input) `->` type($output)}];
   let extraClassDeclaration = [{
     /// Returns true when the result omits every reduced dimension.
     bool dropsReducedDimensions();
+
+    /// Returns the explicit compute type or the mode-dependent default.
+    Type getEffectiveComputeType();
   }];
   let hasFolder = 1;
   let hasVerifier = 1;

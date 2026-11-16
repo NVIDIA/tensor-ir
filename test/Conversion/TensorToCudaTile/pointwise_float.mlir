@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt -discover-iteration-space-info -convert-tensor-to-cuda-tile="codegen-strategy=affine_map" -split-input-file %s | FileCheck %s --check-prefixes=CHECK,AFFINE
+// RUN: tensor_ir-opt -tir-expand-ops -discover-iteration-space-info -convert-tensor-to-cuda-tile="codegen-strategy=affine_map" -split-input-file %s | FileCheck %s --check-prefixes=CHECK,AFFINE
 // RUN: tensor_ir-opt -layout-propagation-pipeline -split-input-file %s | FileCheck %s --check-prefixes=CHECK,LAYOUT
 
 // Verify lowering of pointwise operations for a floating point type (F32).
@@ -140,10 +140,10 @@ nv_tensor_ir.graph @test_exp2_ftz_op(%arg0: tensor<128xf32>) -> tensor<128xf32> 
 
 // CHECK-LABEL: entry @test_exp_op_bf16(
 // CHECK: %[[ARG0:.*]], %{{.*}} = load_view_tko {{.*}} -> [[BF16_TILE:tile<[0-9]+xbf16>]]
-// CHECK: %[[UP:.*]] = ftof %[[ARG0]] : [[BF16_TILE]] -> [[F32_TILE:tile<[0-9]+xf32>]]
-// CHECK: %[[EXP:.*]] = exp %[[UP]] : [[F32_TILE]]
-// CHECK: %[[RESULT:.*]] = ftof %[[EXP]] : [[F32_TILE]] -> [[BF16_TILE]]
-// CHECK: store_view_tko weak %[[RESULT]]
+// CHECK-NOT: ftof
+// CHECK: %[[EXP:.*]] = exp %[[ARG0]] : [[BF16_TILE]]
+// CHECK-NOT: ftof
+// CHECK: store_view_tko weak %[[EXP]]
 nv_tensor_ir.graph @test_exp_op_bf16(%arg0: tensor<128xbf16>) -> tensor<128xbf16> {
   %out = exp %arg0 : tensor<128xbf16>
   results %out : tensor<128xbf16>
@@ -153,10 +153,10 @@ nv_tensor_ir.graph @test_exp_op_bf16(%arg0: tensor<128xbf16>) -> tensor<128xbf16
 
 // CHECK-LABEL: entry @test_exp_op_f16(
 // CHECK: %[[ARG0:.*]], %{{.*}} = load_view_tko {{.*}} -> [[F16_TILE:tile<[0-9]+xf16>]]
-// CHECK: %[[UP:.*]] = ftof %[[ARG0]] : [[F16_TILE]] -> [[F32_TILE:tile<[0-9]+xf32>]]
-// CHECK: %[[EXP:.*]] = exp %[[UP]] : [[F32_TILE]]
-// CHECK: %[[RESULT:.*]] = ftof %[[EXP]] : [[F32_TILE]] -> [[F16_TILE]]
-// CHECK: store_view_tko weak %[[RESULT]]
+// CHECK-NOT: ftof
+// CHECK: %[[EXP:.*]] = exp %[[ARG0]] : [[F16_TILE]]
+// CHECK-NOT: ftof
+// CHECK: store_view_tko weak %[[EXP]]
 nv_tensor_ir.graph @test_exp_op_f16(%arg0: tensor<128xf16>) -> tensor<128xf16> {
   %out = exp %arg0 : tensor<128xf16>
   results %out : tensor<128xf16>
@@ -357,10 +357,10 @@ nv_tensor_ir.graph @test_div_op_f32_to_low_precision_multiple_users(
 // -----
 
 // CHECK-LABEL: entry @test_div_op_f16(
-// CHECK: %[[ARG0:.*]], %{{.*}} = load_view_tko {{.*}} -> [[F16_TILE:tile<[0-9]+xf16>]]
-// CHECK: %[[ARG1:.*]], %{{.*}} = load_view_tko {{.*}} -> [[F16_TILE]]
-// CHECK: %[[UP0:.*]] = ftof %[[ARG0]] : [[F16_TILE]] -> [[F32_TILE:tile<[0-9]+xf32>]]
-// CHECK: %[[UP1:.*]] = ftof %[[ARG1]] : [[F16_TILE]] -> [[F32_TILE]]
+// CHECK-DAG: %[[ARG0:.*]], %{{.*}} = load_view_tko {{.*}} -> [[F16_TILE:tile<[0-9]+xf16>]]
+// CHECK-DAG: %[[ARG1:.*]], %{{.*}} = load_view_tko {{.*}} -> [[F16_TILE]]
+// CHECK-DAG: %[[UP0:.*]] = ftof %[[ARG0]] : [[F16_TILE]] -> [[F32_TILE:tile<[0-9]+xf32>]]
+// CHECK-DAG: %[[UP1:.*]] = ftof %[[ARG1]] : [[F16_TILE]] -> [[F32_TILE]]
 // CHECK: %[[DIV:.*]] = divf %[[UP0]], %[[UP1]] rounding<full> : [[F32_TILE]]
 // CHECK: %[[RESULT:.*]] = ftof %[[DIV]] : [[F32_TILE]] -> [[F16_TILE]]
 // CHECK: store_view_tko weak %[[RESULT]]
@@ -373,10 +373,10 @@ nv_tensor_ir.graph @test_div_op_f16(%arg0: tensor<128xf16>,
 // -----
 
 // CHECK-LABEL: entry @test_div_op_bf16(
-// CHECK: %[[ARG0:.*]], %{{.*}} = load_view_tko {{.*}} -> [[BF16_TILE:tile<[0-9]+xbf16>]]
-// CHECK: %[[ARG1:.*]], %{{.*}} = load_view_tko {{.*}} -> [[BF16_TILE]]
-// CHECK: %[[UP0:.*]] = ftof %[[ARG0]] : [[BF16_TILE]] -> [[F32_TILE:tile<[0-9]+xf32>]]
-// CHECK: %[[UP1:.*]] = ftof %[[ARG1]] : [[BF16_TILE]] -> [[F32_TILE]]
+// CHECK-DAG: %[[ARG0:.*]], %{{.*}} = load_view_tko {{.*}} -> [[BF16_TILE:tile<[0-9]+xbf16>]]
+// CHECK-DAG: %[[ARG1:.*]], %{{.*}} = load_view_tko {{.*}} -> [[BF16_TILE]]
+// CHECK-DAG: %[[UP0:.*]] = ftof %[[ARG0]] : [[BF16_TILE]] -> [[F32_TILE:tile<[0-9]+xf32>]]
+// CHECK-DAG: %[[UP1:.*]] = ftof %[[ARG1]] : [[BF16_TILE]] -> [[F32_TILE]]
 // CHECK: %[[DIV:.*]] = divf %[[UP0]], %[[UP1]] rounding<full> : [[F32_TILE]]
 // CHECK: %[[RESULT:.*]] = ftof %[[DIV]] : [[F32_TILE]] -> [[BF16_TILE]]
 // CHECK: store_view_tko weak %[[RESULT]]

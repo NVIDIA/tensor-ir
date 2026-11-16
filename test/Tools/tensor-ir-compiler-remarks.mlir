@@ -1,8 +1,16 @@
 // REQUIRES: tensor-ir-tileiras
-// RUN: tensor_ir-compiler %s --tileiras-path="%tensor_ir_tileiras" --tile-size=64x64 --remarks=memory --remarks-output-file=%t.yaml
+// RUN: tensor_ir-compiler %s --tileiras-path="%tensor_ir_tileiras" --tile-size=64x64 --remarks=memory --remarks-output-file=%t.yaml \
+// RUN:   | FileCheck %s --check-prefix=STDOUT
 // RUN: FileCheck %s --check-prefix=YAML --input-file=%t.yaml
 // RUN: tensor_ir-compiler %s --tileiras-path="%tensor_ir_tileiras" --tile-size=64x64 --remarks=all --remarks-passed=inherit --remarks-analysis=none --remarks-missed=none --remarks-failed=none --remarks-output-file=- | FileCheck %s --check-prefix=PASSED
 
+// STDOUT: Processing:
+// STDOUT-NEXT: Read {{[0-9]+}} bytes
+// STDOUT-NEXT: Parsed MLIR successfully
+// STDOUT-NEXT: Compiling...
+// STDOUT-NEXT: Compiled successfully
+// STDOUT-NEXT: Done: {{.*}}
+// STDOUT-NOT: {{.}}
 // YAML-DAG: --- !Passed
 // YAML-DAG: --- !Failure
 // YAML-DAG: Pass:{{ *}}Memory

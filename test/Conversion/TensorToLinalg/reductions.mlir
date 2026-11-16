@@ -45,60 +45,63 @@ nv_tensor_ir.graph @reduce_mul(%a: tensor<2x3x4xf32>) -> tensor<1x3x1xf32> {
 // -----
 
 // CHECK-LABEL: func.func @reduce_min(
-// CHECK-SAME: %[[A:[^:]+]]: tensor<2x3x4xf32>
-nv_tensor_ir.graph @reduce_min(%a: tensor<2x3x4xf32>) -> tensor<1x3x1xf32> {
-  %r = reduce(%a)<dimensions = [0, 2], reduction_mode = <min>> : tensor<2x3x4xf32> -> tensor<1x3x1xf32>
-  results %r : tensor<1x3x1xf32>
+// CHECK-SAME: %[[A:[^:]+]]: tensor<2x3x4xf16>
+nv_tensor_ir.graph @reduce_min(%a: tensor<2x3x4xf16>) -> tensor<1x3x1xf16> {
+  %r = reduce(%a)<dimensions = [0, 2], reduction_mode = <min>> : tensor<2x3x4xf16> -> tensor<1x3x1xf16>
+  results %r : tensor<1x3x1xf16>
 }
-// CHECK: %[[ID:.*]] = arith.constant 0x7F800000 : f32
-// CHECK: %[[INIT:.*]] = linalg.fill ins(%[[ID]] : f32)
+// CHECK: %[[ID:.*]] = arith.constant 0x7C00 : f16
+// CHECK: %[[INIT:.*]] = linalg.fill ins(%[[ID]] : f16)
 // CHECK: %[[R:.*]] = linalg.generic
 // CHECK-SAME: indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d1, d2)>, affine_map<(d0, d1, d2) -> (0, d1, 0)>]
 // CHECK-SAME: iterator_types = ["reduction", "parallel", "reduction"]
-// CHECK-SAME: ins(%[[A]] : tensor<2x3x4xf32>) outs(%[[INIT]] : tensor<1x3x1xf32>)
-// CHECK: ^bb0(%[[IN:[^:]+]]: f32, %[[ACC:[^:]+]]: f32):
-// CHECK: %[[SCALAR:.*]] = arith.minimumf %[[ACC]], %[[IN]] : f32
-// CHECK: linalg.yield %[[SCALAR]] : f32
-// CHECK: return %[[R]] : tensor<1x3x1xf32>
+// CHECK-SAME: ins(%[[A]] : tensor<2x3x4xf16>) outs(%[[INIT]] : tensor<1x3x1xf16>)
+// CHECK: ^bb0(%[[IN:[^:]+]]: f16, %[[ACC:[^:]+]]: f16):
+// CHECK: %[[SCALAR:.*]] = arith.minimumf %[[ACC]], %[[IN]] : f16
+// CHECK-NOT: arith.extf
+// CHECK: linalg.yield %[[SCALAR]] : f16
+// CHECK: return %[[R]] : tensor<1x3x1xf16>
 
 // -----
 
 // CHECK-LABEL: func.func @reduce_max(
-// CHECK-SAME: %[[A:[^:]+]]: tensor<2x3x4xf32>
-nv_tensor_ir.graph @reduce_max(%a: tensor<2x3x4xf32>) -> tensor<1x3x1xf32> {
-  %r = reduce(%a)<dimensions = [0, 2], reduction_mode = <max>> : tensor<2x3x4xf32> -> tensor<1x3x1xf32>
-  results %r : tensor<1x3x1xf32>
+// CHECK-SAME: %[[A:[^:]+]]: tensor<2x3x4xbf16>
+nv_tensor_ir.graph @reduce_max(%a: tensor<2x3x4xbf16>) -> tensor<1x3x1xbf16> {
+  %r = reduce(%a)<dimensions = [0, 2], reduction_mode = <max>> : tensor<2x3x4xbf16> -> tensor<1x3x1xbf16>
+  results %r : tensor<1x3x1xbf16>
 }
-// CHECK: %[[ID:.*]] = arith.constant 0xFF800000 : f32
-// CHECK: %[[INIT:.*]] = linalg.fill ins(%[[ID]] : f32)
+// CHECK: %[[ID:.*]] = arith.constant 0xFF80 : bf16
+// CHECK: %[[INIT:.*]] = linalg.fill ins(%[[ID]] : bf16)
 // CHECK: %[[R:.*]] = linalg.generic
 // CHECK-SAME: indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d1, d2)>, affine_map<(d0, d1, d2) -> (0, d1, 0)>]
 // CHECK-SAME: iterator_types = ["reduction", "parallel", "reduction"]
-// CHECK-SAME: ins(%[[A]] : tensor<2x3x4xf32>) outs(%[[INIT]] : tensor<1x3x1xf32>)
-// CHECK: ^bb0(%[[IN:[^:]+]]: f32, %[[ACC:[^:]+]]: f32):
-// CHECK: %[[SCALAR:.*]] = arith.maximumf %[[ACC]], %[[IN]] : f32
-// CHECK: linalg.yield %[[SCALAR]] : f32
-// CHECK: return %[[R]] : tensor<1x3x1xf32>
+// CHECK-SAME: ins(%[[A]] : tensor<2x3x4xbf16>) outs(%[[INIT]] : tensor<1x3x1xbf16>)
+// CHECK: ^bb0(%[[IN:[^:]+]]: bf16, %[[ACC:[^:]+]]: bf16):
+// CHECK: %[[SCALAR:.*]] = arith.maximumf %[[ACC]], %[[IN]] : bf16
+// CHECK-NOT: arith.extf
+// CHECK: linalg.yield %[[SCALAR]] : bf16
+// CHECK: return %[[R]] : tensor<1x3x1xbf16>
 
 // -----
 
 // CHECK-LABEL: func.func @reduce_amax(
-// CHECK-SAME: %[[A:[^:]+]]: tensor<2x3x4xf32>
-nv_tensor_ir.graph @reduce_amax(%a: tensor<2x3x4xf32>) -> tensor<1x3x1xf32> {
-  %r = reduce(%a)<dimensions = [0, 2], reduction_mode = <amax>> : tensor<2x3x4xf32> -> tensor<1x3x1xf32>
-  results %r : tensor<1x3x1xf32>
+// CHECK-SAME: %[[A:[^:]+]]: tensor<2x3x4xf16>
+nv_tensor_ir.graph @reduce_amax(%a: tensor<2x3x4xf16>) -> tensor<1x3x1xf16> {
+  %r = reduce(%a)<dimensions = [0, 2], reduction_mode = <amax>> : tensor<2x3x4xf16> -> tensor<1x3x1xf16>
+  results %r : tensor<1x3x1xf16>
 }
-// CHECK: %[[ID:.*]] = arith.constant 0xFF800000 : f32
-// CHECK: %[[INIT:.*]] = linalg.fill ins(%[[ID]] : f32)
+// CHECK: %[[ID:.*]] = arith.constant 0xFC00 : f16
+// CHECK: %[[INIT:.*]] = linalg.fill ins(%[[ID]] : f16)
 // CHECK: %[[R:.*]] = linalg.generic
 // CHECK-SAME: indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d1, d2)>, affine_map<(d0, d1, d2) -> (0, d1, 0)>]
 // CHECK-SAME: iterator_types = ["reduction", "parallel", "reduction"]
-// CHECK-SAME: ins(%[[A]] : tensor<2x3x4xf32>) outs(%[[INIT]] : tensor<1x3x1xf32>)
-// CHECK: ^bb0(%[[IN:[^:]+]]: f32, %[[ACC:[^:]+]]: f32):
-// CHECK: %[[ABS:.*]] = math.absf %[[IN]] : f32
-// CHECK: %[[SCALAR:.*]] = arith.maximumf %[[ACC]], %[[ABS]] : f32
-// CHECK: linalg.yield %[[SCALAR]] : f32
-// CHECK: return %[[R]] : tensor<1x3x1xf32>
+// CHECK-SAME: ins(%[[A]] : tensor<2x3x4xf16>) outs(%[[INIT]] : tensor<1x3x1xf16>)
+// CHECK: ^bb0(%[[IN:[^:]+]]: f16, %[[ACC:[^:]+]]: f16):
+// CHECK: %[[ABS:.*]] = math.absf %[[IN]] : f16
+// CHECK: %[[SCALAR:.*]] = arith.maximumf %[[ACC]], %[[ABS]] : f16
+// CHECK-NOT: arith.extf
+// CHECK: linalg.yield %[[SCALAR]] : f16
+// CHECK: return %[[R]] : tensor<1x3x1xf16>
 
 // -----
 
@@ -278,36 +281,6 @@ nv_tensor_ir.graph @reduce_ud_unsorted(%a: tensor<2x3x4xf32>) -> tensor<3xf32> {
 // CHECK: linalg.generic
 // CHECK-SAME: indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d1, d2)>, affine_map<(d0, d1, d2) -> (d1)>]
 // CHECK-SAME: iterator_types = ["reduction", "parallel", "reduction"]
-
-// -----
-
-// CHECK-LABEL: func.func @reduce_min_finite(
-nv_tensor_ir.graph @reduce_min_finite(%a: tensor<4xf8E4M3FN>) -> tensor<1xf8E4M3FN> {
-  %r = reduce(%a)<dimensions = [0], reduction_mode = <min>> : tensor<4xf8E4M3FN> -> tensor<1xf8E4M3FN>
-  results %r : tensor<1xf8E4M3FN>
-}
-// CHECK: %[[ID:.*]] = arith.constant 4.480000e+02 : f8E4M3FN
-// CHECK: linalg.fill ins(%[[ID]] : f8E4M3FN)
-
-// -----
-
-// CHECK-LABEL: func.func @reduce_max_finite(
-nv_tensor_ir.graph @reduce_max_finite(%a: tensor<4xf8E4M3FN>) -> tensor<1xf8E4M3FN> {
-  %r = reduce(%a)<dimensions = [0], reduction_mode = <max>> : tensor<4xf8E4M3FN> -> tensor<1xf8E4M3FN>
-  results %r : tensor<1xf8E4M3FN>
-}
-// CHECK: %[[ID:.*]] = arith.constant -4.480000e+02 : f8E4M3FN
-// CHECK: linalg.fill ins(%[[ID]] : f8E4M3FN)
-
-// -----
-
-// CHECK-LABEL: func.func @reduce_amax_finite(
-nv_tensor_ir.graph @reduce_amax_finite(%a: tensor<4xf8E4M3FN>) -> tensor<1xf8E4M3FN> {
-  %r = reduce(%a)<dimensions = [0], reduction_mode = <amax>> : tensor<4xf8E4M3FN> -> tensor<1xf8E4M3FN>
-  results %r : tensor<1xf8E4M3FN>
-}
-// CHECK: %[[ID:.*]] = arith.constant -4.480000e+02 : f8E4M3FN
-// CHECK: linalg.fill ins(%[[ID]] : f8E4M3FN)
 
 // -----
 

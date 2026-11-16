@@ -2,6 +2,42 @@
 
 module {
   gpu.module @kernels {
+    func.func @unnormalized_compute_type(%x: tensor<8xf32>) attributes {gpu.kernel} {
+      // expected-error @below {{requires tir-expand-ops before CUDA Tile conversion}}
+      %r = nv_tensor_ir.reduce(%x) <dimensions = [0], reduction_mode = <add>, compute_type = f64> : tensor<8xf32> -> tensor<1xf32>
+      return
+    }
+  }
+}
+
+// -----
+
+module {
+  gpu.module @kernels {
+    func.func @unnormalized_default_compute_type(%x: tensor<8xbf16>) attributes {gpu.kernel} {
+      // expected-error @below {{requires tir-expand-ops before CUDA Tile conversion}}
+      %r = nv_tensor_ir.reduce(%x) <dimensions = [0], reduction_mode = <add>> : tensor<8xbf16> -> tensor<1xbf16>
+      return
+    }
+  }
+}
+
+// -----
+
+module {
+  gpu.module @kernels {
+    func.func @half_approx_exp(%x: tensor<8xf16>) attributes {gpu.kernel} {
+      // expected-error @below {{requires tir-expand-ops before CUDA Tile conversion}}
+      %r = nv_tensor_ir.exp %x <{rounding_mode = #nv_tensor_ir.exp_rounding_mode<approx>}> : tensor<8xf16>
+      return
+    }
+  }
+}
+
+// -----
+
+module {
+  gpu.module @kernels {
   func.func @bad_axis() attributes {gpu.kernel} {
     // expected-error @+2 {{staged TensorIR kernels require the x grid axis}}
     // expected-error @+1 {{failed to legalize operation 'gpu.block_id'}}
@@ -172,7 +208,7 @@ module {
   gpu.module @kernels {
     func.func @log1p() attributes {gpu.kernel} {
       %input = nv_tensor_ir.constant dense<1.0> : tensor<4xf32>
-      // expected-error @+1 {{failed to legalize operation 'nv_tensor_ir.log1p'}}
+      // expected-error @+1 {{requires tir-expand-ops before CUDA Tile conversion}}
       nv_tensor_ir.log1p %input : tensor<4xf32>
       return
     }
@@ -185,7 +221,7 @@ module {
   gpu.module @kernels {
     func.func @expm1() attributes {gpu.kernel} {
       %input = nv_tensor_ir.constant dense<1.0> : tensor<4xf32>
-      // expected-error @+1 {{failed to legalize operation 'nv_tensor_ir.expm1'}}
+      // expected-error @+1 {{requires tir-expand-ops before CUDA Tile conversion}}
       nv_tensor_ir.expm1 %input : tensor<4xf32>
       return
     }
@@ -236,9 +272,12 @@ module {
     func.func @fp4_reduction_combine() attributes {gpu.kernel} {
       %input = nv_tensor_ir.constant dense<1.0> : tensor<2x4xf4E2M1FN>
       // expected-error @+1 {{FP4 reductions require scalar combine values that CUDA Tile cannot represent}}
-      %result = nv_tensor_ir.reduce(%input)
-          <dimensions = [1], reduction_mode = <add>>
-          : tensor<2x4xf4E2M1FN> -> tensor<2x1xf4E2M1FN>
+      %result = nv_tensor_ir.reduce_ud(%input)
+          <dimensions = [1], identity = [0.0 : f4E2M1FN]>
+          (%accumulator: f4E2M1FN, %value: f4E2M1FN) {
+        %sum = arith.addf %accumulator, %value : f4E2M1FN
+        nv_tensor_ir.yield %sum : f4E2M1FN
+      } : tensor<2x4xf4E2M1FN> -> tensor<2x1xf4E2M1FN>
       return
     }
   }

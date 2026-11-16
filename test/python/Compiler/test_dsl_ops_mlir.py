@@ -4,8 +4,11 @@
 # RUN: %pytest %s -x | FileCheck %s
 
 
+import io
+
 import pytest
 from nv_tensor_ir import dsl as tir
+from nv_tensor_ir._mlir import ir
 from nv_tensor_ir.dsl.cuda_tile_backend import prepare_tensor_infos
 from nv_tensor_ir.dsl.module_builder import build_mlir_module
 
@@ -90,3 +93,60 @@ def test_dynamic_splat_of_ternary_operand():
     # CHECK: %[[SCALE:.*]] = splat {{.*}} dynamic_dims(%[[M]], %[[N]]) : tensor<?x?xf32>
     # CHECK: fma %[[INPUT]], %[[SCALE]], %[[INPUT]]
     print(module)
+
+
+@pytest.mark.parametrize(
+    "compute_type",
+    [None, tir.DataType.F16, tir.DataType.BF16, tir.DataType.F32, tir.DataType.F64],
+)
+def test_reduce_compute_type(compute_type):
+    @tir.kernel
+    def reduction(x):
+        return tir.reduce(x, dimensions=(0,), compute_type=compute_type)
+
+    graph = tir.trace(
+        reduction,
+        tir.TensorSpec((8,), dtype=tir.DataType.F32),
+        output=tir.TensorSpec((1,), dtype=tir.DataType.F32),
+    )
+    module, context = build_mlir_module(graph, "reduction")
+    with context:
+        assert module.operation.verify()
+        text = str(module)
+        if compute_type is None:
+            assert "compute_type" not in text
+        else:
+            assert f"compute_type = {compute_type.value}" in text
+        assert str(ir.Module.parse(text)) == text
+        bytecode = io.BytesIO()
+        module.operation.write_bytecode(bytecode)
+        assert str(ir.Module.parse(bytecode.getvalue())) == text
+
+
+@pytest.mark.parametrize(
+    "compute_type", [tir.DataType.SI32, tir.DataType.F8E4M3FN, "f32"]
+)
+def test_reduce_invalid_compute_type(compute_type):
+    @tir.kernel
+    def reduction(x):
+        return tir.reduce(x, dimensions=(0,), compute_type=compute_type)
+
+    with pytest.raises(TypeError):
+        tir.trace(
+            reduction,
+            tir.TensorSpec((8,), dtype=tir.DataType.F32),
+            output=tir.TensorSpec((1,), dtype=tir.DataType.F32),
+        )
+
+
+def test_reduce_integer_compute_type():
+    @tir.kernel
+    def reduction(x):
+        return tir.reduce(x, dimensions=(0,), compute_type=tir.DataType.F32)
+
+    with pytest.raises(TypeError, match="floating-point input"):
+        tir.trace(
+            reduction,
+            tir.TensorSpec((8,), dtype=tir.DataType.SI32),
+            output=tir.TensorSpec((1,), dtype=tir.DataType.SI32),
+        )

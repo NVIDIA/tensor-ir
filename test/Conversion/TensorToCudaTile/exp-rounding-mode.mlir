@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt %s --discover-iteration-space-info --convert-tensor-to-cuda-tile="codegen-strategy=affine_map" --split-input-file | FileCheck %s
+// RUN: tensor_ir-opt %s --tir-expand-ops --discover-iteration-space-info --convert-tensor-to-cuda-tile="codegen-strategy=affine_map" --split-input-file | FileCheck %s
 // RUN: tensor_ir-opt %s --layout-propagation-pipeline --split-input-file | FileCheck %s
 
 // The same input with different accuracy policies must remain distinct after
@@ -20,10 +20,10 @@ nv_tensor_ir.graph @explicit_modes(%x: tensor<128xf32>) -> (tensor<128xf32>, ten
 // Omitted modes use full even for low-precision inputs, preserving the dtype.
 // CHECK-LABEL: entry @default_bf16(
 // CHECK: %[[INPUT:.*]], %{{.*}} = load_view_tko
-// CHECK: %[[WIDE:.*]] = ftof %[[INPUT]] : tile<{{[0-9]+}}xbf16> -> tile<{{[0-9]+}}xf32>
-// CHECK: %[[EXP:.*]] = exp %[[WIDE]] : tile<{{[0-9]+}}xf32>
-// CHECK: %[[NARROW:.*]] = ftof %[[EXP]] : tile<{{[0-9]+}}xf32> -> tile<{{[0-9]+}}xbf16>
-// CHECK: store_view_tko weak %[[NARROW]],
+// CHECK-NOT: ftof
+// CHECK: %[[EXP:.*]] = exp %[[INPUT]] : tile<{{[0-9]+}}xbf16>
+// CHECK-NOT: ftof
+// CHECK: store_view_tko weak %[[EXP]],
 nv_tensor_ir.graph @default_bf16(%x: tensor<128xbf16>) -> tensor<128xbf16> {
   %full = exp %x : tensor<128xbf16>
   results %full : tensor<128xbf16>
@@ -40,6 +40,20 @@ nv_tensor_ir.graph @default_bf16(%x: tensor<128xbf16>) -> tensor<128xbf16> {
 nv_tensor_ir.graph @approx_f16(%x: tensor<128xf16>) -> tensor<128xf16> {
   %approx = exp %x <{rounding_mode = #nv_tensor_ir.exp_rounding_mode<approx>}> : tensor<128xf16>
   results %approx : tensor<128xf16>
+}
+
+// -----
+
+// CudaTile exp.approx requires f32, including for fp8 inputs.
+// CHECK-LABEL: entry @approx_fp8(
+// CHECK: %[[INPUT:.*]], %{{.*}} = load_view_tko
+// CHECK: %[[WIDE:.*]] = ftof %[[INPUT]] : tile<{{[0-9]+}}xf8E4M3FN> -> tile<{{[0-9]+}}xf32>
+// CHECK: %[[EXP:.*]] = exp %[[WIDE]] rounding<approx> : tile<{{[0-9]+}}xf32>
+// CHECK: %[[NARROW:.*]] = ftof %[[EXP]] : tile<{{[0-9]+}}xf32> -> tile<{{[0-9]+}}xf8E4M3FN>
+// CHECK: store_view_tko weak %[[NARROW]],
+nv_tensor_ir.graph @approx_fp8(%x: tensor<128xf8E4M3FN>) -> tensor<128xf8E4M3FN> {
+  %approx = exp %x <{rounding_mode = #nv_tensor_ir.exp_rounding_mode<approx>}> : tensor<128xf8E4M3FN>
+  results %approx : tensor<128xf8E4M3FN>
 }
 
 // -----

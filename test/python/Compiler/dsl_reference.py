@@ -221,6 +221,10 @@ def evaluate_trace_reference(
                 .expand(shape)
             )
         elif node.kind == NodeKind.REDUCE:
+            if node.kwargs["compute_type"] is not None:
+                raise NotImplementedError(
+                    "compute_type reductions require an explicit test reference"
+                )
             reduction = _reduce_reference(
                 convert_unsupported_torch_dtype(args[0]),
                 tuple(node.kwargs["dimensions"]),

@@ -85,9 +85,7 @@ LogicalResult validateConstantOpLowerable(ConstantOp op);
 
 /// Shared state-free builders used by both codegen strategies.
 Value buildExp(OpBuilder &rewriter, Location loc, Value tile,
-               Type resultElementType,
-               std::optional<ExpRoundingMode> roundingMode = std::nullopt);
-Value buildSigmoid(OpBuilder &rewriter, Value tile);
+               ExpRoundingMode mode);
 Value buildErfApprox(OpBuilder &rewriter, Location loc, Value tile);
 
 /// ----- Implemented in `EmitHelpers.cpp` -------------------------------------

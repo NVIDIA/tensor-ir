@@ -27,6 +27,19 @@ namespace mlir::nv_tensor_ir {
 using namespace mlir;
 using namespace mlir::nv_tensor_ir;
 
+Type nv_tensor_ir::getCudaTileEvaluationType(Operation *op) {
+  Type evaluationType = getEvaluationElementType(op);
+  if (!evaluationType.isF16() && !evaluationType.isBF16()) {
+    return evaluationType;
+  }
+  auto exp = dyn_cast<ExpOp>(op);
+  if (isa<ErfOp>(op) ||
+      (exp && exp.getRoundingMode() == ExpRoundingMode::Approx)) {
+    return Float32Type::get(op->getContext());
+  }
+  return evaluationType;
+}
+
 namespace {
 
 class TensorToCudaTileConversionPass
@@ -282,6 +295,37 @@ private:
       return WalkResult::interrupt();
     });
     if (result.wasInterrupted()) {
+      return failure();
+    }
+
+    // tir-expand-ops replaces composite operations and materializes the CUDA
+    // Tile evaluation type of arithmetic and built-in reductions.
+    WalkResult unexpanded = op.walk([&](Operation *nested) {
+      if (!isa<TensorIRDialect>(nested->getDialect())) {
+        return WalkResult::advance();
+      }
+      bool expanded = true;
+      if (isa<EluFwdOp, ExpM1Op, GeluApproxTanhFwdOp, GeluFwdOp, Log1POp,
+              SigmoidFwdOp, SoftplusFwdOp, SwishFwdOp>(nested)) {
+        expanded = false;
+      } else if (auto reduce = dyn_cast<ReduceOp>(nested)) {
+        Type evaluationType = getCudaTileEvaluationType(reduce);
+        expanded =
+            reduce.getInput().getType().getElementType() == evaluationType &&
+            reduce.getType().getElementType() == evaluationType;
+      } else if (nested->hasTrait<OpTrait::Elementwise>() &&
+                 nested->getNumOperands() > 0) {
+        expanded = getElementTypeOrSelf(nested->getOperand(0).getType()) ==
+                   getCudaTileEvaluationType(nested);
+      }
+      if (!expanded) {
+        nested->emitOpError(
+            "requires tir-expand-ops before CUDA Tile conversion");
+        return WalkResult::interrupt();
+      }
+      return WalkResult::advance();
+    });
+    if (unexpanded.wasInterrupted()) {
       return failure();
     }
 

@@ -22,6 +22,14 @@
 
 //--- undiscovered.mlir
 
+nv_tensor_ir.graph @unnormalized_compute_type(%x: tensor<8xf32>) -> tensor<1xf32> {
+  // expected-error @below {{requires tir-expand-ops before CUDA Tile conversion}}
+  %r = reduce(%x) <dimensions = [0], reduction_mode = <add>, compute_type = f16> : tensor<8xf32> -> tensor<1xf32>
+  results %r : tensor<1xf32>
+}
+
+// -----
+
 // Graphs lowered without iteration-space discovery.
 
 // expected-error @+1 {{Iteration space map not found for affine map codegen}}
@@ -250,16 +258,6 @@ nv_tensor_ir.graph @fp4_single_element() -> tensor<1x1xf4E2M1FN> {
   // expected-error @+1 {{F4E2M1FN tiles must have an even number of elements}}
   %tile = constant dense<1.0> : tensor<1x1xf4E2M1FN>
   results %tile : tensor<1x1xf4E2M1FN>
-}
-
-// -----
-
-nv_tensor_ir.graph @fp4_reduction_combine(%input: tensor<2x4xf4E2M1FN>)
-    -> tensor<2x1xf4E2M1FN> {
-  // expected-error @+1 {{FP4 reductions require scalar combine values that CUDA Tile cannot represent}}
-  %result = reduce(%input) <dimensions = [1], reduction_mode = <add>>
-      : tensor<2x4xf4E2M1FN> -> tensor<2x1xf4E2M1FN>
-  results %result : tensor<2x1xf4E2M1FN>
 }
 
 //--- partition-shape.mlir
