@@ -806,3 +806,33 @@ def test_native_host_artifact_round_trip(host_target, codegen_strategy):
             assert (b"\x7fELF" in encoded) == native
             with tensor_ir_runtime.Artifact.deserialize(encoded) as restored:
                 assert restored.serialize() == encoded
+
+
+@pytest.mark.parametrize("strategy", ["affine-map", "layout-propagation"])
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "splat %scalar : tensor<?xf32>",
+        "broadcast %input : tensor<1xf32> -> tensor<?xf32>",
+        "reshape %input : tensor<1xf32> -> tensor<?xf32>",
+        "iota dimension = 0 : tensor<?xf32>",
+    ],
+)
+def test_cuda_tile_requires_dynamic_dims(operation, strategy, capfd):
+    with ir.Context(), ir.Location.unknown():
+        module = ir.Module.parse(
+            f"""
+            nv_tensor_ir.graph @missing_extents(
+                %input: tensor<1xf32>, %scalar: f32) -> tensor<?xf32> {{
+              %result = {operation}
+              results %result : tensor<?xf32>
+            }}
+            """
+        )
+        assert module.operation.verify()
+        options = tensor_ir_runtime.CompileOptions.parse(f"codegen-strategy={strategy}")
+        options.compute_capability = 100
+        assert not tensor_ir_runtime.can_compile(module, options=options)
+        with pytest.raises(RuntimeError, match="Failed to lower TensorIR to CudaTile"):
+            tensor_ir_runtime.compile(module, options=options)
+        assert "requires one dynamic_dims operand" in capfd.readouterr().err

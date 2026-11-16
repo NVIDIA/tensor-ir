@@ -708,7 +708,6 @@ def TensorIR_ReduceOp
                           "inferOutputFromInputIterSpaceMaps"]>,
                      DeclareOpInterfaceMethods<
                          LayoutPropInterface, ["inferResultLayout"]>,
-    DeclareOpInterfaceMethods<IndexingMapOpInterface>,
     DeclareOpInterfaceMethods<IterationDomainOpInterface>]> {
   let summary = "Reduce operator";
   let description = [{
@@ -766,7 +765,6 @@ def TensorIR_TypedAttrArray
 def TensorIR_ReduceUDOp : TensorIR_Op<"reduce_ud",
   [Pure, SingleBlockImplicitTerminator<"YieldOp">, OpAsmOpInterface,
     DeclareOpInterfaceMethods<LayoutPropInterface, ["inferResultLayout"]>,
-    DeclareOpInterfaceMethods<IndexingMapOpInterface>,
     DeclareOpInterfaceMethods<IterationDomainOpInterface>
   ]> {
   let summary = "Reduce operator for user defined implementation";
@@ -902,7 +900,6 @@ def TensorIR_YieldOp
 }
 
 def TensorIR_ContractionOp : TensorIR_Op<"contraction", [Pure,
-    DeclareOpInterfaceMethods<IndexingMapOpInterface>,
     DeclareOpInterfaceMethods<IterationDomainOpInterface>]> {
   let summary =
       "Tensor contraction with multiple product and reduction dimensions";
@@ -996,7 +993,6 @@ def TensorIR_MatmulOp : TensorIR_Op<"matmul", [
     Pure, OpAsmOpInterface, AnchorOpInterface, IterationSpaceInfoInterface,
     AllRanksMatch<["a", "b", "c"]>,
     DeclareOpInterfaceMethods<LayoutPropInterface, ["inferResultLayout"]>,
-    DeclareOpInterfaceMethods<IndexingMapOpInterface>,
     DeclareOpInterfaceMethods<IterationDomainOpInterface>
   ]> {
   let summary = "Matrix multiplication";
@@ -1182,6 +1178,7 @@ def TensorIR_AssumeShapeOp : TensorIR_Op<"assume_shape"> {
 /// IterationSpaceInfoInterface methods that assume tensor operands.
 def TensorIR_SplatOp : TensorIR_PureTensorOpBase<"splat", [
     DynamicDimsOpInterface,
+    DeclareOpInterfaceMethods<IterationDomainOpInterface>,
     DeclareOpInterfaceMethods<IterationSpaceInfoInterface, [
       "getNumIterSpaceDims",
       "computeCanonicalInputIterSpaceMap",
@@ -1199,10 +1196,9 @@ def TensorIR_SplatOp : TensorIR_PureTensorOpBase<"splat", [
     Creates a tensor where every element is the given scalar operand. The operand
     is required to be of integer/float type.
 
-    `dynamic_dims` may supply one index scalar for every dynamic result
-    dimension, in dimension order. It may be omitted for compatibility with
-    producers that have not yet materialized explicit shape metadata. Static
-    result dimensions do not have corresponding operands.
+    `dynamic_dims` supplies one index scalar for every dynamic result
+    dimension, in dimension order. Static result dimensions do not have
+    corresponding operands.
 
     ```mlir
     %alpha_tensor = nv_tensor_ir.splat %alpha
@@ -1224,6 +1220,7 @@ def TensorIR_SplatOp : TensorIR_PureTensorOpBase<"splat", [
 
 def TensorIR_BroadcastOp : TensorIR_PureTensorOpBase<"broadcast", [
     DynamicDimsOpInterface,
+    DeclareOpInterfaceMethods<IterationDomainOpInterface>,
     DeclareOpInterfaceMethods<LayoutPropInterface, ["inferResultLayout"]>,
     DeclareOpInterfaceMethods<IterationSpaceInfoInterface, ["isIterationSpaceTransition"]>
   ]> {
@@ -1238,9 +1235,8 @@ def TensorIR_BroadcastOp : TensorIR_PureTensorOpBase<"broadcast", [
     accepted. Non-broadcast dims must be either identical or both dynamic; a
     no-op broadcast (no dim changes) is also rejected — remove the op instead.
 
-    `dynamic_dims` may supply one index scalar for every dynamic result
-    dimension, in dimension order. It may be omitted during migration from
-    implicit shape metadata.
+    `dynamic_dims` supplies one index scalar for every dynamic result
+    dimension, in dimension order.
 
     Example:
     ```mlir
@@ -1265,6 +1261,7 @@ def TensorIR_BroadcastOp : TensorIR_PureTensorOpBase<"broadcast", [
 
 def TensorIR_ConstantOp : TensorIR_Op<"constant", [
     Pure, ConstantLike, OpAsmOpInterface,
+    DeclareOpInterfaceMethods<IterationDomainOpInterface>,
     DeclareOpInterfaceMethods<IterationSpaceInfoInterface, [
       "getNumIterSpaceDims",
       "computeCanonicalOutputIterSpaceMap"
@@ -1330,9 +1327,8 @@ def TensorIR_ReshapeOp : TensorIR_Op<"reshape", [
               : tensor<2x3xf32> -> tensor<3x2xf32>
     ```
 
-    `dynamic_dims` may supply one index scalar for every dynamic result
-    dimension, in dimension order. It may be omitted during migration from
-    implicit shape metadata.
+    `dynamic_dims` supplies one index scalar for every dynamic result
+    dimension, in dimension order.
   }];
 
   let arguments = (ins
@@ -1356,6 +1352,7 @@ def TensorIR_TransposeOp
     : TensorIR_Op<"transpose",
                   [Pure, OpAsmOpInterface, SameOperandsAndResultElementType,
                    AllRanksMatch<["input", "output"]>,
+                   DeclareOpInterfaceMethods<IterationDomainOpInterface>,
                    DeclareOpInterfaceMethods<
                        LayoutPropInterface, ["inferResultLayout"]>]> {
   let summary = "Transpose a tensor by permuting its dimensions";
@@ -1502,6 +1499,7 @@ def TensorIR_ConcatenateOp : TensorIR_Op<"concatenate", [
 def TensorIR_IotaOp : TensorIR_Op<"iota", [
     Pure,
     DynamicDimsOpInterface,
+    DeclareOpInterfaceMethods<IterationDomainOpInterface>,
     OpAsmOpInterface]> {
   let summary = [{
     Builds a constant literal on device, incrementing by 1 along dimension.
@@ -1529,9 +1527,8 @@ def TensorIR_IotaOp : TensorIR_Op<"iota", [
      [0, 1, 2, 3, 4, 5, 6, 7 ]]
     ```
 
-    `dynamic_dims` may supply one index scalar for every dynamic result
-    dimension, in dimension order. It may be omitted during migration from
-    implicit shape metadata.
+    `dynamic_dims` supplies one index scalar for every dynamic result
+    dimension, in dimension order.
   }];
 
   let arguments = (ins I64Attr:$dimension, Variadic<Index>:$dynamic_sizes);

@@ -101,9 +101,10 @@ nv_tensor_ir.graph @broadcast_middle_dim(%in: tensor<4x1x8xf32> {nv_tensor_ir.st
 // CHECK-LABEL: @broadcast_static_to_dynamic
 // CHECK: nv_tensor_ir.broadcast: #nv_tensor_ir.tensor_source<0, 0, "(?,32):(0,1)">
 nv_tensor_ir.graph @broadcast_static_to_dynamic(
-    %scale: tensor<1x32xf32> {nv_tensor_ir.stride = "(32,1)"}
+    %scale: tensor<1x32xf32> {nv_tensor_ir.stride = "(32,1)"},
+    %rows: index
 ) -> tensor<?x32xf32> {
-    %out = broadcast %scale : tensor<1x32xf32> -> tensor<?x32xf32>
+    %out = broadcast %scale dynamic_dims(%rows) : tensor<1x32xf32> -> tensor<?x32xf32>
     results %out : tensor<?x32xf32>
 }
 
@@ -115,9 +116,11 @@ nv_tensor_ir.graph @broadcast_static_to_dynamic(
 // CHECK: nv_tensor_ir.broadcast: #nv_tensor_ir.tensor_source<0, 0, "(?,?,32):(32,0,1)", [0]>
 // CHECK: nv_tensor_ir.transpose: #nv_tensor_ir.tensor_source<0, 0, "(?,?,32):(0,32,1)", [0]>
 nv_tensor_ir.graph @dynamic_broadcast_then_transpose(
-    %input: tensor<?x1x32xf32> {nv_tensor_ir.stride = "(32,32,1)"}
+    %input: tensor<?x1x32xf32> {nv_tensor_ir.stride = "(32,32,1)"},
+    %columns: index
 ) -> tensor<?x?x32xf32> {
-    %broadcast = broadcast %input
+    %rows = dim %input dimension = 0 : tensor<?x1x32xf32>
+    %broadcast = broadcast %input dynamic_dims(%rows, %columns)
         : tensor<?x1x32xf32> -> tensor<?x?x32xf32>
     %out = transpose %broadcast permutation = [1, 0, 2]
         : tensor<?x?x32xf32> -> tensor<?x?x32xf32>
@@ -262,8 +265,8 @@ nv_tensor_ir.graph @splat_2d(%val: f32) -> (tensor<4x16xf32> {nv_tensor_ir.strid
 
 // CHECK-LABEL: @splat_dynamic
 // CHECK: nv_tensor_ir.splat: #nv_tensor_ir.tensor_source<-1, 0, "(?,1):(0,0)">
-nv_tensor_ir.graph @splat_dynamic(%val: f32) -> (tensor<?x1xf32>) {
-    %out = splat %val : tensor<?x1xf32>
+nv_tensor_ir.graph @splat_dynamic(%val: f32, %rows: index) -> (tensor<?x1xf32>) {
+    %out = splat %val dynamic_dims(%rows) : tensor<?x1xf32>
     results %out : tensor<?x1xf32>
 }
 
@@ -662,7 +665,8 @@ nv_tensor_ir.graph @reshape_dynamic_with_static_split(
     %in: tensor<64x?xf32> {nv_tensor_ir.stride = "(1,?)"}
 ) -> tensor<8x8x?xf32> {
     %transposed = transpose %in permutation = [1, 0] : tensor<64x?xf32> -> tensor<?x64xf32>
-    %reshaped = reshape %transposed : tensor<?x64xf32> -> tensor<?x8x8xf32>
+    %rows = dim %in dimension = 1 : tensor<64x?xf32>
+    %reshaped = reshape %transposed dynamic_dims(%rows) : tensor<?x64xf32> -> tensor<?x8x8xf32>
     %out = transpose %reshaped permutation = [2, 1, 0] : tensor<?x8x8xf32> -> tensor<8x8x?xf32>
     results %out : tensor<8x8x?xf32>
 }
@@ -675,7 +679,8 @@ nv_tensor_ir.graph @reshape_dynamic_with_static_join(
     %in: tensor<8x8x?xf32> {nv_tensor_ir.stride = "(1,8,?)"}
 ) -> tensor<64x?xf32> {
     %transposed = transpose %in permutation = [2, 1, 0] : tensor<8x8x?xf32> -> tensor<?x8x8xf32>
-    %reshaped = reshape %transposed : tensor<?x8x8xf32> -> tensor<?x64xf32>
+    %rows = dim %in dimension = 2 : tensor<8x8x?xf32>
+    %reshaped = reshape %transposed dynamic_dims(%rows) : tensor<?x8x8xf32> -> tensor<?x64xf32>
     %out = transpose %reshaped permutation = [1, 0] : tensor<?x64xf32> -> tensor<64x?xf32>
     results %out : tensor<64x?xf32>
 }

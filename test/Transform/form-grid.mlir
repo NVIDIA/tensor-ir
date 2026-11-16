@@ -221,7 +221,8 @@ func.func @dynamic_broadcast(%input: memref<?xf32, strided<[?]>>,
 } {
   %input_tensor = bufferization.to_tensor %input restrict
       : memref<?xf32, strided<[?]>> to tensor<?xf32>
-  %expanded = nv_tensor_ir.reshape %input_tensor
+  %size = nv_tensor_ir.dim %input_tensor dimension = 0 : tensor<?xf32>
+  %expanded = nv_tensor_ir.reshape %input_tensor dynamic_dims(%size)
       : tensor<?xf32> -> tensor<1x?xf32>
   //       CHECK:   %[[COUNT:.*]] = arith.ceildivui
   //       CHECK:   scf.forall (%[[BID:.*]]) in (%{{.*}}) {
@@ -231,10 +232,15 @@ func.func @dynamic_broadcast(%input: memref<?xf32, strided<[?]>>,
   //       CHECK:     %[[LOAD:.*]] = nv_tensor_ir.load %[[VIEW]] tile_indices [0, %[[COLUMN]]]
   //  CHECK-SAME:      : memref<1x?xf32, strided<[2, ?]>> to tensor<1x8xf32>
   //       CHECK:     %[[BROADCAST:.*]] = nv_tensor_ir.broadcast %[[LOAD]] : tensor<1x8xf32> -> tensor<2x8xf32>
-  %result = nv_tensor_ir.broadcast %expanded
+  %result = nv_tensor_ir.broadcast %expanded dynamic_dims(%size)
       : tensor<1x?xf32> -> tensor<4x?xf32>
-  //       CHECK:     nv_tensor_ir.store %[[BROADCAST]], %[[OUTPUT]] tile_indices [%[[ROW]], %[[COLUMN]]]
-  bufferization.materialize_in_destination %result in restrict writable %output
+  %one = nv_tensor_ir.constant 1.0 : f32
+  %splat = nv_tensor_ir.splat %one dynamic_dims(%size) : tensor<4x?xf32>
+  //       CHECK:     %[[SPLAT:.*]] = nv_tensor_ir.splat %{{.*}} : tensor<2x8xf32>
+  //       CHECK:     %[[SUM:.*]] = nv_tensor_ir.add %[[BROADCAST]], %[[SPLAT]] : tensor<2x8xf32>
+  %sum = nv_tensor_ir.add %result, %splat : tensor<4x?xf32>
+  //       CHECK:     nv_tensor_ir.store %[[SUM]], %[[OUTPUT]] tile_indices [%[[ROW]], %[[COLUMN]]]
+  bufferization.materialize_in_destination %sum in restrict writable %output
       : (tensor<4x?xf32>, memref<4x?xf32, strided<[?, 1]>>) -> ()
   return
 }

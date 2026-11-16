@@ -1150,7 +1150,12 @@ public:
     }
 
     IRMapping mapping;
+    auto dynamicDims = dyn_cast<DynamicDimsOpInterface>(op);
     for (auto [index, operand] : llvm::enumerate(op->getOperands())) {
+      if (dynamicDims &&
+          dynamicDims.isDynamicDimOperand(op->getOpOperand(index))) {
+        continue;
+      }
       if (!isa<RankedTensorType>(operand.getType())) {
         MLIR_ASSIGN_OR_RETURN(Value scalar,
                               materializeScalar(operand, builder));
@@ -1191,6 +1196,12 @@ public:
 
     Operation *clone = builder.clone(*op, mapping);
     removeAnalysisAttrs(clone);
+    if (auto tiledDims = dyn_cast<DynamicDimsOpInterface>(clone)) {
+      auto dims = tiledDims.getDynamicDims();
+      if (!dims.empty()) {
+        clone->eraseOperands(dims.getBeginOperandIndex(), dims.size());
+      }
+    }
     for (auto [original, result] :
          llvm::zip(op->getResults(), clone->getResults())) {
       if (auto tensorType = dyn_cast<RankedTensorType>(original.getType())) {

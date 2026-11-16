@@ -221,10 +221,10 @@ nv_tensor_ir.graph @graphOpVerifyStrideZeroRejected(
 // -----
 // Broadcast verifier: no-op broadcast (no dim changes from 1 to non-1).
 nv_tensor_ir.graph @broadcastNoOp(
-  %in: tensor<?x?x?xf16>
+  %in: tensor<?x?x?xf16>, %d0: index, %d1: index, %d2: index
 ) -> (tensor<?x?x?xf16>){
   // expected-error @below {{no-op broadcast is not allowed}}
-  %bc = broadcast %in : tensor<?x?x?xf16> -> tensor<?x?x?xf16>
+  %bc = broadcast %in dynamic_dims(%d0, %d1, %d2) : tensor<?x?x?xf16> -> tensor<?x?x?xf16>
   results %bc: tensor<?x?x?xf16>
 }
 
@@ -253,6 +253,15 @@ nv_tensor_ir.graph @ConvertOp(
   // expected-error @below {{all of {input, output} have same shape}}
   %1 = convert %input : tensor<?x?x?xf32> -> tensor<?x?xf64>
   results %1 : tensor<?x?xf64>
+}
+
+// -----
+nv_tensor_ir.graph @ConvertOp(
+  %input: tensor<?x32xf32>
+) -> (tensor<64x32xf16>){
+  // expected-error @below {{'nv_tensor_ir.convert' op failed to verify that all of {input, output} have same shape}}
+  %1 = convert %input : tensor<?x32xf32> -> tensor<64x32xf16>
+  results %1 : tensor<64x32xf16>
 }
 
 // -----
@@ -877,11 +886,10 @@ nv_tensor_ir.graph @dimOutOfBounds(%input: tensor<?x4xf32>)
 
 // -----
 
-// Explicit metadata, when present, has one operand per dynamic result extent.
 nv_tensor_ir.graph @splatWrongDynamicSizeCount(
   %value: f32, %d0: index
 ) -> (tensor<?x?xf32>) {
-  // expected-error @below {{requires either no dynamic_dims operands or one for every dynamic result dimension, but got 1 operand(s) for 2 dynamic dimension(s)}}
+  // expected-error @below {{requires one dynamic_dims operand for every dynamic result dimension, but got 1 operand(s) for 2 dynamic dimension(s)}}
   %result = splat %value dynamic_dims(%d0) : tensor<?x?xf32>
   results %result : tensor<?x?xf32>
 }
@@ -891,7 +899,7 @@ nv_tensor_ir.graph @splatWrongDynamicSizeCount(
 nv_tensor_ir.graph @reshapeWrongDynamicSizeCount(
   %input: tensor<?xf32>, %d0: index
 ) -> (tensor<?x?xf32>) {
-  // expected-error @below {{requires either no dynamic_dims operands or one for every dynamic result dimension, but got 1 operand(s) for 2 dynamic dimension(s)}}
+  // expected-error @below {{requires one dynamic_dims operand for every dynamic result dimension, but got 1 operand(s) for 2 dynamic dimension(s)}}
   %result = reshape %input dynamic_dims(%d0)
       : tensor<?xf32> -> tensor<?x?xf32>
   results %result : tensor<?x?xf32>

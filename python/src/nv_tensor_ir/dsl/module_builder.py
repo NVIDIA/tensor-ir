@@ -3,10 +3,11 @@
 
 from __future__ import annotations
 import os
+from collections import defaultdict
 from collections.abc import Callable, Mapping
 
 from nv_tensor_ir._mlir import ir
-from nv_tensor_ir._mlir.dialects import nv_tensor_ir
+from nv_tensor_ir._mlir.dialects import arith, nv_tensor_ir
 
 from .dtypes import (
     DataType,
@@ -29,6 +30,145 @@ from .tracing import (
 
 OperationBuilder = Callable[..., object]
 TensorInfoOverrides = Mapping[int, TensorInfo]
+DynamicSizes = Callable[[object], list]
+
+_ELEMENTWISE_NODE_KINDS = {
+    NodeKind.UNARY,
+    NodeKind.BINARY,
+    NodeKind.TERNARY,
+    NodeKind.CMP,
+    NodeKind.SELECT,
+    NodeKind.CONVERT,
+    NodeKind.IOTA,
+}
+
+
+class _ExtentSources:
+    """The `dynamic_sizes` operands of splat, broadcast, reshape and iota.
+
+    Trace operations that require equal extents relate pairs of (node,
+    dimension): elementwise operands and results, `like` targets, transposed,
+    unbroadcast, unreduced and matrix-multiplied dimensions, and graph results
+    with their output references. A dynamic extent is a `dim` of the earliest
+    built related value, or its static extent. Each set of related dimensions
+    materializes its extent once.
+    """
+
+    def __init__(
+        self,
+        graph: TraceGraph,
+        values: dict[int, object],
+        overrides: TensorInfoOverrides,
+    ):
+        self._graph = graph
+        self._values = values
+        self._overrides = overrides
+        self._parent: dict[tuple[int, int], tuple[int, int]] = {}
+        self._extents: dict[tuple[int, int], object] = {}
+        nodes = graph.nodes
+        for node_id, node in enumerate(nodes):
+            info = node.value_info
+            if not isinstance(info, TensorInfo):
+                continue
+            rank = len(info.shape)
+            tensor_args = [
+                arg
+                for arg in node.args
+                if isinstance(nodes[arg].value_info, TensorInfo)
+            ]
+            if "like" in node.kwargs:
+                self._relate_all(node_id, node.kwargs["like"], rank)
+            if node.kind in _ELEMENTWISE_NODE_KINDS or node.kind == NodeKind.REDUCE:
+                reduced = node.kwargs.get("dimensions", ())
+                for arg in tensor_args:
+                    if len(nodes[arg].value_info.shape) != rank:
+                        continue
+                    for dim in range(rank):
+                        if dim not in reduced:
+                            self._relate(node_id, dim, arg, dim)
+            elif node.kind == NodeKind.MOVEMENT and node.op == MovementOp.TRANSPOSE:
+                for dim, source in enumerate(node.kwargs["permutation"]):
+                    self._relate(node_id, dim, node.args[0], source)
+            elif node.kind == NodeKind.MOVEMENT and node.op == MovementOp.BROADCAST:
+                input_shape = nodes[node.args[0]].value_info.shape
+                for dim in range(rank):
+                    if input_shape[dim] == info.shape[dim]:
+                        self._relate(node_id, dim, node.args[0], dim)
+            elif node.kind == NodeKind.MATMUL:
+                lhs, rhs = node.args[:2]
+                for arg in (lhs, rhs):
+                    arg_shape = nodes[arg].value_info.shape
+                    for dim in range(rank - 2):
+                        if arg_shape[dim] == info.shape[dim]:
+                            self._relate(node_id, dim, arg, dim)
+                self._relate(node_id, rank - 2, lhs, rank - 2)
+                self._relate(node_id, rank - 1, rhs, rank - 1)
+        for result_id, output_id in zip(
+            graph.result_ids, graph.output_ref_ids, strict=False
+        ):
+            info = nodes[result_id].value_info
+            if isinstance(info, TensorInfo):
+                self._relate_all(result_id, output_id, len(info.shape))
+        # Members of each set of related dimensions, earliest built first.
+        self._members: defaultdict[tuple[int, int], list[tuple[int, int]]] = (
+            defaultdict(list)
+        )
+        for key in sorted(self._parent):
+            self._members[self._find(key)].append(key)
+
+    def _find(self, key: tuple[int, int]) -> tuple[int, int]:
+        root = self._parent.setdefault(key, key)
+        while self._parent[root] != root:
+            root = self._parent[root]
+        while key != root:
+            self._parent[key], key = root, self._parent[key]
+        return root
+
+    def _relate(self, lhs: int, lhs_dim: int, rhs: int, rhs_dim: int) -> None:
+        self._parent[self._find((lhs, lhs_dim))] = self._find((rhs, rhs_dim))
+
+    def _relate_all(self, lhs: int, rhs: int, rank: int) -> None:
+        if len(self._graph.nodes[rhs].value_info.shape) != rank:
+            return
+        for dim in range(rank):
+            self._relate(lhs, dim, rhs, dim)
+
+    def _extent(self, node_id: int, dim: int, loc):
+        # Related dimensions have equal extents, and nodes are built in order,
+        # so the value materialized for the first query serves later ones.
+        root = self._find((node_id, dim))
+        if root in self._extents:
+            return self._extents[root]
+        for source, source_dim in self._members[root]:
+            if source == node_id or source not in self._values:
+                continue
+            info = self._overrides.get(source, self._graph.nodes[source].value_info)
+            extent = info.shape[source_dim]
+            if extent is not None:
+                value = arith.ConstantOp(ir.IndexType.get(), extent, loc=loc).result
+            else:
+                value = nv_tensor_ir.dim(self._values[source], source_dim, loc=loc)
+            self._extents[root] = value
+            return value
+        node = self._graph.nodes[node_id]
+        raise TypeError(
+            f"cannot determine dynamic dimension {dim} of {node.op_name}: no "
+            "related tensor dimension; pass a `like` tensor"
+        )
+
+    def sizes(self, node_id: int, loc) -> DynamicSizes:
+        """The builder of the dynamic sizes of node `node_id`, given its result
+        type."""
+
+        def get(type_) -> list:
+            tensor_type = ir.RankedTensorType(type_)
+            return [
+                self._extent(node_id, dim, loc)
+                for dim in range(tensor_type.rank)
+                if tensor_type.is_dynamic_dim(dim)
+            ]
+
+        return get
 
 
 def _elementwise_op(op: BinaryOp | UnaryOp | TernaryOp):
@@ -98,6 +238,7 @@ def build_mlir_module(
         block = graph_op.regions[0].blocks.append(*input_types)
         for node_id, block_arg in zip(graph.input_ids, block.arguments):
             values[node_id] = block_arg
+        extents = _ExtentSources(graph, values, tensor_info_overrides)
 
         with ir.InsertionPoint(block):
             for node_id, node in enumerate(graph.nodes):
@@ -114,7 +255,12 @@ def build_mlir_module(
                 result_info = _value_info(graph, node_id, tensor_info_overrides)
                 result_type = _node_result_type(node, result_info)
                 result = _build_node(
-                    node, result_info, result_type, values, tensor_info_overrides
+                    node,
+                    result_info,
+                    result_type,
+                    values,
+                    extents.sizes(node_id, _build_mlir_loc(node.loc)),
+                    tensor_info_overrides,
                 )
                 values[node_id] = result
 
@@ -158,6 +304,7 @@ def _build_scan_slice(node, values: dict[int, object], overrides, loc):
     ]
     block = operation.regions[0].blocks.append(*argument_types)
     region_values = dict(zip(region_graph.input_ids, block.arguments, strict=True))
+    region_extents = _ExtentSources(region_graph, region_values, {})
     with ir.InsertionPoint(block):
         for region_node_id, region_node in enumerate(region_graph.nodes):
             if region_node.kind == NodeKind.INPUT:
@@ -174,6 +321,7 @@ def _build_scan_slice(node, values: dict[int, object], overrides, loc):
                 region_info,
                 region_type,
                 region_values,
+                region_extents.sizes(region_node_id, _build_mlir_loc(region_node.loc)),
             )
         nv_tensor_ir.YieldOp(
             [region_values[result_id] for result_id in region_graph.result_ids]
@@ -196,6 +344,7 @@ def _build_node(
     result_info: TensorInfo | ScalarInfo,
     result_type,
     values: dict[int, object],
+    dynamic_sizes: DynamicSizes,
     tensor_info_overrides: TensorInfoOverrides | None = None,
 ):
     loc = _build_mlir_loc(node.loc)
@@ -208,7 +357,9 @@ def _build_node(
         op = nv_tensor_ir.ConstantOp(value, results=[result_type], loc=loc)
     elif node.kind == NodeKind.SPLAT:
         (scalar,) = node.args
-        op = nv_tensor_ir.SplatOp(result_type, values[scalar], [], loc=loc)
+        op = nv_tensor_ir.SplatOp(
+            result_type, values[scalar], dynamic_sizes(result_type), loc=loc
+        )
     elif node.kind == NodeKind.BINARY:
         lhs, rhs = node.args
         if node.op in _BINARY_WITH_BETA_OPS:
@@ -278,13 +429,17 @@ def _build_node(
         if node.op == MovementOp.SHAPE_CAST:
             op = nv_tensor_ir.ShapeCastOp(result_type, values[operand], loc=loc)
         elif node.op == MovementOp.RESHAPE:
-            op = nv_tensor_ir.ReshapeOp(result_type, values[operand], [], loc=loc)
+            op = nv_tensor_ir.ReshapeOp(
+                result_type, values[operand], dynamic_sizes(result_type), loc=loc
+            )
         elif node.op == MovementOp.TRANSPOSE:
             op = nv_tensor_ir.TransposeOp(
                 result_type, values[operand], node.kwargs["permutation"], loc=loc
             )
         elif node.op == MovementOp.BROADCAST:
-            op = nv_tensor_ir.BroadcastOp(result_type, values[operand], [], loc=loc)
+            op = nv_tensor_ir.BroadcastOp(
+                result_type, values[operand], dynamic_sizes(result_type), loc=loc
+            )
         elif node.op == MovementOp.SLICE:
             op = nv_tensor_ir.SliceOp(
                 result_type,
@@ -307,7 +462,10 @@ def _build_node(
         return _build_scan_slice(node, values, tensor_info_overrides or {}, loc=loc)
     elif node.kind == NodeKind.IOTA:
         op = nv_tensor_ir.IotaOp(
-            result_type, int(node.kwargs["dimension"]), [], loc=loc
+            result_type,
+            int(node.kwargs["dimension"]),
+            dynamic_sizes(result_type),
+            loc=loc,
         )
     elif node.kind == NodeKind.REDUCE:
         (operand,) = node.args

@@ -84,9 +84,11 @@ nv_tensor_ir.graph @dynamic_broadcast_transition(
   %reduced = reduce(%input) <dimensions = [1], reduction_mode = <add>>
       : tensor<?x32xf32> -> tensor<?x1xf32>
 
+  %rows = dim %reduced dimension = 0 : tensor<?x1xf32>
+  %columns = dim %bias dimension = 1 : tensor<?x?xf32>
   // CHECK: broadcast
   // CHECK-SAME: nv_tensor_ir.iter_space_id = 1 : i32
-  %broadcast = broadcast %reduced
+  %broadcast = broadcast %reduced dynamic_dims(%rows, %columns)
       : tensor<?x1xf32> -> tensor<?x?xf32>
 
   // CHECK: add

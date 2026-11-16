@@ -222,6 +222,9 @@ static void modelAssumeShape(ShapeRelationBuilder &builder,
 /// Equates dynamic result dimensions with their `dynamic_dims` operands.
 static void modelDynamicDims(ShapeRelationBuilder &builder,
                              DynamicDimsOpInterface dynamic) {
+  if (dynamic.getDynamicDims().empty()) {
+    return;
+  }
   Operation *op = dynamic.getOperation();
   for (OpResult result : op->getResults()) {
     auto type = dyn_cast<RankedTensorType>(result.getType());
@@ -232,25 +235,11 @@ static void modelDynamicDims(ShapeRelationBuilder &builder,
       if (!type.isDynamicDim(dim)) {
         continue;
       }
-      FailureOr<OpFoldResult> size =
-          dynamic.getDimensionSize(result.getResultNumber(), dim);
-      if (failed(size)) {
-        continue;
-      }
       PolyExpr dimensionExpr = builder.getExpr(result, dim);
-      PolyExpr sizeExpr = builder.getExpr(*size);
+      PolyExpr sizeExpr = builder.getExpr(
+          dynamic.getDimensionSize(result.getResultNumber(), dim));
       builder.equate(dimensionExpr, sizeExpr, op, dim);
     }
-  }
-}
-
-static void modelTranspose(ShapeRelationBuilder &builder,
-                           TransposeOp transpose) {
-  for (auto [destination, source] :
-       llvm::enumerate(transpose.getPermutation())) {
-    PolyExpr resultExpr = builder.getExpr(transpose.getOutput(), destination);
-    PolyExpr inputExpr = builder.getExpr(transpose.getInput(), source);
-    builder.equate(resultExpr, inputExpr, transpose, destination);
   }
 }
 
@@ -275,15 +264,13 @@ static void modelConcatenate(ShapeRelationBuilder &builder,
   }
 }
 
-/// Equates operand and result dimensions that index the same loop.
+/// Equates the data-operand and result dimensions that index the same loop.
 static void modelIterationDomain(ShapeRelationBuilder &builder,
                                  IterationDomainOpInterface domain) {
   Operation *op = domain.getOperation();
-  SmallVector<AffineMap> maps = domain.getIterationDomainMaps();
-  SmallVector<PolyExpr> extents(domain.getLoopIteratorTypes().size());
-  ArrayRef<AffineMap> operandMaps =
-      ArrayRef(maps).take_front(op->getNumOperands());
-  for (auto [value, map] : llvm::zip_equal(op->getOperands(), operandMaps)) {
+  SmallVector<PolyExpr> extents(domain.getNumLoops());
+  for (auto [value, map] : llvm::zip_equal(domain.getIndexedValues(),
+                                           domain.getIterationDomainMaps())) {
     for (auto [dim, expr] : llvm::enumerate(map.getResults())) {
       auto axis = dyn_cast<AffineDimExpr>(expr);
       if (!axis) {
@@ -298,40 +285,12 @@ static void modelIterationDomain(ShapeRelationBuilder &builder,
       builder.equate(extent, next, op, dim);
     }
   }
-  for (auto [result, map] : llvm::zip_equal(
-           op->getResults(), ArrayRef(maps).drop_front(op->getNumOperands()))) {
-    for (auto [dim, expr] : llvm::enumerate(map.getResults())) {
-      // Results that are not loop dimensions are static unit axes.
-      auto axis = dyn_cast<AffineDimExpr>(expr);
-      if (!axis) {
-        continue;
-      }
-      PolyExpr extent = extents[axis.getPosition()];
-      if (extent) {
-        PolyExpr resultExpr = builder.getExpr(result, dim);
-        builder.equate(resultExpr, extent, op, dim);
-      }
-    }
-  }
 }
 
 static void modelReshape(ShapeRelationBuilder &builder, ReshapeOp reshape) {
   PolyExpr inputVolume = getVolume(builder, reshape.getInput());
   PolyExpr outputVolume = getVolume(builder, reshape.getOutput());
   builder.equate(inputVolume, outputVolume, reshape);
-}
-
-/// Equates the dimensions that do not broadcast.
-static void modelBroadcast(ShapeRelationBuilder &builder,
-                           BroadcastOp broadcast) {
-  auto inputType = broadcast.getInput().getType();
-  for (int64_t dim = 0; dim < inputType.getRank(); ++dim) {
-    if (inputType.getDimSize(dim) != 1) {
-      PolyExpr resultExpr = builder.getExpr(broadcast.getOutput(), dim);
-      PolyExpr inputExpr = builder.getExpr(broadcast.getInput(), dim);
-      builder.equate(resultExpr, inputExpr, broadcast, dim);
-    }
-  }
 }
 
 /// Equates all ranked shaped operand and result shapes of operations whose
@@ -398,10 +357,6 @@ void nv_tensor_ir::detail::populateShapeRelations(
             modelAssumeShape(builder, assume);
             return true;
           })
-          .Case([&](TransposeOp transpose) {
-            modelTranspose(builder, transpose);
-            return true;
-          })
           .Case([&](ConcatenateOp concat) {
             modelConcatenate(builder, concat);
             return true;
@@ -412,10 +367,6 @@ void nv_tensor_ir::detail::populateShapeRelations(
           })
           .Case([&](ReshapeOp reshape) {
             modelReshape(builder, reshape);
-            return true;
-          })
-          .Case([&](BroadcastOp broadcast) {
-            modelBroadcast(builder, broadcast);
             return true;
           })
           .Default(false);

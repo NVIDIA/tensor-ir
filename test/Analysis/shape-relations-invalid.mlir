@@ -17,11 +17,11 @@ nv_tensor_ir.graph @contradictory_assumptions(%a: tensor<?xf32>) -> tensor<?xf32
 // -----
 
 nv_tensor_ir.graph @contradictory_reshape_volume(%a: tensor<?xf32>) -> tensor<?x4xf32> {
-  // expected-error @below {{contradictory shape equality}}
-  %reshaped = reshape %a : tensor<?xf32> -> tensor<?x4xf32>
-  nv_tensor_ir.assume_shape %reshaped, [2, 4] : tensor<?x4xf32>
   %intermediate = cos %a : tensor<?xf32>
   nv_tensor_ir.assume_shape %intermediate, [12] : tensor<?xf32>
+  %rows = arith.constant 2 : index
+  // expected-error @below {{contradictory shape equality}}
+  %reshaped = reshape %a dynamic_dims(%rows) : tensor<?xf32> -> tensor<?x4xf32>
   results %reshaped : tensor<?x4xf32>
 }
 

@@ -45,9 +45,18 @@ class TensorIR_PureTensorOpBase<string mnemonic, list<Trait> traits = []>
   }];
 }
 
+/// All-parallel iteration domain with identity indexing maps over the operands
+/// and results, as of a pointwise operation.
+def TensorIR_PointwiseIterationDomain : NativeOpTrait<"PointwiseIterationDomain"> {
+  let cppNamespace = "::mlir::nv_tensor_ir";
+}
+
 /// Elementwise operations on ranked tensor operands and results.
 class TensorIR_PointWiseOpBase<string mnemonic, list<Trait> traits = []>
-    : TensorIR_PureTensorOpBase<mnemonic, !listconcat([Elementwise], traits)>;
+    : TensorIR_PureTensorOpBase<
+          mnemonic,
+          !listconcat([Elementwise, IterationDomainOpInterface], traits,
+                      [TensorIR_PointwiseIterationDomain])>;
 
 class TensorIR_PointWiseOpUnary<string mnemonic, list<Trait> traits = [],
                                   Type inputType = TensorIR_TensorType,

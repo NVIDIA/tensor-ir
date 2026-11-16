@@ -4,8 +4,14 @@ nv_tensor_ir.graph @flatten_volumes(
     %a0: tensor<?x2xf32>, %b0: tensor<?x4xf32>,
     %a1: tensor<?x2xf32>, %b1: tensor<?x3xf32>,
     %a2: tensor<?x0xf32>, %b2: tensor<?x0xf32>) -> tensor<?xf32> {
-  %a0_flat = reshape %a0 : tensor<?x2xf32> -> tensor<?xf32>
-  %b0_flat = reshape %b0 : tensor<?x4xf32> -> tensor<?xf32>
+  %a0_flat_d0 = nv_tensor_ir.dim %a0 dimension = 0 : tensor<?x2xf32>
+  %a0_flat_c1 = arith.constant 2 : index
+  %a0_flat_p0 = arith.muli %a0_flat_d0, %a0_flat_c1 : index
+  %a0_flat = reshape %a0 dynamic_dims(%a0_flat_p0) : tensor<?x2xf32> -> tensor<?xf32>
+  %b0_flat_d0 = nv_tensor_ir.dim %b0 dimension = 0 : tensor<?x4xf32>
+  %b0_flat_c1 = arith.constant 4 : index
+  %b0_flat_p0 = arith.muli %b0_flat_d0, %b0_flat_c1 : index
+  %b0_flat = reshape %b0 dynamic_dims(%b0_flat_p0) : tensor<?x4xf32> -> tensor<?xf32>
   %out0 = add %a0_flat, %b0_flat : tensor<?xf32>
   %a0_size = nv_tensor_ir.dim %a0 dimension = 0 : tensor<?x2xf32>
   %b0_size = nv_tensor_ir.dim %b0 dimension = 0 : tensor<?x4xf32>
@@ -15,8 +21,14 @@ nv_tensor_ir.graph @flatten_volumes(
   %b0_volume = arith.muli %b0_size, %b0_scale : index
   // expected-remark @below {{volume_equal_2_4: true}}
   %equal0 = arith.cmpi eq, %a0_volume, %b0_volume {test.shape_query = "volume_equal_2_4"} : index
-  %a1_flat = reshape %a1 : tensor<?x2xf32> -> tensor<?xf32>
-  %b1_flat = reshape %b1 : tensor<?x3xf32> -> tensor<?xf32>
+  %a1_flat_d0 = nv_tensor_ir.dim %a1 dimension = 0 : tensor<?x2xf32>
+  %a1_flat_c1 = arith.constant 2 : index
+  %a1_flat_p0 = arith.muli %a1_flat_d0, %a1_flat_c1 : index
+  %a1_flat = reshape %a1 dynamic_dims(%a1_flat_p0) : tensor<?x2xf32> -> tensor<?xf32>
+  %b1_flat_d0 = nv_tensor_ir.dim %b1 dimension = 0 : tensor<?x3xf32>
+  %b1_flat_c1 = arith.constant 3 : index
+  %b1_flat_p0 = arith.muli %b1_flat_d0, %b1_flat_c1 : index
+  %b1_flat = reshape %b1 dynamic_dims(%b1_flat_p0) : tensor<?x3xf32> -> tensor<?xf32>
   %out1 = add %a1_flat, %b1_flat : tensor<?xf32>
   %a1_size = nv_tensor_ir.dim %a1 dimension = 0 : tensor<?x2xf32>
   %b1_size = nv_tensor_ir.dim %b1 dimension = 0 : tensor<?x3xf32>
@@ -26,8 +38,14 @@ nv_tensor_ir.graph @flatten_volumes(
   %b1_volume = arith.muli %b1_size, %b1_scale : index
   // expected-remark @below {{volume_equal_2_3: true}}
   %equal1 = arith.cmpi eq, %a1_volume, %b1_volume {test.shape_query = "volume_equal_2_3"} : index
-  %a2_flat = reshape %a2 : tensor<?x0xf32> -> tensor<?xf32>
-  %b2_flat = reshape %b2 : tensor<?x0xf32> -> tensor<?xf32>
+  %a2_flat_d0 = nv_tensor_ir.dim %a2 dimension = 0 : tensor<?x0xf32>
+  %a2_flat_c1 = arith.constant 0 : index
+  %a2_flat_p0 = arith.muli %a2_flat_d0, %a2_flat_c1 : index
+  %a2_flat = reshape %a2 dynamic_dims(%a2_flat_p0) : tensor<?x0xf32> -> tensor<?xf32>
+  %b2_flat_d0 = nv_tensor_ir.dim %b2 dimension = 0 : tensor<?x0xf32>
+  %b2_flat_c1 = arith.constant 0 : index
+  %b2_flat_p0 = arith.muli %b2_flat_d0, %b2_flat_c1 : index
+  %b2_flat = reshape %b2 dynamic_dims(%b2_flat_p0) : tensor<?x0xf32> -> tensor<?xf32>
   %out2 = add %a2_flat, %b2_flat : tensor<?xf32>
   %a2_size = nv_tensor_ir.dim %a2 dimension = 0 : tensor<?x0xf32>
   %b2_size = nv_tensor_ir.dim %b2 dimension = 0 : tensor<?x0xf32>
@@ -48,8 +66,12 @@ nv_tensor_ir.graph @flatten_volumes(
 // expected-remark @below {{argument 1: [12]}}
 // expected-remark @below {{result 0: [12]}}
 nv_tensor_ir.graph @scaled_constant(%a: tensor<?x4xf32>, %b: tensor<12xf32>) -> tensor<?xf32> attributes {test.print_signature} {
-  %a_flat = reshape %a : tensor<?x4xf32> -> tensor<?xf32>
-  %b_flat = reshape %b : tensor<12xf32> -> tensor<?xf32>
+  %a_flat_d0 = nv_tensor_ir.dim %a dimension = 0 : tensor<?x4xf32>
+  %a_flat_c1 = arith.constant 4 : index
+  %a_flat_p0 = arith.muli %a_flat_d0, %a_flat_c1 : index
+  %a_flat = reshape %a dynamic_dims(%a_flat_p0) : tensor<?x4xf32> -> tensor<?xf32>
+  %b_flat_c0 = arith.constant 12 : index
+  %b_flat = reshape %b dynamic_dims(%b_flat_c0) : tensor<12xf32> -> tensor<?xf32>
   %out = add %a_flat, %b_flat : tensor<?xf32>
   // expected-remark @below {{dimension: 3}}
   %a_size = nv_tensor_ir.dim %a dimension = 0 {test.shape_query = "dimension"} : tensor<?x4xf32>
@@ -69,7 +91,10 @@ nv_tensor_ir.graph @division_offset_3(%a: tensor<?x2xf32>, %b: tensor<?xf32>, %r
   %twice = arith.muli %n, %two : index
   %extent = arith.addi %twice, %offset : index
   nv_tensor_ir.assume_shape %b, [%extent] : tensor<?xf32>
-  %a_flat = reshape %a : tensor<?x2xf32> -> tensor<?xf32>
+  %a_flat_d0 = nv_tensor_ir.dim %a dimension = 0 : tensor<?x2xf32>
+  %a_flat_c1 = arith.constant 2 : index
+  %a_flat_p0 = arith.muli %a_flat_d0, %a_flat_c1 : index
+  %a_flat = reshape %a dynamic_dims(%a_flat_p0) : tensor<?x2xf32> -> tensor<?xf32>
   %out = add %a_flat, %b : tensor<?xf32>
   %a_size = nv_tensor_ir.dim %a dimension = 0 : tensor<?x2xf32>
   %a_volume = arith.muli %a_size, %two : index
@@ -90,7 +115,10 @@ nv_tensor_ir.graph @division_offset_4(%a: tensor<?x2xf32>, %b: tensor<?xf32>, %r
   %twice = arith.muli %n, %two : index
   %extent = arith.addi %twice, %offset : index
   nv_tensor_ir.assume_shape %b, [%extent] : tensor<?xf32>
-  %a_flat = reshape %a : tensor<?x2xf32> -> tensor<?xf32>
+  %a_flat_d0 = nv_tensor_ir.dim %a dimension = 0 : tensor<?x2xf32>
+  %a_flat_c1 = arith.constant 2 : index
+  %a_flat_p0 = arith.muli %a_flat_d0, %a_flat_c1 : index
+  %a_flat = reshape %a dynamic_dims(%a_flat_p0) : tensor<?x2xf32> -> tensor<?xf32>
   %out = add %a_flat, %b : tensor<?xf32>
   %a_size = nv_tensor_ir.dim %a dimension = 0 : tensor<?x2xf32>
   %a_volume = arith.muli %a_size, %two : index
@@ -110,8 +138,14 @@ nv_tensor_ir.graph @acyclic_scaled_binding(%a: tensor<?x2xf32>, %b: tensor<?x2xf
   %two = arith.constant 2 : index
   %twice = arith.muli %n, %two : index
   nv_tensor_ir.assume_shape %b, [%twice, 2] : tensor<?x2xf32>
-  %a_flat = reshape %a : tensor<?x2xf32> -> tensor<?xf32>
-  %b_flat = reshape %b : tensor<?x2xf32> -> tensor<?xf32>
+  %a_flat_d0 = nv_tensor_ir.dim %a dimension = 0 : tensor<?x2xf32>
+  %a_flat_c1 = arith.constant 2 : index
+  %a_flat_p0 = arith.muli %a_flat_d0, %a_flat_c1 : index
+  %a_flat = reshape %a dynamic_dims(%a_flat_p0) : tensor<?x2xf32> -> tensor<?xf32>
+  %b_flat_d0 = nv_tensor_ir.dim %b dimension = 0 : tensor<?x2xf32>
+  %b_flat_c1 = arith.constant 2 : index
+  %b_flat_p0 = arith.muli %b_flat_d0, %b_flat_c1 : index
+  %b_flat = reshape %b dynamic_dims(%b_flat_p0) : tensor<?x2xf32> -> tensor<?xf32>
   %out = add %a_flat, %b_flat : tensor<?xf32>
   %b_size = nv_tensor_ir.dim %b dimension = 0 : tensor<?x2xf32>
   // expected-remark @below {{dynamic_axes_equal: true}}
@@ -125,8 +159,14 @@ nv_tensor_ir.graph @runtime_factors(%a: tensor<?x?xf32>, %b: tensor<?x?xf32>) ->
   %shared = nv_tensor_ir.dim %a dimension = 1 : tensor<?x?xf32>
   %b0 = nv_tensor_ir.dim %b dimension = 0 : tensor<?x?xf32>
   nv_tensor_ir.assume_shape %b, [%b0, %shared] : tensor<?x?xf32>
-  %a_flat = reshape %a : tensor<?x?xf32> -> tensor<?xf32>
-  %b_flat = reshape %b : tensor<?x?xf32> -> tensor<?xf32>
+  %a_flat_d0 = nv_tensor_ir.dim %a dimension = 0 : tensor<?x?xf32>
+  %a_flat_d1 = nv_tensor_ir.dim %a dimension = 1 : tensor<?x?xf32>
+  %a_flat_p0 = arith.muli %a_flat_d0, %a_flat_d1 : index
+  %a_flat = reshape %a dynamic_dims(%a_flat_p0) : tensor<?x?xf32> -> tensor<?xf32>
+  %b_flat_d0 = nv_tensor_ir.dim %b dimension = 0 : tensor<?x?xf32>
+  %b_flat_d1 = nv_tensor_ir.dim %b dimension = 1 : tensor<?x?xf32>
+  %b_flat_p0 = arith.muli %b_flat_d0, %b_flat_d1 : index
+  %b_flat = reshape %b dynamic_dims(%b_flat_p0) : tensor<?x?xf32> -> tensor<?xf32>
   %out = add %a_flat, %b_flat : tensor<?xf32>
   %a0 = nv_tensor_ir.dim %a dimension = 0 : tensor<?x?xf32>
   %b1 = nv_tensor_ir.dim %b dimension = 1 : tensor<?x?xf32>
@@ -247,7 +287,10 @@ nv_tensor_ir.graph @query_api(%a: tensor<?x4xf32>, %b: tensor<?x4xf32>) -> tenso
 // -----
 
 nv_tensor_ir.graph @late_boundary_assumption(%a: tensor<?xf32>, %b: tensor<?xf32>) -> tensor<?x4xf32> {
-  %reshaped = reshape %a : tensor<?xf32> -> tensor<?x4xf32>
+  %reshaped_d0 = nv_tensor_ir.dim %a dimension = 0 : tensor<?xf32>
+  %reshaped_inner = arith.constant 4 : index
+  %reshaped_rows = arith.divui %reshaped_d0, %reshaped_inner : index
+  %reshaped = reshape %a dynamic_dims(%reshaped_rows) : tensor<?xf32> -> tensor<?x4xf32>
   %zero = arith.constant 0 : index
   %n = tensor.dim %b, %zero : tensor<?xf32>
   %four = arith.constant 4 : index
@@ -293,7 +336,10 @@ nv_tensor_ir.graph @out_of_range_tensor_dim(%a: tensor<?xf32>, %b: tensor<?xf32>
 // -----
 
 nv_tensor_ir.graph @late_intermediate_assumption(%a: tensor<?xf32>, %b: tensor<?xf32>) -> tensor<?x4xf32> {
-  %reshaped = reshape %a : tensor<?xf32> -> tensor<?x4xf32>
+  %reshaped_d0 = nv_tensor_ir.dim %a dimension = 0 : tensor<?xf32>
+  %reshaped_inner = arith.constant 4 : index
+  %reshaped_rows = arith.divui %reshaped_d0, %reshaped_inner : index
+  %reshaped = reshape %a dynamic_dims(%reshaped_rows) : tensor<?xf32> -> tensor<?x4xf32>
   %intermediate = cos %a : tensor<?xf32>
   %n = nv_tensor_ir.dim %b dimension = 0 : tensor<?xf32>
   %four = arith.constant 4 : index
@@ -344,7 +390,10 @@ nv_tensor_ir.graph @query_order(%a: tensor<?xf32>, %b: tensor<?xf32>) -> tensor<
 // -----
 
 nv_tensor_ir.graph @deferred_reshape_query(%a: tensor<?xf32>, %b: tensor<?xf32>) -> tensor<?x4xf32> {
-  %reshaped = reshape %a : tensor<?xf32> -> tensor<?x4xf32>
+  %reshaped_d0 = nv_tensor_ir.dim %a dimension = 0 : tensor<?xf32>
+  %reshaped_inner = arith.constant 4 : index
+  %reshaped_rows = arith.divui %reshaped_d0, %reshaped_inner : index
+  %reshaped = reshape %a dynamic_dims(%reshaped_rows) : tensor<?xf32> -> tensor<?x4xf32>
   %intermediate = cos %a : tensor<?xf32>
   %n = nv_tensor_ir.dim %b dimension = 0 : tensor<?xf32>
   %four = arith.constant 4 : index
@@ -509,22 +558,30 @@ nv_tensor_ir.graph @divisible_after_solve(%x: tensor<?xf32>, %condition: i1) -> 
 
 // -----
 
-nv_tensor_ir.graph @transpose_extents(%a: tensor<?x4xf32>) -> tensor<4x?xf32> {
-  %t = transpose %a permutation = [1, 0] : tensor<?x4xf32> -> tensor<4x?xf32>
-  // expected-remark @below {{transposed: s0}}
-  %t1 = nv_tensor_ir.dim %t dimension = 1 {test.shape_query = "transposed"} : tensor<4x?xf32>
-  results %t : tensor<4x?xf32>
+nv_tensor_ir.graph @transpose_extents(%a: tensor<?x4x?xf32>) -> tensor<?x?x4xf32> {
+  %t = transpose %a permutation = [2, 0, 1] : tensor<?x4x?xf32> -> tensor<?x?x4xf32>
+  %a0 = nv_tensor_ir.dim %a dimension = 0 : tensor<?x4x?xf32>
+  %a2 = nv_tensor_ir.dim %a dimension = 2 : tensor<?x4x?xf32>
+  %t0 = nv_tensor_ir.dim %t dimension = 0 : tensor<?x?x4xf32>
+  %t1 = nv_tensor_ir.dim %t dimension = 1 : tensor<?x?x4xf32>
+  // expected-remark @below {{result0_is_input2: true}}
+  %eq0 = arith.cmpi eq, %t0, %a2 {test.shape_query = "result0_is_input2"} : index
+  // expected-remark @below {{result1_is_input0: true}}
+  %eq1 = arith.cmpi eq, %t1, %a0 {test.shape_query = "result1_is_input0"} : index
+  results %t : tensor<?x?x4xf32>
 }
 
 // -----
 
-nv_tensor_ir.graph @broadcast_extents(%a: tensor<?x1xf32>, %n: index) -> tensor<?x?xf32> {
+nv_tensor_ir.graph @broadcast_extents(%a: tensor<?x1xf32>, %m: index, %n: index) -> tensor<?x?xf32> {
+  %b = broadcast %a dynamic_dims(%m, %n) : tensor<?x1xf32> -> tensor<?x?xf32>
   %a0 = nv_tensor_ir.dim %a dimension = 0 : tensor<?x1xf32>
-  %b = broadcast %a dynamic_dims(%a0, %n) : tensor<?x1xf32> -> tensor<?x?xf32>
-  // expected-remark @below {{kept: s0}}
-  %b0 = nv_tensor_ir.dim %b dimension = 0 {test.shape_query = "kept"} : tensor<?x?xf32>
-  // expected-remark @below {{broadcast: s1}}
-  %b1 = nv_tensor_ir.dim %b dimension = 1 {test.shape_query = "broadcast"} : tensor<?x?xf32>
+  %b0 = nv_tensor_ir.dim %b dimension = 0 : tensor<?x?xf32>
+  // expected-remark @below {{kept: true}}
+  %kept = arith.cmpi eq, %b0, %a0 {test.shape_query = "kept"} : index
+  %b1 = nv_tensor_ir.dim %b dimension = 1 : tensor<?x?xf32>
+  // expected-remark @below {{broadcast: true}}
+  %broadcast = arith.cmpi eq, %b1, %n {test.shape_query = "broadcast"} : index
   results %b : tensor<?x?xf32>
 }
 
@@ -697,7 +754,14 @@ func.func @opaque_tensor_extent() -> tensor<?xf32> {
 
 // A difference that is a rational multiple of an unsolved residual is zero.
 nv_tensor_ir.graph @rational_residual(%a: tensor<?x?x2xf32>) -> tensor<?x4xf32> {
-  %r = reshape %a : tensor<?x?x2xf32> -> tensor<?x4xf32>
+  %r_d0 = nv_tensor_ir.dim %a dimension = 0 : tensor<?x?x2xf32>
+  %r_d1 = nv_tensor_ir.dim %a dimension = 1 : tensor<?x?x2xf32>
+  %r_c2 = arith.constant 2 : index
+  %r_p0 = arith.muli %r_d0, %r_d1 : index
+  %r_p1 = arith.muli %r_p0, %r_c2 : index
+  %r_inner = arith.constant 4 : index
+  %r_rows = arith.divui %r_p1, %r_inner : index
+  %r = reshape %a dynamic_dims(%r_rows) : tensor<?x?x2xf32> -> tensor<?x4xf32>
   %a0 = nv_tensor_ir.dim %a dimension = 0 : tensor<?x?x2xf32>
   %a1 = nv_tensor_ir.dim %a dimension = 1 : tensor<?x?x2xf32>
   %r0 = nv_tensor_ir.dim %r dimension = 0 : tensor<?x4xf32>
@@ -718,7 +782,10 @@ nv_tensor_ir.graph @rational_residual(%a: tensor<?x?x2xf32>) -> tensor<?x4xf32> 
 // A divisor is the gcd of the coefficients of an extent; an upper bound holds
 // over non-negative symbols.
 nv_tensor_ir.graph @divisors_and_bounds(%a: tensor<?x4xf32>, %b: tensor<?xf32>) -> tensor<?xf32> {
-  %r = reshape %a : tensor<?x4xf32> -> tensor<?xf32>
+  %r_d0 = nv_tensor_ir.dim %a dimension = 0 : tensor<?x4xf32>
+  %r_c1 = arith.constant 4 : index
+  %r_p0 = arith.muli %r_d0, %r_c1 : index
+  %r = reshape %a dynamic_dims(%r_p0) : tensor<?x4xf32> -> tensor<?xf32>
   %out = add %r, %b : tensor<?xf32>
   // expected-remark @below {{scaled: 4*s0, divisor = 4, upper_bound = none}}
   %scaled = nv_tensor_ir.dim %b dimension = 0 {test.shape_query = "scaled", test.bounds} : tensor<?xf32>
@@ -743,4 +810,16 @@ func.func @non_index_arithmetic(%a: tensor<?xi32>, %b: tensor<?xi32>, %x: i32, %
   %sum = arith.addi %x, %y : i32
   %product = arith.muli %a, %b : tensor<?xi32>
   return %product, %sum : tensor<?xi32>, i32
+}
+
+// -----
+
+nv_tensor_ir.graph @omitted_dynamic_extents(%input: tensor<1xf32>, %scalar: f32)
+    -> tensor<?xf32> {
+  %broadcast = broadcast %input : tensor<1xf32> -> tensor<?xf32>
+  %reshape = reshape %input : tensor<1xf32> -> tensor<?xf32>
+  %splat = splat %scalar : tensor<?xf32>
+  %iota = iota dimension = 0 : tensor<?xf32>
+  %result = add %broadcast, %splat : tensor<?xf32>
+  results %result : tensor<?xf32>
 }

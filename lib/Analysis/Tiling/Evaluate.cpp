@@ -327,8 +327,11 @@ IterationSpaceValues getIterationSpaceValues(ValueRange initial) {
         if (isa<ConcatenateOp>(op) || (domain && domain.hasReductionLoops())) {
           continue;
         }
+        // Index operands, such as dynamic extents, occupy no tile storage.
         for (auto operand : op->getOperands()) {
-          worklist.push_back(operand);
+          if (!isa<IndexType>(operand.getType())) {
+            worklist.push_back(operand);
+          }
         }
       }
     }

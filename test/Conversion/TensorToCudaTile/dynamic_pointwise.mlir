@@ -334,7 +334,8 @@ module {
       %arg1: tensor<?x128xf32>) ->
       (tensor<?x128xf32>)
       attributes {tile_size = array<i32: 8, 8>} {
-    %reshaped = reshape %arg0 : tensor<?x32x4xf32> -> tensor<?x128xf32>
+    %rows = dim %arg0 dimension = 0 : tensor<?x32x4xf32>
+    %reshaped = reshape %arg0 dynamic_dims(%rows) : tensor<?x32x4xf32> -> tensor<?x128xf32>
     %res = add %reshaped, %arg1 : tensor<?x128xf32>
     results %res : tensor<?x128xf32>
   }

@@ -40,34 +40,19 @@ static Value getDim(OpBuilder &builder, Location loc, Value tensor,
   return tensor::DimOp::create(builder, loc, tensor, dim);
 }
 
-static FailureOr<Value> createEmptyTensor(OpBuilder &builder, Location loc,
-                                          RankedTensorType resultType,
-                                          Value shapeSource = {}) {
+/// Creates an empty tensor of `resultType` whose dynamic dimensions take their
+/// extents from `sizes`.
+static Value createEmptyTensor(OpBuilder &builder, Location loc,
+                               RankedTensorType resultType,
+                               ArrayRef<OpFoldResult> sizes) {
   SmallVector<Value> dynamicSizes;
-  for (auto [dim, size] : llvm::enumerate(resultType.getShape())) {
-    if (!ShapedType::isDynamic(size)) {
-      continue;
+  for (auto [dim, size] : llvm::enumerate(sizes)) {
+    if (resultType.isDynamicDim(dim)) {
+      dynamicSizes.push_back(
+          getValueOrCreateConstantIndexOp(builder, loc, size));
     }
-    auto sourceType = dyn_cast_if_present<RankedTensorType>(
-        shapeSource ? shapeSource.getType() : Type());
-    if (!sourceType || sourceType.getRank() != resultType.getRank()) {
-      return failure();
-    }
-    Value dynamicSize = getDim(builder, loc, shapeSource, dim);
-    dynamicSizes.push_back(dynamicSize);
   }
-  return tensor::EmptyOp::create(builder, loc, resultType, dynamicSizes)
-      .getResult();
-}
-
-static FailureOr<Value> createEmptyTensor(OpBuilder &builder, Location loc,
-                                          RankedTensorType resultType,
-                                          ValueRange dynamicSizes) {
-  if (dynamicSizes.size() != resultType.getNumDynamicDims()) {
-    return failure();
-  }
-  return tensor::EmptyOp::create(builder, loc, resultType, dynamicSizes)
-      .getResult();
+  return tensor::EmptyOp::create(builder, loc, resultType, dynamicSizes);
 }
 
 static TypedAttr getSignlessConstant(TypedAttr attr) {
@@ -470,16 +455,12 @@ public:
       }
     }
     SmallVector<Value> inputs(adaptor.getOperands());
-    Value shapeSource = inputs.empty() ? Value() : inputs.front();
-    FailureOr<Value> empty =
-        createEmptyTensor(rewriter, op.getLoc(), resultType, shapeSource);
-    if (failed(empty)) {
-      return rewriter.notifyMatchFailure(
-          op, "cannot derive dynamic result dimensions from the first input");
-    }
+    Value empty = createEmptyTensor(
+        rewriter, op.getLoc(), resultType,
+        op.getMixedResultSizes(rewriter, inputs, /*resultNumber=*/0));
 
     Value result = createParallelGeneric(
-        rewriter, op.getLoc(), inputs, *empty,
+        rewriter, op.getLoc(), inputs, empty,
         [&](OpBuilder &builder, Location loc, ValueRange args) {
           FailureOr<Value> scalar = buildPointwiseScalar(
               op.getOperation(), args, builder, loc,
@@ -583,14 +564,10 @@ public:
                   ConversionPatternRewriter &rewriter) const override {
     auto resultType =
         cast<RankedTensorType>(getTypeConverter()->convertType(op.getType()));
-    FailureOr<Value> empty = createEmptyTensor(
-        rewriter, op.getLoc(), resultType, adaptor.getDynamicSizes());
-    if (failed(empty)) {
-      return rewriter.notifyMatchFailure(
-          op, "dynamic result dimensions require dynamic_dims operands");
-    }
+    Value empty = tensor::EmptyOp::create(rewriter, op.getLoc(), resultType,
+                                          adaptor.getDynamicSizes());
     auto fill = linalg::FillOp::create(rewriter, op.getLoc(),
-                                       adaptor.getInput(), *empty);
+                                       adaptor.getInput(), empty);
     rewriter.replaceOp(op, fill.getResults());
     return success();
   }
@@ -629,10 +606,8 @@ public:
         }
         dynamicSizes.push_back(size);
       }
-      FailureOr<Value> empty =
-          createEmptyTensor(rewriter, loc, resultType, dynamicSizes);
-      assert(succeeded(empty) && "constructed all empty concat dimensions");
-      rewriter.replaceOp(op, *empty);
+      rewriter.replaceOpWithNewOp<tensor::EmptyOp>(op, resultType,
+                                                   dynamicSizes);
       return success();
     }
     SmallVector<Value> nonemptyInputs;
@@ -680,14 +655,10 @@ public:
 
     Value collapsed = tensor::CollapseShapeOp::create(
         rewriter, op.getLoc(), adaptor.getInput(), reassociation);
-    FailureOr<Value> empty = createEmptyTensor(
-        rewriter, op.getLoc(), resultType, adaptor.getDynamicSizes());
-    if (failed(empty)) {
-      return rewriter.notifyMatchFailure(
-          op, "dynamic result dimensions require dynamic_dims operands");
-    }
+    Value empty = tensor::EmptyOp::create(rewriter, op.getLoc(), resultType,
+                                          adaptor.getDynamicSizes());
     auto broadcast = linalg::BroadcastOp::create(
-        rewriter, op.getLoc(), collapsed, *empty, broadcastDimensions);
+        rewriter, op.getLoc(), collapsed, empty, broadcastDimensions);
     rewriter.replaceOp(op, broadcast.getResults());
     return success();
   }
@@ -715,19 +686,13 @@ public:
             op, resultType, adaptor.getInput(), *reassociation);
         return success();
       }
-      if (adaptor.getDynamicSizes().size() == resultType.getNumDynamicDims()) {
-        SmallVector<OpFoldResult> outputShape = getMixedValues(
-            resultType.getShape(), adaptor.getDynamicSizes(), rewriter);
-        rewriter.replaceOpWithNewOp<tensor::ExpandShapeOp>(
-            op, resultType, adaptor.getInput(), *reassociation, outputShape);
-        return success();
-      }
+      SmallVector<OpFoldResult> outputShape = getMixedValues(
+          resultType.getShape(), adaptor.getDynamicSizes(), rewriter);
+      rewriter.replaceOpWithNewOp<tensor::ExpandShapeOp>(
+          op, resultType, adaptor.getInput(), *reassociation, outputShape);
+      return success();
     }
 
-    if (adaptor.getDynamicSizes().size() != resultType.getNumDynamicDims()) {
-      return rewriter.notifyMatchFailure(
-          op, "non-reassociative dynamic reshape requires dynamic_dims");
-    }
     SmallVector<OpFoldResult> mixedShape = getMixedValues(
         resultType.getShape(), adaptor.getDynamicSizes(), rewriter);
     SmallVector<Value> shapeElements =
@@ -749,20 +714,12 @@ public:
                   ConversionPatternRewriter &rewriter) const override {
     auto resultType =
         cast<RankedTensorType>(getTypeConverter()->convertType(op.getType()));
-    SmallVector<Value> dynamicSizes;
-    for (auto [resultDim, size] : llvm::enumerate(resultType.getShape())) {
-      if (!ShapedType::isDynamic(size)) {
-        continue;
-      }
-      Value dynamicSize = getDim(rewriter, op.getLoc(), adaptor.getInput(),
-                                 op.getPermutation()[resultDim]);
-      dynamicSizes.push_back(dynamicSize);
-    }
-    FailureOr<Value> empty =
-        createEmptyTensor(rewriter, op.getLoc(), resultType, dynamicSizes);
-    assert(succeeded(empty) && "constructed all dynamic dimensions");
+    Value empty = createEmptyTensor(
+        rewriter, op.getLoc(), resultType,
+        op.getMixedResultSizes(rewriter, adaptor.getOperands(),
+                               /*resultNumber=*/0));
     auto transpose = linalg::TransposeOp::create(
-        rewriter, op.getLoc(), adaptor.getInput(), *empty,
+        rewriter, op.getLoc(), adaptor.getInput(), empty,
         llvm::to_vector(op.getPermutation()));
     rewriter.replaceOp(op, transpose.getResults());
     return success();
@@ -805,14 +762,10 @@ public:
                   ConversionPatternRewriter &rewriter) const override {
     auto resultType =
         cast<RankedTensorType>(getTypeConverter()->convertType(op.getType()));
-    FailureOr<Value> empty = createEmptyTensor(
-        rewriter, op.getLoc(), resultType, adaptor.getDynamicSizes());
-    if (failed(empty)) {
-      return rewriter.notifyMatchFailure(
-          op, "dynamic result dimensions require dynamic_dims operands");
-    }
+    Value empty = tensor::EmptyOp::create(rewriter, op.getLoc(), resultType,
+                                          adaptor.getDynamicSizes());
     Value result = createParallelGeneric(
-        rewriter, op.getLoc(), ValueRange(), *empty,
+        rewriter, op.getLoc(), ValueRange(), empty,
         [&](OpBuilder &builder, Location loc, ValueRange) {
           ScalarBuilder scalar(builder, loc);
           Value index = linalg::IndexOp::create(
@@ -891,34 +844,6 @@ static Value buildReductionScalar(OpBuilder &builder, Location loc,
   return scalar.add(accumulator, input);
 }
 
-static SmallVector<Value>
-getDynamicResultSizes(OpBuilder &builder, IterationDomainOpInterface domain,
-                      RankedTensorType resultType, ValueRange inputs,
-                      unsigned resultNumber = 0) {
-  auto inputMaps = domain.getIndexingMapsArray();
-  AffineMap resultMap = domain.getResultIndexingMaps()[resultNumber];
-  Location loc = domain.getLoc();
-  SmallVector<Value> dynamicSizes;
-  for (auto [dimension, size] : llvm::enumerate(resultType.getShape())) {
-    if (!ShapedType::isDynamic(size)) {
-      continue;
-    }
-    Value extent;
-    for (auto [input, map] : llvm::zip(inputs, inputMaps)) {
-      auto inputDimension =
-          map.getResultPosition(resultMap.getResult(dimension));
-      if (!inputDimension) {
-        continue;
-      }
-      extent = getDim(builder, loc, input, *inputDimension);
-      break;
-    }
-    assert(extent && "dynamic result dimension must be supplied by an operand");
-    dynamicSizes.push_back(extent);
-  }
-  return dynamicSizes;
-}
-
 namespace {
 class ReductionOpConversion
     : public OpInterfaceConversionPattern<IterationDomainOpInterface> {
@@ -949,17 +874,9 @@ public:
     }
 
     // Refine compatible input shapes to the same static dimensions for Linalg.
+    // Inputs index the loops in order.
     SmallVector<Value> inputs(operands);
-    SmallVector<int64_t> shape(
-        cast<RankedTensorType>(inputs.front().getType()).getShape());
-    for (Value input : llvm::drop_begin(inputs)) {
-      for (auto [dim, size] : llvm::enumerate(
-               cast<RankedTensorType>(input.getType()).getShape())) {
-        if (!ShapedType::isDynamic(size)) {
-          shape[dim] = size;
-        }
-      }
-    }
+    SmallVector<int64_t> shape = op.getStaticLoopRanges();
     for (Value &input : inputs) {
       auto type = cast<RankedTensorType>(input.getType());
       auto mergedType = type.clone(shape);
@@ -973,10 +890,9 @@ public:
     for (OpResult result : op->getResults()) {
       auto resultType = cast<RankedTensorType>(
           getTypeConverter()->convertType(result.getType()));
-      SmallVector<Value> dynamicSizes = getDynamicResultSizes(
-          rewriter, op, resultType, inputs, result.getResultNumber());
-      Value empty = tensor::EmptyOp::create(rewriter, op.getLoc(), resultType,
-                                            dynamicSizes);
+      Value empty = createEmptyTensor(
+          rewriter, op.getLoc(), resultType,
+          op.getMixedResultSizes(rewriter, operands, result.getResultNumber()));
       Value identity;
       if (builtin) {
         identity =
@@ -1034,11 +950,11 @@ public:
         divisor = scalar.scast(count, sourceType);
       }
       auto resultType = cast<RankedTensorType>(results.front().getType());
-      FailureOr<Value> empty =
-          createEmptyTensor(rewriter, op.getLoc(), resultType, results.front());
-      assert(succeeded(empty) && "result supplies its own dynamic dimensions");
+      Value empty = createEmptyTensor(
+          rewriter, op.getLoc(), resultType,
+          tensor::getMixedSizes(rewriter, op.getLoc(), results.front()));
       results.front() = createParallelGeneric(
-          rewriter, op.getLoc(), ValueRange{results.front()}, *empty,
+          rewriter, op.getLoc(), ValueRange{results.front()}, empty,
           [&](OpBuilder &builder, Location loc, ValueRange args) {
             ScalarBuilder scalar(builder, loc);
             if (mode == ReductionMode::norm2) {
@@ -1077,17 +993,15 @@ public:
     if (op.getAcc()) {
       maps.erase(maps.begin() + 2);
     }
-    SmallVector<Value> dynamicSizes =
-        getDynamicResultSizes(rewriter, op, resultType, inputs);
-
     Value init = adaptor.getAcc();
     if (!init) {
-      FailureOr<Value> empty =
-          createEmptyTensor(rewriter, op.getLoc(), resultType, dynamicSizes);
-      assert(succeeded(empty) && "constructed all dynamic dimensions");
+      Value empty = createEmptyTensor(
+          rewriter, op.getLoc(), resultType,
+          op.getMixedResultSizes(rewriter, adaptor.getOperands(),
+                                 /*resultNumber=*/0));
       ScalarBuilder scalar(rewriter, op.getLoc());
       Value zero = scalar.constant(resultType.getElementType(), 0);
-      init = linalg::FillOp::create(rewriter, op.getLoc(), zero, *empty)
+      init = linalg::FillOp::create(rewriter, op.getLoc(), zero, empty)
                  .getResult(0);
     }
     if constexpr (std::is_same_v<OpTy, MatmulOp>) {
@@ -1151,6 +1065,15 @@ public:
   using TensorToLinalgConversionPassBase::TensorToLinalgConversionPassBase;
 
   void runOnOperation() override {
+    WalkResult result = getOperation()->walk([&](DynamicDimsOpInterface op) {
+      return failed(nv_tensor_ir::detail::verifyDynamicDimsOpInterface(
+                 op.getOperation()))
+                 ? WalkResult::interrupt()
+                 : WalkResult::advance();
+    });
+    if (result.wasInterrupted()) {
+      return signalPassFailure();
+    }
     MLIRContext *context = &getContext();
     TypeConverter typeConverter;
     typeConverter.addConversion(getSignlessType);

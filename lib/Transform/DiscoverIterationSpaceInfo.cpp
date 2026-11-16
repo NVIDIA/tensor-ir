@@ -153,6 +153,10 @@ void IterationSpaceDiscoverer::propagateIterSpaceIdsAndCanonicalDimDomains() {
     SmallVector<DimState> inputDimStates(iterSpaceRank, DimState::Undef);
 
     for (auto [operandIdx, operand] : llvm::enumerate(op->getOperands())) {
+      // Scalar operands, such as dynamic extents, have no dimensions to track.
+      if (!isa<RankedTensorType>(operand.getType())) {
+        continue;
+      }
       auto idIt = valueToIterSpaceIds.find(operand);
       assert(idIt != valueToIterSpaceIds.end() && "operand not tracked");
 
@@ -576,8 +580,11 @@ bool IterationSpaceDiscoverer::propagateBackwards() {
       changed = true;
     }
 
-    // Propagate map to inputs.
+    // Propagate map to tensor inputs.
     for (auto [i, operand] : llvm::enumerate(op->getOperands())) {
+      if (!isa<RankedTensorType>(operand.getType())) {
+        continue;
+      }
       // Skip if input map was already computed.
       if (iterSpaceOp.getInputIterSpaceMap(i)) {
         continue;
@@ -611,8 +618,11 @@ bool IterationSpaceDiscoverer::propagateForward() {
     LLVM_DEBUG(llvm::dbgs()
                << llvm::indent(2) << "Visiting operation '" << *op << "'\n");
 
-    // Try to compute input iteration space maps, if missing.
+    // Try to compute tensor input iteration space maps, if missing.
     for (auto [i, operand] : llvm::enumerate(op->getOperands())) {
+      if (!isa<RankedTensorType>(operand.getType())) {
+        continue;
+      }
       // Skip if input map was already computed.
       auto inputMap = iterSpaceOp.getInputIterSpaceMap(i);
       if (inputMap) {

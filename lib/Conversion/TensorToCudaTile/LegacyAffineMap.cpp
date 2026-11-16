@@ -2058,6 +2058,9 @@ TensorToCudaTileConversionState::getOpUnionIterSpaceMap(Operation *op) const {
   };
 
   for (Value operand : op->getOperands()) {
+    if (isa<IndexType>(operand.getType())) {
+      continue;
+    }
     auto iterSpaceMap = getIterSpaceMapForValue(operand);
     setUsedDims(iterSpaceMap);
   }
@@ -3149,6 +3152,45 @@ public:
 };
 
 //===----------------------------------------------------------------------===//
+// Dimension Query Conversion.
+//===----------------------------------------------------------------------===//
+
+/// Converts a dimension query of a graph input to the input's extent: its
+/// dynamic size argument, or a constant for a static extent.
+class DimOpConversion : public TensorToCudaTileConversionPattern<DimOp> {
+public:
+  using TensorToCudaTileConversionPattern<
+      DimOp>::TensorToCudaTileConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(DimOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    const CudaTileTensorDescriptor *descriptor =
+        conversionState.findDescriptorForInput(adaptor.getInput().front());
+    if (!descriptor) {
+      return rewriter.notifyMatchFailure(
+          op, "extents are available for graph inputs only");
+    }
+    ArrayRef<int64_t> sizes = descriptor->getStaticSizes();
+    int64_t dimension = op.getDimension();
+    if (sizes[dimension] == cuda_tile::TensorViewType::kDynamic) {
+      int64_t position = llvm::count(sizes.take_front(dimension),
+                                     cuda_tile::TensorViewType::kDynamic);
+      rewriter.replaceOp(op, descriptor->getDynamicSizes()[position]);
+      return success();
+    }
+    OpBuilder::InsertionGuard guard(rewriter);
+    rewriter.setInsertionPointToStart(descriptor->getCudaTilePtr().getOwner());
+    auto i32TileTy = cuda_tile::TileType::get(llvm::ArrayRef<int64_t>{},
+                                              rewriter.getI32Type());
+    auto value = cast<DenseTypedElementsAttr>(DenseElementsAttr::get(
+        i32TileTy, ArrayRef<int32_t>(static_cast<int32_t>(sizes[dimension]))));
+    rewriter.replaceOpWithNewOp<cuda_tile::ConstantOp>(op, i32TileTy, value);
+    return success();
+  }
+};
+
+//===----------------------------------------------------------------------===//
 // Broadcast Operation Conversion.
 //===----------------------------------------------------------------------===//
 
@@ -3686,6 +3728,9 @@ private:
 
     // Constant and broadcast operations
     patterns.add<BroadcastOpConversion>(conversionState, context);
+
+    // Dimension queries that supply dynamic extents.
+    patterns.add<DimOpConversion>(conversionState, context);
 
     return patterns;
   }

@@ -6,6 +6,7 @@
 
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/AffineMap.h"
 #include "mlir/IR/Matchers.h"
@@ -129,10 +130,11 @@ LogicalResult mlir::nv_tensor_ir::verifyMatmulShapes(Operation *op,
 }
 
 LogicalResult
-mlir::nv_tensor_ir::detail::verifyDynamicDimsOpInterface(Operation *op) {
+mlir::nv_tensor_ir::detail::verifyDynamicDimsOpInterface(Operation *op,
+                                                         bool allowOmitted) {
   auto dynamicDimsOp = cast<DynamicDimsOpInterface>(op);
   Operation::operand_range dynamicSizes = dynamicDimsOp.getDynamicDims();
-  if (dynamicSizes.empty()) {
+  if (allowOmitted && dynamicSizes.empty()) {
     return success();
   }
   size_t expectedCount = 0;
@@ -141,12 +143,198 @@ mlir::nv_tensor_ir::detail::verifyDynamicDimsOpInterface(Operation *op) {
   }
   if (dynamicSizes.size() != expectedCount) {
     return op->emitOpError()
-           << "requires either no dynamic_dims operands or one for every "
-              "dynamic result dimension, but got "
+           << "requires one dynamic_dims operand for every dynamic result "
+              "dimension, but got "
            << dynamicSizes.size() << " operand(s) for " << expectedCount
            << " dynamic dimension(s)";
   }
+  if (!dynamicSizes.empty() &&
+      dynamicSizes.getBeginOperandIndex() + dynamicSizes.size() !=
+          op->getNumOperands()) {
+    return op->emitOpError()
+           << "requires dynamic_dims operands to follow the other operands";
+  }
   return success();
+}
+
+SmallVector<OpOperand *>
+mlir::nv_tensor_ir::detail::getDataOperands(Operation *op) {
+  auto dynamicDims = dyn_cast<DynamicDimsOpInterface>(op);
+  SmallVector<OpOperand *> operands;
+  for (OpOperand &operand : op->getOpOperands()) {
+    if (!dynamicDims || !dynamicDims.isDynamicDimOperand(operand)) {
+      operands.push_back(&operand);
+    }
+  }
+  return operands;
+}
+
+/// Merges the static extents of all dimensions that index each loop of `op`.
+/// Fails if two static extents of one loop differ.
+static FailureOr<SmallVector<int64_t>>
+mergeStaticLoopRanges(IterationDomainOpInterface op) {
+  SmallVector<int64_t> ranges(op.getNumLoops(), ShapedType::kDynamic);
+  for (auto [value, map] :
+       llvm::zip_equal(op.getIndexedValues(), op.getIterationDomainMaps())) {
+    auto type = dyn_cast<RankedTensorType>(value.getType());
+    if (!type) {
+      continue;
+    }
+    for (auto [dim, expr] : llvm::enumerate(map.getResults())) {
+      auto loop = dyn_cast<AffineDimExpr>(expr);
+      if (!loop) {
+        continue;
+      }
+      int64_t &range = ranges[loop.getPosition()];
+      FailureOr<int64_t> merged =
+          mergeEqualDimensions(range, type.getDimSize(dim));
+      if (failed(merged)) {
+        return failure();
+      }
+      range = *merged;
+    }
+  }
+  return ranges;
+}
+
+LogicalResult
+mlir::nv_tensor_ir::detail::verifyIterationDomainOpInterface(Operation *op) {
+  auto domain = cast<IterationDomainOpInterface>(op);
+  SmallVector<utils::IteratorType> iterators = domain.getLoopIteratorTypes();
+  SmallVector<AffineMap> operandMaps = domain.getOperandIndexingMaps();
+  SmallVector<AffineMap> resultMaps = domain.getResultIndexingMaps();
+  if (operandMaps.size() != domain.getDataOperands().size() ||
+      resultMaps.size() != op->getNumResults()) {
+    return op->emitOpError()
+           << "requires one indexing map per data operand and result";
+  }
+
+  llvm::SmallBitVector operandLoops(iterators.size());
+  SmallVector<AffineMap> maps = domain.getIterationDomainMaps();
+  for (auto [index, value, map] :
+       llvm::enumerate(domain.getIndexedValues(), maps)) {
+    auto type = dyn_cast<ShapedType>(value.getType());
+    int64_t rank = type ? type.getRank() : 0;
+    if (map.getNumDims() != iterators.size() || map.getNumSymbols() != 0 ||
+        map.getNumResults() != rank) {
+      return op->emitOpError()
+             << "indexing map #" << index << " must map " << iterators.size()
+             << " loops to the " << rank << " dimensions of its value";
+    }
+    bool isResult = index >= operandMaps.size();
+    llvm::SmallBitVector loops(iterators.size());
+    for (auto [dim, expr] : llvm::enumerate(map.getResults())) {
+      if (auto loop = dyn_cast<AffineDimExpr>(expr)) {
+        if (loops.test(loop.getPosition())) {
+          return op->emitOpError() << "indexing map #" << index << " uses loop "
+                                   << loop.getPosition() << " more than once";
+        }
+        loops.set(loop.getPosition());
+        continue;
+      }
+      auto constant = dyn_cast<AffineConstantExpr>(expr);
+      if (!constant || constant.getValue() != 0 || type.getDimSize(dim) != 1) {
+        return op->emitOpError()
+               << "indexing map #" << index
+               << " results must be loops or 0 at static unit dimensions";
+      }
+    }
+    if (!isResult) {
+      operandLoops |= loops;
+      continue;
+    }
+    for (auto [loop, iterator] : llvm::enumerate(iterators)) {
+      if (loops.test(loop) != (iterator == utils::IteratorType::parallel)) {
+        return op->emitOpError()
+               << "result indexing map #" << index - operandMaps.size()
+               << " must use every parallel loop and no reduction loop";
+      }
+    }
+  }
+  for (auto [loop, iterator] : llvm::enumerate(iterators)) {
+    if (iterator == utils::IteratorType::reduction &&
+        !operandLoops.test(loop)) {
+      return op->emitOpError()
+             << "reduction loop " << loop << " must index a data operand";
+    }
+  }
+
+  FailureOr<SmallVector<int64_t>> ranges = mergeStaticLoopRanges(domain);
+  if (failed(ranges)) {
+    return op->emitOpError()
+           << "requires equal static extents for the dimensions of each loop";
+  }
+  for (auto [loop, range] : llvm::enumerate(*ranges)) {
+    if (ShapedType::isDynamic(range) && !operandLoops.test(loop) &&
+        !isa<DynamicDimsOpInterface>(op)) {
+      return op->emitOpError()
+             << "requires dynamic_dims operands for the extent of loop "
+             << loop;
+    }
+  }
+  return success();
+}
+
+SmallVector<int64_t>
+mlir::nv_tensor_ir::detail::getStaticLoopRanges(Operation *op) {
+  FailureOr<SmallVector<int64_t>> ranges =
+      mergeStaticLoopRanges(cast<IterationDomainOpInterface>(op));
+  assert(succeeded(ranges) && "verified operations have mergeable extents");
+  return *ranges;
+}
+
+/// Returns the extent of loop `loop` of `op`, reading dimensions of
+/// `operands` in place of the operands of `op`: its static extent from
+/// `staticRanges`, else the first data-operand dimension that indexes it, else
+/// the `dynamic_sizes` operand of the first result dimension that indexes it.
+static OpFoldResult getMixedLoopSize(OpBuilder &b,
+                                     IterationDomainOpInterface op,
+                                     ArrayRef<int64_t> staticRanges,
+                                     ValueRange operands, unsigned loop) {
+  int64_t range = staticRanges[loop];
+  if (!ShapedType::isDynamic(range)) {
+    return b.getIndexAttr(range);
+  }
+  AffineExpr loopExpr = b.getAffineDimExpr(loop);
+  for (auto [operand, map] :
+       llvm::zip_equal(op.getDataOperands(), op.getOperandIndexingMaps())) {
+    if (std::optional<unsigned> dim = map.getResultPosition(loopExpr)) {
+      return tensor::getMixedSize(b, op.getLoc(),
+                                  operands[operand->getOperandNumber()], *dim);
+    }
+  }
+  auto dynamicDims = cast<DynamicDimsOpInterface>(op.getOperation());
+  assert(!dynamicDims.getDynamicDims().empty() &&
+         "result extents require a populated dynamic_dims segment");
+  unsigned begin = dynamicDims.getDynamicDims().getBeginOperandIndex();
+  for (auto [result, map] :
+       llvm::zip_equal(op->getResults(), op.getResultIndexingMaps())) {
+    if (std::optional<unsigned> dim = map.getResultPosition(loopExpr)) {
+      return operands[begin + dynamicDims.getDynamicDimIndex(
+                                  result.getResultNumber(), *dim)];
+    }
+  }
+  llvm_unreachable("verified loops index a data operand or a result");
+}
+
+SmallVector<OpFoldResult> mlir::nv_tensor_ir::detail::getMixedResultSizes(
+    OpBuilder &b, Operation *op, ValueRange operands, unsigned resultNumber) {
+  assert(operands.size() == op->getNumOperands() &&
+         "expected one value per operand");
+  auto domain = cast<IterationDomainOpInterface>(op);
+  auto type = cast<ShapedType>(op->getResult(resultNumber).getType());
+  AffineMap map = domain.getResultIndexingMaps()[resultNumber];
+  SmallVector<int64_t> staticRanges = domain.getStaticLoopRanges();
+  SmallVector<OpFoldResult> sizes;
+  for (auto [dim, expr] : llvm::enumerate(map.getResults())) {
+    if (!type.isDynamicDim(dim)) {
+      sizes.push_back(b.getIndexAttr(type.getDimSize(dim)));
+      continue;
+    }
+    sizes.push_back(getMixedLoopSize(b, domain, staticRanges, operands,
+                                     cast<AffineDimExpr>(expr).getPosition()));
+  }
+  return sizes;
 }
 
 //===----------------------------------------------------------------------===//
@@ -882,20 +1070,28 @@ bool ReduceUDOp::dropsReducedDimensions() {
                                   getDimensions());
 }
 
-/// One loop per input dimension; the reduced dimensions are reduction loops.
+/// One loop per input dimension; `reductionDims` are reduction loops and the
+/// others are parallel loops.
 static SmallVector<utils::IteratorType>
-getReductionIteratorTypes(int64_t inputRank, ArrayRef<int32_t> dimensions) {
+getIteratorTypes(int64_t inputRank, ArrayRef<int32_t> reductionDims = {}) {
   SmallVector<utils::IteratorType> iteratorTypes(inputRank,
                                                  utils::IteratorType::parallel);
-  for (int32_t dimension : dimensions) {
+  for (int32_t dimension : reductionDims) {
     iteratorTypes[dimension] = utils::IteratorType::reduction;
   }
   return iteratorTypes;
 }
 
+/// Identity indexing maps over `inputRank` loops for every operand of `op`.
+static SmallVector<AffineMap> getIdentityIndexingMaps(Operation *op,
+                                                      int64_t inputRank) {
+  return SmallVector<AffineMap>(
+      op->getNumOperands(),
+      AffineMap::getMultiDimIdentityMap(inputRank, op->getContext()));
+}
+
 SmallVector<utils::IteratorType> ReduceOp::getLoopIteratorTypes() {
-  return getReductionIteratorTypes(getInput().getType().getRank(),
-                                   getDimensions());
+  return getIteratorTypes(getInput().getType().getRank(), getDimensions());
 }
 
 static SmallVector<AffineMap>
@@ -919,27 +1115,22 @@ SmallVector<AffineMap> ReduceOp::getResultIndexingMaps() {
   return getReductionResultMaps(*this, dropsReducedDimensions());
 }
 
-ArrayAttr ReduceOp::getIndexingMaps() {
-  return Builder(getContext())
-      .getAffineMapArrayAttr({AffineMap::getMultiDimIdentityMap(
-          getInput().getType().getRank(), getContext())});
+SmallVector<AffineMap> ReduceOp::getOperandIndexingMaps() {
+  return getIdentityIndexingMaps(*this, getInput().getType().getRank());
 }
 
 SmallVector<utils::IteratorType> ReduceUDOp::getLoopIteratorTypes() {
   auto inputType = cast<RankedTensorType>(getOperand(0).getType());
-  return getReductionIteratorTypes(inputType.getRank(), getDimensions());
+  return getIteratorTypes(inputType.getRank(), getDimensions());
 }
 
 SmallVector<AffineMap> ReduceUDOp::getResultIndexingMaps() {
   return getReductionResultMaps(*this, dropsReducedDimensions());
 }
 
-ArrayAttr ReduceUDOp::getIndexingMaps() {
-  int64_t inputRank = cast<RankedTensorType>(getOperand(0).getType()).getRank();
-  SmallVector<AffineMap> maps(
-      getNumOperands(),
-      AffineMap::getMultiDimIdentityMap(inputRank, getContext()));
-  return Builder(getContext()).getAffineMapArrayAttr(maps);
+SmallVector<AffineMap> ReduceUDOp::getOperandIndexingMaps() {
+  return getIdentityIndexingMaps(
+      *this, cast<RankedTensorType>(getOperand(0).getType()).getRank());
 }
 
 LogicalResult ReduceOp::verify() {
@@ -1257,6 +1448,26 @@ ReshapeOp::inferResultLayout(ArrayRef<LayoutSourceAttrInterface> inputLayouts) {
   return inputLayouts[0].reshape(outputTy.getShape());
 }
 
+SmallVector<AffineMap> BroadcastOp::getOperandIndexingMaps() {
+  MLIRContext *context = getContext();
+  ArrayRef<int64_t> inputShape = getInput().getType().getShape();
+  SmallVector<AffineExpr> inputExprs;
+  for (auto [axis, extent] : llvm::enumerate(inputShape)) {
+    inputExprs.push_back(extent == 1 ? getAffineConstantExpr(0, context)
+                                     : getAffineDimExpr(axis, context));
+  }
+  return {AffineMap::get(inputShape.size(), 0, inputExprs, context)};
+}
+
+SmallVector<utils::IteratorType> BroadcastOp::getLoopIteratorTypes() {
+  return getIteratorTypes(getOutput().getType().getRank());
+}
+
+SmallVector<AffineMap> BroadcastOp::getResultIndexingMaps() {
+  return {AffineMap::getMultiDimIdentityMap(getOutput().getType().getRank(),
+                                            getContext())};
+}
+
 LogicalResult BroadcastOp::verify() {
   auto inputType = getInput().getType();
   auto outputType = getOutput().getType();
@@ -1308,6 +1519,22 @@ LogicalResult BroadcastOp::verify() {
   }
 
   return success();
+}
+
+SmallVector<AffineMap> TransposeOp::getOperandIndexingMaps() {
+  return getIdentityIndexingMaps(*this, getInput().getType().getRank());
+}
+
+SmallVector<utils::IteratorType> TransposeOp::getLoopIteratorTypes() {
+  return getIteratorTypes(getInput().getType().getRank());
+}
+
+SmallVector<AffineMap> TransposeOp::getResultIndexingMaps() {
+  ArrayRef<int64_t> permutation = getPermutation();
+  if (permutation.empty()) {
+    return {AffineMap::get(getContext())};
+  }
+  return {AffineMap::getPermutationMap(permutation, getContext())};
 }
 
 LogicalResult TransposeOp::verify() {
@@ -1826,7 +2053,7 @@ AffineMap MatmulOp::computeCanonicalInputIterSpaceMap(
     unsigned inputIndex, std::optional<unsigned> iterSpaceRank) {
   assert(inputIndex < getNumOperands() && "invalid MatmulOp input index");
 
-  return extendIterSpaceMap(getIndexingMapsArray()[inputIndex],
+  return extendIterSpaceMap(getOperandIndexingMaps()[inputIndex],
                             iterSpaceRank.value_or(getNumIterSpaceDims()));
 }
 
@@ -2011,7 +2238,7 @@ SmallVector<utils::IteratorType> MatmulOp::getLoopIteratorTypes() {
   return iteratorTypes;
 }
 
-ArrayAttr MatmulOp::getIndexingMaps() {
+SmallVector<AffineMap> MatmulOp::getOperandIndexingMaps() {
   AffineMap resultMap = getResultIndexingMaps().front();
   SmallVector<AffineExpr> lhs(resultMap.getResults()), rhs(lhs);
   AffineExpr k = getAffineDimExpr(resultMap.getNumDims() - 1, getContext());
@@ -2026,7 +2253,7 @@ ArrayAttr MatmulOp::getIndexingMaps() {
   if (getAcc()) {
     maps.push_back(resultMap);
   }
-  return Builder(getContext()).getAffineMapArrayAttr(maps);
+  return maps;
 }
 
 SmallVector<AffineMap> MatmulOp::getResultIndexingMaps() {
@@ -2052,12 +2279,58 @@ SmallVector<AffineMap> ContractionOp::getResultIndexingMaps() {
   return {getResultIndexingMap()};
 }
 
-ArrayAttr ContractionOp::getIndexingMaps() {
+SmallVector<AffineMap> ContractionOp::getOperandIndexingMaps() {
   SmallVector<AffineMap> maps = {getLhsIndexingMap(), getRhsIndexingMap()};
   if (getAcc()) {
     maps.push_back(getResultIndexingMap());
   }
-  return Builder(getContext()).getAffineMapArrayAttr(maps);
+  return maps;
+}
+
+//===----------------------------------------------------------------------===//
+// IterationDomainOpInterface implementations for SplatOp, ConstantOp and
+// IotaOp: one parallel loop per result dimension.
+//===----------------------------------------------------------------------===//
+
+SmallVector<utils::IteratorType> SplatOp::getLoopIteratorTypes() {
+  return getIteratorTypes(getOutput().getType().getRank());
+}
+
+SmallVector<AffineMap> SplatOp::getOperandIndexingMaps() {
+  return {AffineMap::get(getOutput().getType().getRank(), 0, getContext())};
+}
+
+SmallVector<AffineMap> SplatOp::getResultIndexingMaps() {
+  return {AffineMap::getMultiDimIdentityMap(getOutput().getType().getRank(),
+                                            getContext())};
+}
+
+/// Returns the rank of the result of a constant, or zero for a scalar.
+static int64_t getConstantRank(ConstantOp op) {
+  auto type = dyn_cast<ShapedType>(op.getType());
+  return type ? type.getRank() : 0;
+}
+
+SmallVector<utils::IteratorType> ConstantOp::getLoopIteratorTypes() {
+  return getIteratorTypes(getConstantRank(*this));
+}
+
+SmallVector<AffineMap> ConstantOp::getOperandIndexingMaps() { return {}; }
+
+SmallVector<AffineMap> ConstantOp::getResultIndexingMaps() {
+  return {
+      AffineMap::getMultiDimIdentityMap(getConstantRank(*this), getContext())};
+}
+
+SmallVector<utils::IteratorType> IotaOp::getLoopIteratorTypes() {
+  return getIteratorTypes(getOutput().getType().getRank());
+}
+
+SmallVector<AffineMap> IotaOp::getOperandIndexingMaps() { return {}; }
+
+SmallVector<AffineMap> IotaOp::getResultIndexingMaps() {
+  return {AffineMap::getMultiDimIdentityMap(getOutput().getType().getRank(),
+                                            getContext())};
 }
 
 // ===----------------------------------------------------------------------===//

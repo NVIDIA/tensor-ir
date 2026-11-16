@@ -63,6 +63,23 @@ def ExpandOpsPass : Pass<"tir-expand-ops"> {
   }];
 }
 
+def ResolveDimQueriesPass : Pass<"tir-resolve-dim-queries", "nv_tensor_ir::GraphOp"> {
+  let summary = "Express intermediate tensor dimensions using graph arguments";
+  let description = [{
+    Uses ShapeOracle to rewrite `nv_tensor_ir.dim` queries on intermediate
+    tensors as constants, graph-argument dimension queries and index
+    arithmetic. Materializes the expressions at graph entry so they dominate
+    all uses. Queries in regions isolated from the graph body, such as
+    `scan_slice` bodies, resolve to constants materialized at the start of
+    the region. Queries on graph arguments remain unchanged.
+
+    Fails when an extent cannot be expressed using graph arguments, or as a
+    constant in an isolated region. Run before
+    affine-map iteration-space discovery and conversion to CUDA Tile.
+  }];
+  let dependentDialects = ["arith::ArithDialect", "nv_tensor_ir::TensorIRDialect"];
+}
+
 def DiscoverIterationSpaceInfoPass : Pass<"discover-iteration-space-info", "nv_tensor_ir::GraphOp"> {
   let summary = "Discover iteration space structure and attach iteration space maps to operations";
   let description = [{

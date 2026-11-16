@@ -7,28 +7,34 @@
 #define TENSOR_IR_DIALECT_TENSOR_INTERFACES_TD
 
 include "mlir/IR/OpBase.td"
-include "mlir/Interfaces/IndexingMapOpInterface.td"
 
-def IterationDomainOpInterface
-    : OpInterface<"IterationDomainOpInterface", [IndexingMapOpInterface]> {
+def IterationDomainOpInterface : OpInterface<"IterationDomainOpInterface"> {
   let cppNamespace = "::mlir::nv_tensor_ir";
   let description = [{
-    Describe an operation's implicit parallel and reduction loops independently
-    of memory layout, without requiring destination operands or a region body.
-    Operand shapes and the inherited `IndexingMapOpInterface` maps define loop
-    ranges. Its loops-to-shapes and shapes-to-loops maps support loop-bound
-    inference, tiling, fusion, and lowering to Linalg or explicit loops.
+    Describe the implicit loops of a value-semantic operation, independently of
+    memory layout and without destination operands or a region body. Each loop
+    is parallel or reduction. Each data operand and each result has an indexing
+    map from the loops to its dimensions. The data operands are the operands
+    outside the `dynamic_sizes` segment of a `DynamicDimsOpInterface`
+    operation; a scalar data operand has a map without results. A map result is
+    a loop dimension, used at most once per map, or the constant `0` at a static
+    unit dimension. Every result indexes each parallel loop and no reduction
+    loop; a retained reduced dimension maps to `0`. Every reduction loop indexes
+    some data operand.
 
-    Operand maps are in operand order; `getResultIndexingMaps` returns maps in
-    result order. `getIterationDomainMaps` concatenates both lists. Each map
-    result is a loop dimension or constant `0` for a static unit axis. An
-    operand broadcasts along parallel loops absent from its map. Reduction
-    loops are absent from result maps, or map to `0` for retained unit axes.
+    The data-operand dimensions followed by the result dimensions form the shape
+    list, and every dimension that indexes a loop has that loop's extent. The
+    extent is static if any such dimension is static. Otherwise it is the first
+    data-operand dimension that indexes the loop, or else the `dynamic_sizes`
+    operand of a result dimension that indexes it.
 
     For example, `matmul` over `(m, n, k)` has iterator types
     `["parallel", "parallel", "reduction"]`, operand indexing maps
     `(m, n, k) -> (m, k)` and `(m, n, k) -> (k, n)`, and result indexing map
-    `(m, n, k) -> (m, n)`.
+    `(m, n, k) -> (m, n)`. `broadcast` from `tensor<?x1xf32>` to
+    `tensor<?x?xf32>` has parallel loops `(d0, d1)`, input map
+    `(d0, d1) -> (d0, 0)`, and result map `(d0, d1) -> (d0, d1)`; `d0` takes its
+    extent from the input and `d1` from the second `dynamic_sizes` operand.
   }];
 
   // Keep interface methods vertically aligned with the established style in
@@ -41,6 +47,11 @@ def IterationDomainOpInterface
       /*methodName=*/"getLoopIteratorTypes"
     >,
     InterfaceMethod<
+      /*desc=*/"Return the indexing map of each data operand, in operand order.",
+      /*retTy=*/"::llvm::SmallVector<::mlir::AffineMap>",
+      /*methodName=*/"getOperandIndexingMaps"
+    >,
+    InterfaceMethod<
       /*desc=*/"Return the indexing map of each result, in result order.",
       /*retTy=*/"::llvm::SmallVector<::mlir::AffineMap>",
       /*methodName=*/"getResultIndexingMaps"
@@ -48,9 +59,28 @@ def IterationDomainOpInterface
   ];
   // clang-format on
   let extraSharedClassDeclaration = [{
-    /// Return operand indexing maps followed by result indexing maps.
+    /// Return the number of loops.
+    unsigned getNumLoops() { return $_op.getLoopIteratorTypes().size(); }
+
+    /// Return the data operands, in operand order.
+    ::llvm::SmallVector<::mlir::OpOperand *> getDataOperands() {
+      return ::mlir::nv_tensor_ir::detail::getDataOperands($_op.getOperation());
+    }
+
+    /// Return the data operands followed by the results, the values that the
+    /// indexing maps describe.
+    ::llvm::SmallVector<::mlir::Value> getIndexedValues() {
+      ::llvm::SmallVector<::mlir::Value> values;
+      for (::mlir::OpOperand *operand : $_op.getDataOperands())
+        values.push_back(operand->get());
+      ::llvm::append_range(values, $_op->getResults());
+      return values;
+    }
+
+    /// Return the data-operand indexing maps followed by the result indexing
+    /// maps.
     ::llvm::SmallVector<::mlir::AffineMap> getIterationDomainMaps() {
-      auto maps = $_op.getIndexingMapsArray();
+      auto maps = $_op.getOperandIndexingMaps();
       ::llvm::append_range(maps, $_op.getResultIndexingMaps());
       return maps;
     }
@@ -72,12 +102,26 @@ def IterationDomainOpInterface
                                  ::mlir::utils::IteratorType::reduction);
     }
 
-    /// Operand shapes used by the inherited indexing-map loop range queries.
-    ::llvm::ArrayRef<int64_t> getShape(::mlir::OpOperand *operand) {
-      return ::mlir::cast<::mlir::RankedTensorType>(operand->get().getType())
-          .getShape();
+    /// Return the static extent of each loop, or `ShapedType::kDynamic`.
+    ::llvm::SmallVector<int64_t> getStaticLoopRanges() {
+      return ::mlir::nv_tensor_ir::detail::getStaticLoopRanges($_op.getOperation());
+    }
+
+    /// Return the extent of each dimension of result `resultNumber`, creating
+    /// `tensor.dim` operations on `operands` as needed. `operands` replaces the
+    /// operation's operands, one for one; conversion patterns pass their
+    /// adaptor operands.
+    ::llvm::SmallVector<::mlir::OpFoldResult>
+    getMixedResultSizes(::mlir::OpBuilder &b, ::mlir::ValueRange operands,
+                        unsigned resultNumber) {
+      return ::mlir::nv_tensor_ir::detail::getMixedResultSizes(
+          b, $_op.getOperation(), operands, resultNumber);
     }
   }];
+  let verify = [{
+    return ::mlir::nv_tensor_ir::detail::verifyIterationDomainOpInterface($_op);
+  }];
+  let verifyWithRegions = 1;
 }
 
 def DynamicDimsOpInterface : OpInterface<"DynamicDimsOpInterface"> {
@@ -86,12 +130,13 @@ def DynamicDimsOpInterface : OpInterface<"DynamicDimsOpInterface"> {
     Interface for operations that carry the runtime extents of their dynamic
     result dimensions in a variadic operand segment named `dynamic_sizes`.
 
-    The segment contains one scalar SSA value for each dynamic result
-    dimension, in dimension order. During migration from implicit descriptor
-    metadata, implementations may omit the entire segment.
+    The segment follows the other operands and contains one `index` value for
+    each dynamic result dimension, in result order and then dimension order.
+    Static result dimensions have no corresponding operand.
   }];
   let verify = [{
-    return ::mlir::nv_tensor_ir::detail::verifyDynamicDimsOpInterface($_op);
+    return ::mlir::nv_tensor_ir::detail::verifyDynamicDimsOpInterface(
+        $_op, /*allowOmitted=*/true);
   }];
 
   // Keep interface methods vertically aligned with the established style in
@@ -132,56 +177,54 @@ def DynamicDimsOpInterface : OpInterface<"DynamicDimsOpInterface"> {
     >,
     InterfaceMethod<
       /*desc=*/[{
-        Return the SSA value for dynamic dimension `dynamicDimIndex`, where the
-        index is relative to the dynamic-dimension segment.
+        Return the position in the dynamic-dimension segment of dynamic
+        dimension `dimension` of result `resultNumber`.
       }],
-      /*retTy=*/"::mlir::FailureOr<::mlir::Value>",
-      /*methodName=*/"getDynamicDim",
-      /*args=*/(ins "unsigned":$dynamicDimIndex),
+      /*retTy=*/"unsigned",
+      /*methodName=*/"getDynamicDimIndex",
+      /*args=*/(ins "unsigned":$resultNumber, "unsigned":$dimension),
       /*methodBody=*/"",
       /*defaultImplementation=*/[{
-        auto dynamicDims = getDynamicDims();
-        if (dynamicDimIndex >= dynamicDims.size())
-          return ::mlir::failure();
-        return dynamicDims[dynamicDimIndex];
+        assert(resultNumber < $_op->getNumResults() &&
+               "result number out of range");
+        auto resultType = ::mlir::cast<::mlir::ShapedType>(
+            $_op->getResult(resultNumber).getType());
+        assert(dimension < static_cast<unsigned>(resultType.getRank()) &&
+               resultType.isDynamicDim(dimension) &&
+               "expected a dynamic result dimension");
+        unsigned dynamicDimIndex = 0;
+        for (unsigned i = 0; i < resultNumber; ++i)
+          dynamicDimIndex += ::mlir::cast<::mlir::ShapedType>(
+              $_op->getResult(i).getType()).getNumDynamicDims();
+        for (unsigned i = 0; i < dimension; ++i)
+          dynamicDimIndex += resultType.isDynamicDim(i);
+        return dynamicDimIndex;
       }]
     >,
     InterfaceMethod<
       /*desc=*/[{
         Return dimension `dimension` of result `resultNumber` as a static
-        integer attribute or as its corresponding dynamic-dimension SSA value.
+        integer attribute or as its dynamic-dimension operand. Dynamic dimensions
+        require a populated segment.
       }],
-      /*retTy=*/"::mlir::FailureOr<::mlir::OpFoldResult>",
+      /*retTy=*/"::mlir::OpFoldResult",
       /*methodName=*/"getDimensionSize",
       /*args=*/(ins "unsigned":$resultNumber, "unsigned":$dimension),
       /*methodBody=*/"",
       /*defaultImplementation=*/[{
-        if (resultNumber >= $_op->getNumResults())
-          return ::mlir::failure();
+        assert(resultNumber < $_op->getNumResults() &&
+               "result number out of range");
         auto resultType = ::mlir::cast<::mlir::ShapedType>(
             $_op->getResult(resultNumber).getType());
-        if (dimension >= static_cast<unsigned>(resultType.getRank()))
-          return ::mlir::failure();
-
-        int64_t size = resultType.getDimSize(dimension);
-        if (!::mlir::ShapedType::isDynamic(size)) {
-          auto attr = ::mlir::IntegerAttr::get(
-              ::mlir::IndexType::get($_op->getContext()), size);
-          return ::mlir::OpFoldResult(attr);
-        }
-
-        unsigned dynamicDimIndex = 0;
-        for (unsigned i = 0; i < resultNumber; ++i) {
-          auto precedingResultType = ::mlir::cast<::mlir::ShapedType>(
-              $_op->getResult(i).getType());
-          dynamicDimIndex += precedingResultType.getNumDynamicDims();
-        }
-        for (unsigned i = 0; i < dimension; ++i)
-          dynamicDimIndex += resultType.isDynamicDim(i);
-        auto dynamicDim = getDynamicDim(dynamicDimIndex);
-        if (::mlir::failed(dynamicDim))
-          return ::mlir::failure();
-        return ::mlir::OpFoldResult(*dynamicDim);
+        assert(dimension < static_cast<unsigned>(resultType.getRank()) &&
+               "dimension out of range");
+        if (!resultType.isDynamicDim(dimension))
+          return ::mlir::IntegerAttr::get(
+              ::mlir::IndexType::get($_op->getContext()),
+              resultType.getDimSize(dimension));
+        assert(!getDynamicDims().empty() &&
+               "dynamic dimensions require a populated dynamic_dims segment");
+        return getDynamicDims()[getDynamicDimIndex(resultNumber, dimension)];
       }]
     >,
   ];

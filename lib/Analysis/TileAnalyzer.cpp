@@ -357,7 +357,7 @@ analyzeTileSizeForGraph(TileAnalyzer &tileAnalyzer,
     auto domain = dyn_cast<IterationDomainOpInterface>(&op);
     // Tile coordinates use input axes, so require the same domain coordinates.
     if (domain && domain.hasReductionLoops() &&
-        domain.getIndexingMapsArray().front().isIdentity()) {
+        domain.getOperandIndexingMaps().front().isIdentity()) {
       llvm::append_range(reductionDims, domain.getReductionDims());
     }
   }

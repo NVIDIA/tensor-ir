@@ -34,6 +34,8 @@ Status buildGraphAnalysisPipeline(mlir::OpPassManager &pm,
       nv_tensor_ir::createDisableUnalignedTmaStoresPass());
 
   pm.addPass(nv_tensor_ir::createExpandOpsPass());
+  pm.addNestedPass<nv_tensor_ir::GraphOp>(
+      nv_tensor_ir::createResolveDimQueriesPass());
   if (opts.cudaTile.codegenStrategy ==
       CudaTileCodegenStrategy::LayoutPropagation) {
     if (opts.codegen.tileSize.empty() && opts.cudaTile.maxTileCandidates > 0) {

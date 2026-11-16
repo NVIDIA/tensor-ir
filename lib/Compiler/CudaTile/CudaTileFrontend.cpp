@@ -37,6 +37,7 @@ static bool isSupportedTensorIrOp(mlir::Operation *op) {
       GraphOp, ResultsOp,
       // Data movement.
       TransposeOp, ConcatenateOp, ScanSliceOp, SliceOp, ReshapeOp, BroadcastOp,
+      DimOp,
       // Type conversion.
       ConvertOp,
       // Unary pointwise.
@@ -71,6 +72,12 @@ runStaticPreChecks(mlir::nv_tensor_ir::GraphOp graphOp,
                    const mlir::nv_tensor_ir::CompilerInvocation &options) {
   bool supported = true;
   graphOp.walk([&](mlir::Operation *op) {
+    if (mlir::isa<mlir::nv_tensor_ir::DynamicDimsOpInterface>(op) &&
+        mlir::failed(
+            mlir::nv_tensor_ir::detail::verifyDynamicDimsOpInterface(op))) {
+      supported = false;
+      return mlir::WalkResult::interrupt();
+    }
     if (!isSupportedTensorIrOp(op)) {
       supported = false;
       return mlir::WalkResult::interrupt();

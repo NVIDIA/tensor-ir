@@ -88,35 +88,28 @@ TEST_F(TensorIRTests, DynamicDimsOpInterfaceAccessors) {
   EXPECT_TRUE(dynamicDimsOp.isDynamicDimOperand(splatOp->getOpOperand(1)));
   EXPECT_TRUE(dynamicDimsOp.isDynamicDimOperand(splatOp->getOpOperand(2)));
 
-  auto firstDynamicDim = dynamicDimsOp.getDynamicDim(0);
-  ASSERT_TRUE(mlir::succeeded(firstDynamicDim));
-  EXPECT_EQ(*firstDynamicDim, dynamicDims[0]);
-  EXPECT_TRUE(mlir::failed(dynamicDimsOp.getDynamicDim(2)));
+  EXPECT_EQ(dynamicDimsOp.getDynamicDimIndex(/*resultNumber=*/0,
+                                             /*dimension=*/1),
+            0u);
+  EXPECT_EQ(dynamicDimsOp.getDynamicDimIndex(/*resultNumber=*/0,
+                                             /*dimension=*/2),
+            1u);
 
-  auto staticDimension =
+  mlir::OpFoldResult staticDimension =
       dynamicDimsOp.getDimensionSize(/*resultNumber=*/0, /*dimension=*/0);
-  ASSERT_TRUE(mlir::succeeded(staticDimension));
-  ASSERT_TRUE(mlir::isa<mlir::Attribute>(*staticDimension));
+  ASSERT_TRUE(mlir::isa<mlir::Attribute>(staticDimension));
   EXPECT_EQ(mlir::cast<mlir::IntegerAttr>(
-                mlir::cast<mlir::Attribute>(*staticDimension))
+                mlir::cast<mlir::Attribute>(staticDimension))
                 .getInt(),
             4);
-
-  auto firstDynamicDimension =
-      dynamicDimsOp.getDimensionSize(/*resultNumber=*/0, /*dimension=*/1);
-  ASSERT_TRUE(mlir::succeeded(firstDynamicDimension));
-  ASSERT_TRUE(mlir::isa<mlir::Value>(*firstDynamicDimension));
-  EXPECT_EQ(mlir::cast<mlir::Value>(*firstDynamicDimension), dynamicDims[0]);
-
-  auto secondDynamicDimension =
-      dynamicDimsOp.getDimensionSize(/*resultNumber=*/0, /*dimension=*/2);
-  ASSERT_TRUE(mlir::succeeded(secondDynamicDimension));
-  ASSERT_TRUE(mlir::isa<mlir::Value>(*secondDynamicDimension));
-  EXPECT_EQ(mlir::cast<mlir::Value>(*secondDynamicDimension), dynamicDims[1]);
-  EXPECT_TRUE(mlir::failed(
-      dynamicDimsOp.getDimensionSize(/*resultNumber=*/0, /*dimension=*/3)));
-  EXPECT_TRUE(mlir::failed(
-      dynamicDimsOp.getDimensionSize(/*resultNumber=*/1, /*dimension=*/0)));
+  EXPECT_EQ(mlir::dyn_cast<mlir::Value>(
+                dynamicDimsOp.getDimensionSize(/*resultNumber=*/0,
+                                               /*dimension=*/1)),
+            dynamicDims[0]);
+  EXPECT_EQ(mlir::dyn_cast<mlir::Value>(
+                dynamicDimsOp.getDimensionSize(/*resultNumber=*/0,
+                                               /*dimension=*/2)),
+            dynamicDims[1]);
 }
 
 TEST_F(TensorIRTests, ContractionDimensionAccessors) {

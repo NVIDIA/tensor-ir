@@ -537,9 +537,13 @@ static LogicalResult processOperation(Operation *op, LayoutMap &layouts) {
     return success();
   }
 
-  // Get the layouts of the operands.
+  // Get the layouts of the tensor operands. Scalar operands, such as dynamic
+  // extents, carry no layout.
   SmallVector<LayoutSourceAttrInterface> sources;
   for (Value operand : op->getOperands()) {
+    if (!isa<RankedTensorType>(operand.getType())) {
+      continue;
+    }
     LayoutSourceAttrInterface src = layouts.lookup(operand);
     if (!src) {
       if (auto ref = operand.getDefiningOp()) {

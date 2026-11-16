@@ -20,8 +20,15 @@ func.func @materialize_expr_folds(%a: tensor<?x2xf32>, %b: tensor<?x3xf32>, %c: 
 // CHECK-LABEL: func.func @concat_size(
 //  CHECK-SAME:  %[[arg0:.+]]: tensor<?x2xf32>, %[[arg1:.+]]: tensor<?x3xf32>)
 func.func @concat_size(%a: tensor<?x2xf32>, %b: tensor<?x3xf32>) -> (tensor<?xf32>, index) {
-  %a_flat = nv_tensor_ir.reshape %a : tensor<?x2xf32> -> tensor<?xf32>
-  %b_flat = nv_tensor_ir.reshape %b : tensor<?x3xf32> -> tensor<?xf32>
+  %c2 = arith.constant 2 : index
+  %c3 = arith.constant 3 : index
+  %a_rows = nv_tensor_ir.dim %a dimension = 0 : tensor<?x2xf32>
+  %a_size = arith.muli %a_rows, %c2 : index
+  %b_rows = nv_tensor_ir.dim %b dimension = 0 : tensor<?x3xf32>
+  %b_size = arith.muli %b_rows, %c3 : index
+  %a_flat = nv_tensor_ir.reshape %a dynamic_dims(%a_size) : tensor<?x2xf32> -> tensor<?xf32>
+  %b_flat = nv_tensor_ir.reshape %b dynamic_dims(%b_size) : tensor<?x3xf32> -> tensor<?xf32>
+  // CHECK: nv_tensor_ir.concatenate
   %out = nv_tensor_ir.concatenate %a_flat, %b_flat dimension = 0 : (tensor<?xf32>, tensor<?xf32>) -> tensor<?xf32>
   %dim = nv_tensor_ir.dim %out dimension = 0 : tensor<?xf32>
   %expr = affine.apply affine_map<(d0) -> (d0)> (%dim) {test.materialize}

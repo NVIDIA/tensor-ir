@@ -133,7 +133,8 @@ nv_tensor_ir.graph @dynamic_broadcast_peer(
     %b: tensor<1x8xf32> {
       nv_tensor_ir.iter_space_map = affine_map<(d0, d1) -> (d0, d1)>})
     -> tensor<?x8xf32> {
-  %broadcast = broadcast %b {
+  %rows = dim %a dimension = 0 : tensor<?x8xf32>
+  %broadcast = broadcast %b dynamic_dims(%rows) {
     nv_tensor_ir.iter_space_map = affine_map<(d0, d1) -> (d0, d1)>}
     : tensor<1x8xf32> -> tensor<?x8xf32>
   %r = add %a, %broadcast {

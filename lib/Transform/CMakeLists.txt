@@ -19,6 +19,7 @@ add_tensor_ir_library(NVTensorIRTransform
   DisableUnalignedTmaStores.cpp
   DiscoverIterationSpaceInfo.cpp
   EraseShapeAssumptions.cpp
+  ResolveDimQueries.cpp
   FormGrid.cpp
   StaticPersistence.cpp
   TileReductions.cpp

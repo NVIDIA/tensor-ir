@@ -11,6 +11,7 @@ from ._nv_tensor_ir_ops_gen import *  # noqa: F403
 from ._nv_tensor_ir_ops_gen import (
     _Dialect,  # noqa: F401
     broadcast as _generated_broadcast,
+    dim as _generated_dim,
     iota as _generated_iota,
     reshape as _generated_reshape,
     splat as _generated_splat,
@@ -42,6 +43,7 @@ except ImportError as e:
 import nv_tensor_ir._mlir.ir as ir  # noqa: E402
 
 
+# Static result types require no dynamic size operands.
 def broadcast(
     output: ir.Type,
     input: ir.Value,
@@ -50,7 +52,8 @@ def broadcast(
     loc: ir.Location | None = None,
     ip: ir.InsertionPoint | None = None,
 ) -> ir.Value:
-    """Build a broadcast, defaulting to legacy implicit shape metadata."""
+    """Build a broadcast; `dynamic_sizes` has one index value per dynamic
+    dimension of `output`."""
     return _generated_broadcast(output, input, dynamic_sizes, loc=loc, ip=ip)
 
 
@@ -62,7 +65,8 @@ def iota(
     loc: ir.Location | None = None,
     ip: ir.InsertionPoint | None = None,
 ) -> ir.Value:
-    """Build an iota, defaulting to legacy implicit shape metadata."""
+    """Build an iota; `dynamic_sizes` has one index value per dynamic
+    dimension of `output`."""
     return _generated_iota(output, dimension, dynamic_sizes, loc=loc, ip=ip)
 
 
@@ -74,7 +78,8 @@ def reshape(
     loc: ir.Location | None = None,
     ip: ir.InsertionPoint | None = None,
 ) -> ir.Value:
-    """Build a reshape, defaulting to legacy implicit shape metadata."""
+    """Build a reshape; `dynamic_sizes` has one index value per dynamic
+    dimension of `output`."""
     return _generated_reshape(output, input, dynamic_sizes, loc=loc, ip=ip)
 
 
@@ -86,8 +91,26 @@ def splat(
     loc: ir.Location | None = None,
     ip: ir.InsertionPoint | None = None,
 ) -> ir.Value:
-    """Build a splat, defaulting to legacy implicit shape metadata."""
+    """Build a splat; `dynamic_sizes` has one index value per dynamic
+    dimension of `output`."""
     return _generated_splat(output, input, dynamic_sizes, loc=loc, ip=ip)
+
+
+def dynamic_dims(
+    like: ir.Value,
+    *,
+    loc: ir.Location | None = None,
+    ip: ir.InsertionPoint | None = None,
+) -> list[ir.Value]:
+    """Return the `dynamic_sizes` of a splat, broadcast, reshape or iota whose
+    result has the shape of `like`: one `dim` of `like` per dynamic dimension,
+    in dimension order."""
+    type_ = ir.RankedTensorType(like.type)
+    return [
+        _generated_dim(like, dimension, loc=loc, ip=ip)
+        for dimension in range(type_.rank)
+        if type_.is_dynamic_dim(dimension)
+    ]
 
 
 def register_dialect(context: ir.Context | None = None, load: bool = True) -> None:

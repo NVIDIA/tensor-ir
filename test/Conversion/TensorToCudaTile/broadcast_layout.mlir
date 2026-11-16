@@ -117,7 +117,8 @@ module {
       %input: tensor<?x32xf32> {nv_tensor_ir.stride = "(32,1)"})
       -> (tensor<?x32xf32> {nv_tensor_ir.stride = "(32,1)"})
       attributes {tile_size = array<i32: 4, 32>} {
-    %scale_broadcasted = broadcast %scale
+    %rows = dim %input dimension = 0 : tensor<?x32xf32>
+    %scale_broadcasted = broadcast %scale dynamic_dims(%rows)
         : tensor<1x32xf32> -> tensor<?x32xf32>
     %result = mul %input, %scale_broadcasted : tensor<?x32xf32>
     results %result : tensor<?x32xf32>

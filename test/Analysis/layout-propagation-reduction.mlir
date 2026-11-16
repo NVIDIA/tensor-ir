@@ -96,7 +96,8 @@ nv_tensor_ir.graph @reduction_broadcast(
 nv_tensor_ir.graph @reduction_dynamic_outer_broadcast(
         %in0: tensor<?x32xf32> {nv_tensor_ir.stride = "(32,1)"}) -> (tensor<?x32xf32> {nv_tensor_ir.stride = "(32,1)"}) {
     %reduce = reduce(%in0)<dimensions = [1], reduction_mode = <add>> : tensor<?x32xf32> -> tensor<?x1xf32>
-    %broadcast = broadcast %reduce : tensor<?x1xf32> -> tensor<?x32xf32>
+    %rows = dim %reduce dimension = 0 : tensor<?x1xf32>
+    %broadcast = broadcast %reduce dynamic_dims(%rows) : tensor<?x1xf32> -> tensor<?x32xf32>
     results %broadcast : tensor<?x32xf32>
 }
 

@@ -7,6 +7,7 @@
 #include "mlir/Bytecode/BytecodeOpInterface.h"
 #include "mlir/Dialect/Ptr/IR/PtrTypes.h"
 #include "mlir/Dialect/Utils/StructuredOpsUtils.h"
+#include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Dialect.h"
 #include "mlir/IR/DialectImplementation.h"
@@ -18,7 +19,6 @@
 #include "mlir/IR/Value.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
-#include "mlir/Interfaces/IndexingMapOpInterface.h"
 #include "mlir/Interfaces/InferTypeOpInterface.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Interfaces/ValueBoundsOpInterface.h"
@@ -69,7 +69,24 @@ LogicalResult verifyMatmulShapes(Operation *op, RankedTensorType aType,
 
 namespace detail {
 /// Verify the operand/result contract shared by DynamicDimsOpInterface ops.
-LogicalResult verifyDynamicDimsOpInterface(Operation *op);
+LogicalResult verifyDynamicDimsOpInterface(Operation *op,
+                                           bool allowOmitted = false);
+
+/// Verify the indexing maps of an IterationDomainOpInterface operation.
+LogicalResult verifyIterationDomainOpInterface(Operation *op);
+
+/// Return the operands of `op` outside its `dynamic_sizes` segment.
+SmallVector<OpOperand *> getDataOperands(Operation *op);
+
+/// Return the static extent of each loop of the iteration domain of `op`.
+SmallVector<int64_t> getStaticLoopRanges(Operation *op);
+
+/// Return the extents of result `resultNumber` of the iteration domain
+/// operation `op`, reading dimensions of `operands` in place of the operands
+/// of `op`.
+SmallVector<OpFoldResult> getMixedResultSizes(OpBuilder &b, Operation *op,
+                                              ValueRange operands,
+                                              unsigned resultNumber);
 } // namespace detail
 
 /// Converts the dimensions of `tensorType` to a flat tcutegen shape.
@@ -93,6 +110,38 @@ private:
 // clang-format off
 #include "tensor_ir/Dialect/TensorOpInterfaces.h.inc"
 // clang-format on
+
+namespace mlir::nv_tensor_ir {
+/// Iteration domain of a pointwise operation: one parallel loop per dimension
+/// of the first result, with identity operand and result indexing maps.
+template <typename ConcreteType>
+class PointwiseIterationDomain
+    : public OpTrait::TraitBase<ConcreteType, PointwiseIterationDomain> {
+public:
+  SmallVector<utils::IteratorType> getLoopIteratorTypes() {
+    return SmallVector<utils::IteratorType>(getIdentityMap().getNumDims(),
+                                            utils::IteratorType::parallel);
+  }
+
+  SmallVector<AffineMap> getOperandIndexingMaps() {
+    return SmallVector<AffineMap>(this->getOperation()->getNumOperands(),
+                                  getIdentityMap());
+  }
+
+  SmallVector<AffineMap> getResultIndexingMaps() {
+    return SmallVector<AffineMap>(this->getOperation()->getNumResults(),
+                                  getIdentityMap());
+  }
+
+private:
+  AffineMap getIdentityMap() {
+    Operation *op = this->getOperation();
+    return AffineMap::getMultiDimIdentityMap(
+        cast<RankedTensorType>(op->getResult(0).getType()).getRank(),
+        op->getContext());
+  }
+};
+} // namespace mlir::nv_tensor_ir
 
 #define GET_OP_CLASSES
 #include "tensor_ir/Dialect/TensorOps.h.inc"

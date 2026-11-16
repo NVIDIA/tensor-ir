@@ -448,7 +448,7 @@ createReductionTilingPlan(IterationDomainOpInterface op,
   }
 
   auto inputType = cast<RankedTensorType>(op->getOperand(0).getType());
-  AffineMap inputMap = op.getMatchingIndexingMap(&op->getOpOperand(0));
+  AffineMap inputMap = op.getOperandIndexingMaps().front();
   SmallVector<int64_t> loopRanges = op.getStaticLoopRanges();
   ReductionTilingPlan plan;
   plan.operandTileShape.assign(inputType.getShape().begin(),

@@ -67,6 +67,7 @@ tensor_ir_register_library(NVTensorIRPythonCAPI)
 
 set(_tensor_ir_python_module_sources
   MLIRPythonSources.Core
+  MLIRPythonSources.Dialects.arith
   MLIRPythonSources.Dialects.transform
   MLIRPythonSources.Dialects.transform.extras
   MLIRPythonSources.Dialects.transform.interpreter
