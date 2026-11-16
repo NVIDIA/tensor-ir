@@ -53,6 +53,49 @@ def test_tensor_scalar_binary_ops(op_name):
     print(module)
 
 
+@pytest.mark.parametrize("op_name", ["add", "sub", "mul", "div", "mod", "pow"])
+def test_tensor_constexpr_binary_ops(op_name):
+    operation = {
+        "add": lambda lhs, rhs: lhs + rhs,
+        "sub": lambda lhs, rhs: lhs - rhs,
+        "mul": lambda lhs, rhs: lhs * rhs,
+        "div": lambda lhs, rhs: lhs / rhs,
+        "mod": lambda lhs, rhs: lhs % rhs,
+        "pow": lambda lhs, rhs: lhs**rhs,
+    }.get(op_name)
+
+    constexpr = 3.14
+
+    @tir.kernel
+    def _tir_kernel_rhs(lhs):
+        return operation(lhs, constexpr)
+
+    tensor = tir.TensorSpec((8, 8), dtype=tir.DataType.F16)
+    output = tir.TensorSpec((8, 8), dtype=tir.DataType.F16)
+
+    graph = tir.trace(_tir_kernel_rhs, tensor, output=output)
+    module, _ = build_mlir_module(graph, "_tir_kernel_rhs")
+    # CHECK-LABEL: @_tir_kernel_rhs
+    # CHECK-SAME: %[[in:.*]]: tensor<8x8xf16>
+    # CHECK: %[[cst:.*]] = constant 3.14{{.*}} : f16
+    # CHECK: %[[splat:.*]] = splat %[[cst]] : tensor<8x8xf16>
+    # CHECK: %[[in]], %[[splat]] : tensor<8x8xf16>
+    print(module)
+
+    @tir.kernel
+    def _tir_kernel_lhs(lhs):
+        return operation(constexpr, lhs)
+
+    graph = tir.trace(_tir_kernel_lhs, tensor, output=output)
+    module, _ = build_mlir_module(graph, "_tir_kernel_lhs")
+    # CHECK-LABEL: @_tir_kernel_lhs
+    # CHECK-SAME: %[[in:.*]]: tensor<8x8xf16>
+    # CHECK: %[[cst:.*]] = constant 3.14{{.*}} : f16
+    # CHECK: %[[splat:.*]] = splat %[[cst]] : tensor<8x8xf16>
+    # CHECK: %[[splat]], %[[in]] : tensor<8x8xf16>
+    print(module)
+
+
 def test_dynamic_splat_of_intermediate():
     @tir.kernel
     def kernel(a, b):

@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from enum import Enum, auto
+from typing import TypeAlias
 import sys
 
 from .dtypes import DataType, is_float_dtype, is_integer_dtype, normalize_dtype
@@ -332,60 +333,60 @@ class TracedTensor:
     def tensor_info(self) -> TensorInfo:
         return self._graph.nodes[self._id].value_info
 
-    def __add__(self, other: TracedTensor | TracedScalar) -> TracedTensor:
+    def __add__(self, other: BinaryOpOperand) -> TracedTensor:
         return _binary(self, other, BinaryOp.ADD)
 
-    def __radd__(self, other: TracedTensor | TracedScalar) -> TracedTensor:
+    def __radd__(self, other: BinaryOpOperand) -> TracedTensor:
         return _binary(other, self, BinaryOp.ADD)
 
-    def __sub__(self, other: TracedTensor | TracedScalar) -> TracedTensor:
+    def __sub__(self, other: BinaryOpOperand) -> TracedTensor:
         return _binary(self, other, BinaryOp.SUB)
 
-    def __rsub__(self, other: TracedTensor | TracedScalar) -> TracedTensor:
+    def __rsub__(self, other: BinaryOpOperand) -> TracedTensor:
         return _binary(other, self, BinaryOp.SUB)
 
-    def __mul__(self, other: TracedTensor | TracedScalar) -> TracedTensor:
+    def __mul__(self, other: BinaryOpOperand) -> TracedTensor:
         return _binary(self, other, BinaryOp.MUL)
 
-    def __rmul__(self, other: TracedTensor | TracedScalar) -> TracedTensor:
+    def __rmul__(self, other: BinaryOpOperand) -> TracedTensor:
         return _binary(other, self, BinaryOp.MUL)
 
-    def __truediv__(self, other: TracedTensor | TracedScalar) -> TracedTensor:
+    def __truediv__(self, other: BinaryOpOperand) -> TracedTensor:
         return _binary(self, other, BinaryOp.DIV)
 
-    def __rtruediv__(self, other: TracedTensor | TracedScalar) -> TracedTensor:
+    def __rtruediv__(self, other: BinaryOpOperand) -> TracedTensor:
         return _binary(other, self, BinaryOp.DIV)
 
-    def __mod__(self, other: TracedTensor | TracedScalar) -> TracedTensor:
+    def __mod__(self, other: BinaryOpOperand) -> TracedTensor:
         return _binary(self, other, BinaryOp.MOD)
 
-    def __rmod__(self, other: TracedTensor | TracedScalar) -> TracedTensor:
+    def __rmod__(self, other: BinaryOpOperand) -> TracedTensor:
         return _binary(other, self, BinaryOp.MOD)
 
-    def __and__(self, other: TracedTensor) -> TracedTensor:
+    def __and__(self, other: BinaryOpIntOperand) -> TracedTensor:
         return _binary(self, other, BinaryOp.AND)
 
-    def __or__(self, other: TracedTensor) -> TracedTensor:
+    def __or__(self, other: BinaryOpIntOperand) -> TracedTensor:
         return _binary(self, other, BinaryOp.OR)
 
-    def __xor__(self, other: TracedTensor) -> TracedTensor:
+    def __xor__(self, other: BinaryOpIntOperand) -> TracedTensor:
         return _binary(self, other, BinaryOp.XOR)
 
-    def __lshift__(self, other: TracedTensor) -> TracedTensor:
+    def __lshift__(self, other: BinaryOpIntOperand) -> TracedTensor:
         return _binary(self, other, BinaryOp.SHIFT_LEFT)
 
-    def __rshift__(self, other: TracedTensor) -> TracedTensor:
+    def __rshift__(self, other: BinaryOpIntOperand) -> TracedTensor:
         return _binary(self, other, BinaryOp.SHIFT_RIGHT)
 
     def __pow__(
-        self, other: TracedTensor | TracedScalar, modulo: object | None = None
+        self, other: BinaryOpFloatOperand, modulo: object | None = None
     ) -> TracedTensor:
         if modulo is not None:
             raise TypeError("TensorIR DSL pow does not support a modulo argument")
         return _binary(self, other, BinaryOp.POW)
 
     def __rpow__(
-        self, other: TracedTensor | TracedScalar, modulo: object | None = None
+        self, other: BinaryOpFloatOperand, modulo: object | None = None
     ) -> TracedTensor:
         if modulo is not None:
             raise TypeError("TensorIR DSL pow does not support a modulo argument")
@@ -473,6 +474,11 @@ class TracedScalar:
         return f"TracedScalar(%{self._id})"
 
 
+BinaryOpOperand: TypeAlias = TracedTensor | TracedScalar | float | int
+BinaryOpFloatOperand: TypeAlias = TracedTensor | TracedScalar | float
+BinaryOpIntOperand: TypeAlias = TracedTensor | TracedScalar | int
+
+
 def _splat_to(rhs: TracedScalar, shape: tuple, stride: tuple) -> TracedTensor:
     """Broadcast a runtime scalar into a tensor of the given shape, at the
     scalar's own dtype.
@@ -509,9 +515,22 @@ def _promote_and_broadcast_to(
     return _astype(_splat_to(scalar, info.shape, info.stride), info.dtype)
 
 
-def _binary(
-    lhs: TracedTensor | TracedScalar, rhs: TracedTensor | TracedScalar, op: BinaryOp
-) -> TracedTensor:
+def _splat_scalar_like(value: float, like_tensor: TracedTensor) -> TracedTensor:
+    """Splat the Python scalar ``value`` to the shape and dtype of ``like_tensor``."""
+    # `ops` imports this module at load time, so import it lazily to avoid a cycle.
+    from .ops import full_like
+
+    if not isinstance(like_tensor, TracedTensor):
+        return NotImplemented
+
+    return full_like(like_tensor, value=value)
+
+
+def _binary(lhs: BinaryOpOperand, rhs: BinaryOpOperand, op: BinaryOp) -> TracedTensor:
+    if isinstance(lhs, (float, int)) and not isinstance(lhs, bool):
+        lhs = _splat_scalar_like(value=lhs, like_tensor=rhs)
+    if isinstance(rhs, (float, int)) and not isinstance(rhs, bool):
+        rhs = _splat_scalar_like(value=rhs, like_tensor=lhs)
     if isinstance(lhs, TracedScalar):
         lhs = _promote_and_broadcast_to(scalar=lhs, tensor=rhs)
     if isinstance(rhs, TracedScalar):
