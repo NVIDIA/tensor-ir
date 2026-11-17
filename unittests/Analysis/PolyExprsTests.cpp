@@ -604,4 +604,65 @@ TEST_F(PolyExprTest, ValueHandlesAndCompoundOperators) {
   EXPECT_EQ(-x, PolyExpr::getConstant(context, -1));
 }
 
+static std::string printStored(PolyExpr expr) {
+  std::string text;
+  llvm::raw_string_ostream os(text);
+  expr.printStored(os);
+  return text;
+}
+
+TEST(PolyExprs, ParseRoundTrip) {
+  PolyExprContext context;
+  for (const char *text :
+       {"0", "1", "-7", "s0", "-s3", "2*s1", "s0^2 - s1 - 1",
+        "s0^2*s1 - 3*s1 + 2", "9223372036854775808", "s2 - s4294967295^7",
+        "12345678901234567890123*s0*s1^2"}) {
+    PolyExpr parsed = PolyExpr::parse(context, text);
+    ASSERT_TRUE(parsed) << text;
+    EXPECT_EQ(printStored(parsed), text);
+    EXPECT_EQ(PolyExpr::parse(context, printStored(parsed)), parsed);
+  }
+}
+
+TEST(PolyExprs, ParseCanonicalizes) {
+  PolyExprContext context;
+  PolyExpr x = PolyExpr::getSymbol(context, 0);
+  PolyExpr y = PolyExpr::getSymbol(context, 1);
+  // Order, whitespace, repeated factors and like terms are canonicalized.
+  PolyExpr parsed = PolyExpr::parse(context, "  3 + s1*s0*s0 -2 * s1 - s1 ");
+  EXPECT_EQ(parsed, x.multiply(x)
+                        .multiply(y)
+                        .subtract(y.multiply(PolyExpr::getConstant(context, 3)))
+                        .add(PolyExpr::getConstant(context, 3)));
+  EXPECT_EQ(printStored(parsed), "s0^2*s1 - 3*s1 + 3");
+  EXPECT_EQ(PolyExpr::parse(context, "s0 - s0"), PolyExpr::getZero(context));
+  EXPECT_EQ(PolyExpr::parse(context, "s0*s0"),
+            PolyExpr::parse(context, "s0^2"));
+}
+
+TEST(PolyExprs, ParseRejectsMalformedText) {
+  PolyExprContext context;
+  for (const char *text : {"", " ", "+", "-", "s", "s0^", "s0^0", "s0 +",
+                           "s0 s1", "2 +* s0", "s0 + + s1", "x0", "1.5", "s0*",
+                           "--s0", "s4294967296", "s0^4294967296", "(s0)"}) {
+    EXPECT_FALSE(PolyExpr::parse(context, text)) << text;
+  }
+}
+
+TEST(PolyExprs, PrintStoredKeepsDefinitions) {
+  PolyExprContext context;
+  PolyExpr x = PolyExpr::getSymbol(context, 0);
+  PolyExpr y = PolyExpr::getSymbol(context, 1);
+  ASSERT_TRUE(
+      context.addDefinition(0, y.add(PolyExpr::getConstant(context, 1))));
+  // `print` substitutes definitions; `printStored` does not.
+  std::string substituted;
+  llvm::raw_string_ostream os(substituted);
+  os << x;
+  EXPECT_EQ(substituted, "s1 + 1");
+  EXPECT_EQ(printStored(x), "s0");
+  EXPECT_EQ(PolyExpr::parse(context, printStored(x)), x);
+  EXPECT_EQ(printStored(PolyExpr()), "<invalid>");
+}
+
 } // namespace

@@ -43,6 +43,7 @@
 #include "llvm/ADT/DenseMapInfo.h"
 #include "llvm/ADT/DynamicAPInt.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/iterator.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -214,6 +215,18 @@ public:
     expr.print(os);
     return os;
   }
+  /// Prints the stored polynomial as is, without substituting symbol
+  /// definitions, or <invalid> for an invalid handle. Unlike `print`, the
+  /// output depends only on the handle, so `parse` reproduces it exactly.
+  /// Terms are printed in canonical order, e.g. `s0^2*s1 - 3*s1 + 2`.
+  void printStored(llvm::raw_ostream &os) const;
+  /// Parses the textual form produced by `printStored` (and `print`):
+  /// integer coefficients of arbitrary precision, symbols `s<id>` with an
+  /// optional `^<exponent>`, joined by `*`, `+` and `-` with optional
+  /// whitespace. Terms may appear in any order and are canonicalized. Returns
+  /// an invalid handle on a syntax error, trailing text, a zero exponent or
+  /// an id/exponent outside the 32-bit range.
+  static PolyExpr parse(PolyExprContext &context, llvm::StringRef text);
 
   /// Raw polynomial arithmetic, without substituting symbol definitions.
   /// Invalid operands, different contexts and exponent/offset overflow return

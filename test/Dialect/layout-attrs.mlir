@@ -34,8 +34,50 @@ func.func @mem_layout() attributes {
 }
 
 //===----------------------------------------------------------------------===//
+// PolyExprAttr
+//===----------------------------------------------------------------------===//
+
+// Terms may be written in any order and spacing; the printed form is canonical
+// (descending monomial order, constant last), so equal polynomials print alike.
+// CHECK-LABEL: func.func @poly_canonical_form
+// CHECK-SAME: a = #nv_tensor_ir.poly<s0*s1^2 + 2*s1^4*s4^2>
+// CHECK-SAME: b = #nv_tensor_ir.poly<s0*s1^2 + 2*s1^4*s4^2>
+// CHECK-SAME: c = #nv_tensor_ir.poly<s0^2*s1 - 3*s1 + 2>
+func.func @poly_canonical_form() attributes {
+    a = #nv_tensor_ir.poly< s0*s1^2 + 2*s1^4*s4^2>,
+    b = #nv_tensor_ir.poly<2*s4^2*s1^4+s1^2*s0>,
+    c = #nv_tensor_ir.poly<2 - 3*s1 + s1*s0^2>} {
+  return
+}
+
+// Constants, including zero and cancelled terms, have no powers.
+// CHECK-LABEL: func.func @poly_constants
+// CHECK-SAME: cancelled = #nv_tensor_ir.poly<0>
+// CHECK-SAME: negative = #nv_tensor_ir.poly<-7>
+// CHECK-SAME: zero = #nv_tensor_ir.poly<0>
+func.func @poly_constants() attributes {
+    cancelled = #nv_tensor_ir.poly<s0 - s0>,
+    negative = #nv_tensor_ir.poly<-7>,
+    zero = #nv_tensor_ir.poly<0>} {
+  return
+}
+
+//===----------------------------------------------------------------------===//
 // TensorSourceAttr
 //===----------------------------------------------------------------------===//
+
+// The offset is an integer literal when constant and a `poly` attribute in the
+// graph arguments otherwise.
+// CHECK-LABEL: func.func @tensor_source_dynamic_offset
+// CHECK-SAME: a = #nv_tensor_ir.tensor_source<0, #nv_tensor_ir.poly<16*s1 + s2 + 4>, "(4,8):(16,1)">
+// CHECK-SAME: b = #nv_tensor_ir.tensor_source<1, #nv_tensor_ir.poly<s3>, "(?,8):(8,1)", [0]>
+// CHECK-SAME: c = #nv_tensor_ir.tensor_source<2, 7, "(8):(1)">
+func.func @tensor_source_dynamic_offset() attributes {
+    a = #nv_tensor_ir.tensor_source<0, #nv_tensor_ir.poly<16*s1 + s2 + 4>, "(4,8):(16,1)">,
+    b = #nv_tensor_ir.tensor_source<1, #nv_tensor_ir.poly<s3>, "(?,8):(8,1)", [0]>,
+    c = #nv_tensor_ir.tensor_source<2, #nv_tensor_ir.poly<7>, "(8):(1)">} {
+  return
+}
 
 // CHECK-LABEL: func.func @tensor_source_1d
 // CHECK-SAME: attributes {layout = #nv_tensor_ir.tensor_source<0, 0, "(16):(1)">}

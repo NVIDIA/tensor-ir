@@ -181,6 +181,63 @@ def MemLayoutAttr : TensorIRAttr<"MemLayout", "mem_layout"> {
   let genVerifyDecl = 1;
 }
 
+def PolyExprAttr : TensorIRAttr<"PolyExpr", "poly"> {
+  let summary = "Multi-variate integer polynomial in symbols `s<N>`";
+  let description = [{
+    A polynomial with integer coefficients over symbols `s0, s1, ...`, such
+    as `s0*s1^2 + 2*s1^4*s4^2`. What a symbol stands for is up to the user of
+    the attribute.
+
+    The attribute does not hold a `PolyExpr`: a `PolyExpr` is a handle into a
+    mutable `PolyExprContext`, which an attribute must not reference. It
+    instead stores the canonical term list in compressed-sparse-row form,
+    mirroring `PolyExpr::Storage`:
+
+    - `coefficients[i]` is the (non-zero) coefficient of term `i`.
+    - Term `i` has the powers `variables[j]^exponents[j]` for `j` in
+      `[offsets[i], offsets[i + 1])`, with ascending variables and exponents
+      of at least one. A constant term has no powers.
+    - `offsets` has one more element than `coefficients` and starts at zero.
+    - Terms are in `PolyExpr`'s canonical order, so equal polynomials are
+      the same attribute.
+
+    `get(context, expr)` builds the attribute from a `PolyExpr`, and
+    `getExpr(polyContext)` converts it back to a `PolyExpr` in any context.
+    Coefficients must fit in `int64_t`.
+
+    The assembly format is the text of `PolyExpr::printStored`. Terms and
+    whitespace may be written in any order and spacing when parsing.
+
+    Example: #nv_tensor_ir.poly<s0*s1^2 + 2*s1^4*s4^2>
+  }];
+  let parameters = (ins ArrayRefParameter<"int64_t">:$coefficients,
+                        ArrayRefParameter<"uint32_t">:$offsets,
+                        ArrayRefParameter<"uint32_t">:$variables,
+                        ArrayRefParameter<"uint32_t">:$exponents);
+  // The syntax is the text of `PolyExpr::printStored`, which contains `^`. The
+  // lexer turns `^<exponent>` into a block-id token that `AsmParser` cannot
+  // consume, so no declarative format (not even `custom<>`) can parse it; the
+  // C++ parser reads the raw spelling instead.
+  let hasCustomAssemblyFormat = 1;
+  let genVerifyDecl = 1;
+
+  let extraClassDeclaration = [{
+    /// Builds the attribute for `expr`. Returns null if `expr` is invalid or a
+    /// coefficient does not fit in `int64_t`.
+    static PolyExprAttr get(::mlir::MLIRContext *context, PolyExpr expr);
+
+    /// Builds the constant polynomial `value`.
+    static PolyExprAttr getConstant(::mlir::MLIRContext *context,
+                                    int64_t value);
+
+    /// Converts the attribute to a polynomial in `context`.
+    PolyExpr getExpr(PolyExprContext &context) const;
+
+    /// Returns the value if the polynomial is a constant (including zero).
+    std::optional<int64_t> getConstantValue() const;
+  }];
+}
+
 def TensorSourceAttr : TensorIRAttr<"TensorSource", "tensor_source",
     [DeclareAttrInterfaceMethods<LayoutSourceAttrInterface>]> {
   let summary = [{
@@ -209,6 +266,14 @@ def TensorSourceAttr : TensorIRAttr<"TensorSource", "tensor_source",
     multiple tensors share dynamic dimensions in different orders. Empty for
     tensors with no runtime-backed dynamic dimensions.
 
+    `offset` is the element offset of the view into the tensor, a `PolyExprAttr`
+    in symbols `s<N>`, each denoting the value of graph argument #N (an
+    `index` argument), e.g. `34` or `16*s1 + s2`. Static slices add constants
+    to it; dynamic slicing adds its starts scaled by the sliced dimension's
+    stride, and the grid formation evaluates the polynomial when lowering the
+    source load. Only graph arguments are tracked so that the attribute stays
+    self-contained. It is printed as an integer literal when constant.
+
     Example: tensor_source<1, 0, "(?,?):(?,1)", [0, 1, 2]>
     - References block argument #1 (graph input index)
     - The element offset is 0 (slice op may update this)
@@ -218,15 +283,48 @@ def TensorSourceAttr : TensorIRAttr<"TensorSource", "tensor_source",
       tensor pointer define the dynamic sizes (transpose op may update this)
   }];
   let parameters = (ins "int32_t":$tensor_id,
-                        "int64_t":$offset,
+                        "PolyExprAttr":$offset,
                         StringRefParameter<"">:$layout,
                         OptionalArrayRefParameter<"int32_t">:$dynamicValueMapping);
-  let assemblyFormat = "`<` $tensor_id `,` $offset `,` $layout (`,` `[` $dynamicValueMapping^ `]`)? `>`";
+  // Printed as `<id, offset, "layout"[, [mapping]]>`, where `offset` is an
+  // integer literal if constant and a `poly` attribute otherwise.
+  let assemblyFormat = "`<` $tensor_id `,` custom<Offset>($offset) `,` $layout "
+                       "(`,` `[` $dynamicValueMapping^ `]`)? `>`";
   let genVerifyDecl = 1;
+  let builders = [
+    // Builds a source with a constant offset.
+    AttrBuilder<(ins
+        "int32_t":$tensor_id, "int64_t":$offset, "::llvm::StringRef":$layout,
+        "::llvm::ArrayRef<int32_t>":$dynamicValueMapping), [{
+      return $_get($_ctxt, tensor_id,
+                   PolyExprAttr::getConstant($_ctxt, offset), layout,
+                   dynamicValueMapping);
+    }]>
+  ];
 
   let extraClassDeclaration = [{
     /// Get the CuTe layout from the layout string.
     tcutegen::Layout getCuteLayout() const;
+
+    /// Returns the offset polynomial in `context`.
+    PolyExpr getOffsetExpr(PolyExprContext &context) const;
+
+    /// Returns the offset if it is a constant, nullopt if it depends on
+    /// runtime values.
+    std::optional<int64_t> getStaticOffset() const;
+
+    /// Slices a source whose dimensions are all flat (single-mode CuTe
+    /// layouts) when some starts are runtime values. `starts[i]` is a constant
+    /// start or `ShapedType::kDynamic`; each dynamic start is the value of the
+    /// graph argument in the matching entry of `dynamicArguments`. A dynamic
+    /// start's dimension must be flat and static, and `limits[i]` is then its
+    /// slice extent counted from a start of zero. Constant starts apply to the
+    /// offset as in `slice`, dynamic starts are added to the offset
+    /// scaled by the dimension's stride. Returns null if unsupported.
+    TensorSourceAttr dynamicSlice(::llvm::ArrayRef<int64_t> starts,
+                                  ::llvm::ArrayRef<int32_t> dynamicArguments,
+                                  ::llvm::ArrayRef<int64_t> limits,
+                                  ::llvm::ArrayRef<int64_t> strides) const;
   }];
 }
 

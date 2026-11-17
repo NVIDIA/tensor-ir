@@ -30,6 +30,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringExtras.h"
 
 #include <algorithm>
 #include <cassert>
@@ -92,6 +93,7 @@ public:
   /// Prints the polynomial after substituting symbol definitions, or <invalid>
   /// on normalization failure. Coefficients retain arbitrary precision.
   void print(llvm::raw_ostream &os) const;
+  void printStored(llvm::raw_ostream &os) const;
 
   /// Computes polynomial addition (\f$\text{this} + \text{rhs}\f$).
   /// Operands must share a context. Coefficient arithmetic is exact. Returns
@@ -459,11 +461,15 @@ void PolyExprImpl::print(llvm::raw_ostream &os) const {
     os << "<invalid>";
     return;
   }
-  if (auto value = expr->getConstantValue()) {
+  expr->printStored(os);
+}
+
+void PolyExprImpl::printStored(llvm::raw_ostream &os) const {
+  if (auto value = getConstantValue()) {
     os << *value;
     return;
   }
-  const auto &storage = expr->getStorage();
+  const auto &storage = getStorage();
   for (size_t term = 0; term < storage.coefficients.size(); ++term) {
     const auto &coefficient = storage.coefficients[term];
     bool negative = coefficient < 0;
@@ -889,6 +895,125 @@ void PolyExpr::print(llvm::raw_ostream &os) const {
     return;
   }
   impl->print(os);
+}
+
+void PolyExpr::printStored(llvm::raw_ostream &os) const {
+  if (!impl) {
+    os << "<invalid>";
+    return;
+  }
+  impl->printStored(os);
+}
+
+namespace {
+/// Recursive-descent parser for the textual form emitted by `printStored`:
+///   expr   ::= ['-'] term (('+' | '-') term)*
+///   term   ::= factor ('*' factor)*
+///   factor ::= integer | 's' integer ['^' integer]
+/// Whitespace is allowed between tokens.
+class PolyExprParser {
+public:
+  PolyExprParser(PolyExprContext &context, llvm::StringRef text)
+      : context(context), text(text) {}
+
+  PolyExpr parse() {
+    skipSpace();
+    bool negative = consume('-');
+    PolyExpr::Storage storage;
+    if (!parseTerm(storage, negative)) {
+      return {};
+    }
+    while (true) {
+      skipSpace();
+      if (text.empty()) {
+        break;
+      }
+      char op = text.front();
+      if (op != '+' && op != '-') {
+        return {};
+      }
+      text = text.drop_front();
+      if (!parseTerm(storage, op == '-')) {
+        return {};
+      }
+    }
+    return PolyExpr::get(context, storage);
+  }
+
+private:
+  void skipSpace() { text = text.ltrim(); }
+
+  bool consume(char c) {
+    skipSpace();
+    if (text.empty() || text.front() != c) {
+      return false;
+    }
+    text = text.drop_front();
+    return true;
+  }
+
+  /// Parses an unsigned decimal integer of arbitrary precision.
+  bool parseInteger(llvm::DynamicAPInt &value) {
+    skipSpace();
+    if (text.empty() || !llvm::isDigit(text.front())) {
+      return false;
+    }
+    value = 0;
+    while (!text.empty() && llvm::isDigit(text.front())) {
+      value = value * 10 + (text.front() - '0');
+      text = text.drop_front();
+    }
+    return true;
+  }
+
+  bool parseUint32(uint32_t &value) {
+    llvm::DynamicAPInt integer;
+    if (!parseInteger(integer) ||
+        integer > std::numeric_limits<uint32_t>::max()) {
+      return false;
+    }
+    value = static_cast<uint32_t>(static_cast<int64_t>(integer));
+    return true;
+  }
+
+  /// Parses a product of factors and appends it as one (possibly negated) term.
+  bool parseTerm(PolyExpr::Storage &storage, bool negative) {
+    llvm::DynamicAPInt coefficient(negative ? -1 : 1);
+    std::vector<Power> powers;
+    do {
+      skipSpace();
+      if (!text.empty() && text.front() == 's') {
+        text = text.drop_front();
+        Power power{0, 1};
+        if (!parseUint32(power.variable)) {
+          return false;
+        }
+        if (consume('^') &&
+            (!parseUint32(power.exponent) || power.exponent == 0)) {
+          return false;
+        }
+        powers.push_back(power);
+      } else {
+        llvm::DynamicAPInt factor;
+        if (!parseInteger(factor)) {
+          return false;
+        }
+        coefficient *= factor;
+      }
+    } while (consume('*'));
+    storage.coefficients.push_back(coefficient);
+    storage.powers.insert(storage.powers.end(), powers.begin(), powers.end());
+    storage.offsets.push_back(static_cast<Offset>(storage.powers.size()));
+    return true;
+  }
+
+  PolyExprContext &context;
+  llvm::StringRef text;
+};
+} // namespace
+
+PolyExpr PolyExpr::parse(PolyExprContext &context, llvm::StringRef text) {
+  return PolyExprParser(context, text).parse();
 }
 
 PolyExpr PolyExpr::add(PolyExpr rhs) const {

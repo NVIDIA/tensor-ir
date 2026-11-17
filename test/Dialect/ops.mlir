@@ -988,6 +988,24 @@ nv_tensor_ir.graph @sliceBasicTest(
 
 // -----
 
+// Slice operation with dynamic starts: `limits` is the extent from a zero start
+// CHECK-LABEL: nv_tensor_ir.graph @sliceDynamicStartsTest
+// CHECK-SAME: %[[arg0:.*]]: tensor<8x16xf32>, %[[i:.*]]: index, %[[j:.*]]: index
+nv_tensor_ir.graph @sliceDynamicStartsTest(
+  %input: tensor<8x16xf32>, %i: index, %j: index
+) -> (tensor<4x8xf32>, tensor<4x8xf32>) {
+  // CHECK: %[[A:.*]] = slice %[[arg0]] starts = [%[[i]], %[[j]]] limits = [4, 8] strides = [1, 1] : tensor<8x16xf32> -> tensor<4x8xf32>
+  %a = slice %input starts = [%i, %j] limits = [4, 8] strides = [1, 1]
+       : tensor<8x16xf32> -> tensor<4x8xf32>
+  // CHECK: %[[B:.*]] = slice %[[arg0]] starts = [2, %[[j]]] limits = [6, 8] strides = [1, 1] : tensor<8x16xf32> -> tensor<4x8xf32>
+  %b = slice %input starts = [2, %j] limits = [6, 8] strides = [1, 1]
+       : tensor<8x16xf32> -> tensor<4x8xf32>
+  // CHECK: results %[[A]], %[[B]]
+  results %a, %b : tensor<4x8xf32>, tensor<4x8xf32>
+}
+
+// -----
+
 // Slice operation with strides
 // CHECK-LABEL: nv_tensor_ir.graph @sliceStrideTest
 // CHECK-SAME: %[[arg0:.*]]: tensor<8x8xf32>

@@ -1438,17 +1438,27 @@ def TensorIR_TransposeOp
 
 def TensorIR_SliceOp
     : TensorIR_Op<
-          "slice", [Pure, OpAsmOpInterface, SameOperandsAndResultElementType,
+          "slice", [Pure, OpAsmOpInterface,
+                    AllElementTypesMatch<["input", "output"]>,
                     AllRanksMatch<["input", "output"]>,
                     DeclareOpInterfaceMethods<
                         LayoutPropInterface, ["inferResultLayout"]>]> {
   let summary = "Extract a slice from a tensor";
   let description = [{
     The slice operation extracts a subtensor from the input tensor using
-    per-dimension start indices, limit indices (exclusive), and strides. Since
-    these are static attributes, the result shape is always statically known.
-    When an input dimension is dynamic, satisfying the static slice bounds is
-    a runtime precondition.
+    per-dimension start indices, limit indices (exclusive), and strides. The
+    result shape is always statically known. When an input dimension is
+    dynamic, satisfying the static slice bounds is a runtime precondition.
+
+    Each start is either a non-negative constant or an `index` SSA value. A
+    dynamic start is stored as `ShapedType::kDynamic` in `starts` and its
+    value is the next `dynamic_starts` operand. For such a dimension the
+    corresponding `limits` entry is the slice extent counted from a start of
+    zero (the actual start is only known at runtime), so the output extent is
+    `1 + floor((limit[i] - 1) / stride[i])`. Keeping `0 <= start` and
+    `start + (extent - 1) * stride < input extent` at runtime is a precondition
+    of the operation. The start is not clamped or checked, and an out-of-range
+    start is undefined behavior (it may read outside the tensor).
 
     For a tensor with rank N, `starts`, `limits`, and `strides` must each be
     arrays of length N. All offsets and sizes must be non-negative, and all
@@ -1462,13 +1472,17 @@ def TensorIR_SliceOp
     // Slice rows [1, 3) and cols [2, 5) with unit strides -> shape (2, 3)
     %s = nv_tensor_ir.slice %input starts = [1, 2] limits = [3, 5] strides = [1, 1]
          : tensor<4x6xf32> -> tensor<2x3xf32>
+
+    // Dynamic row start; the slice spans 2 rows and cols [2, 5)
+    %t = nv_tensor_ir.slice %input starts = [%i, 2] limits = [2, 5] strides = [1, 1]
+         : tensor<4x6xf32> -> tensor<2x3xf32>
     ```
   }];
 
   let arguments = (ins
     Arg<TensorIR_TensorType, "Input tensor to slice">:$input,
-    ConfinedAttr<DenseI64ArrayAttr,
-                 [DenseArrayNonNegative<DenseI64ArrayAttr>]>:$starts,
+    Variadic<Index>:$dynamic_starts,
+    DenseI64ArrayAttr:$starts,
     ConfinedAttr<DenseI64ArrayAttr,
                  [DenseArrayNonNegative<DenseI64ArrayAttr>]>:$limits,
     ConfinedAttr<DenseI64ArrayAttr,
@@ -1479,9 +1493,22 @@ def TensorIR_SliceOp
     Arg<TensorIR_TensorType, "Sliced output tensor">:$output
   );
 
-  let assemblyFormat =
-      "$input `starts` `=` $starts `limits` `=` $limits `strides` `=` "
-      "$strides attr-dict `:` type($input) `->` type($output)";
+  let assemblyFormat = [{
+    $input `starts` `=` custom<DynamicIndexList>($dynamic_starts, $starts)
+    `limits` `=` $limits `strides` `=` $strides attr-dict
+    `:` type($input) `->` type($output)
+  }];
+  let builders = [
+    // Builds a slice whose starts are all static.
+    OpBuilder<(ins "::mlir::Type":$output, "::mlir::Value":$input,
+                   "::llvm::ArrayRef<int64_t>":$starts,
+                   "::llvm::ArrayRef<int64_t>":$limits,
+                   "::llvm::ArrayRef<int64_t>":$strides)>
+  ];
+  let extraClassDeclaration = [{
+    /// Returns whether any start is an SSA value rather than a constant.
+    bool hasDynamicStarts() { return !getDynamicStarts().empty(); }
+  }];
   let hasCanonicalizer = 1;
   let hasFolder = 1;
   let hasVerifier = 1;

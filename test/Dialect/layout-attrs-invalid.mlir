@@ -3,6 +3,34 @@
 // Tests for layout propagation attribute verifiers.
 
 //===----------------------------------------------------------------------===//
+// PolyExprAttr invalid tests
+//===----------------------------------------------------------------------===//
+
+// A dangling operator is not a polynomial.
+// expected-error @+1 {{invalid polynomial: s0 +}}
+func.func @poly_unparsable() attributes {p = #nv_tensor_ir.poly<s0 +>} {
+  return
+}
+
+// -----
+
+// A zero exponent is not canonical, and the parser rejects it.
+// expected-error @+1 {{invalid polynomial: s0^0}}
+func.func @poly_zero_exponent() attributes {p = #nv_tensor_ir.poly<s0^0>} {
+  return
+}
+
+// -----
+
+// Coefficients are limited to int64.
+// expected-error @+1 {{polynomial coefficient does not fit in int64: 9223372036854775808*s0}}
+func.func @poly_coefficient_overflow() attributes {p = #nv_tensor_ir.poly<9223372036854775808*s0>} {
+  return
+}
+
+// -----
+
+//===----------------------------------------------------------------------===//
 // TensorSourceAttr invalid tests
 //===----------------------------------------------------------------------===//
 
@@ -282,5 +310,14 @@ func.func @mem_layout_empty() attributes {s = #nv_tensor_ir.mem_layout<strides =
 
 // expected-error @+1 {{expects alignment >= 1, but got 0}}
 func.func @mem_layout_zero_alignment() attributes {s = #nv_tensor_ir.mem_layout<alignment = 0>} {
+  return
+}
+
+// -----
+
+// The offset must be a valid polynomial.
+func.func @offset_unparsable(%in0: tensor<16xf32>)
+    // expected-error @+1 {{invalid polynomial: s0 +}}
+    attributes {layout = #nv_tensor_ir.tensor_source<0, #nv_tensor_ir.poly<s0 +>, "(16):(1)">} {
   return
 }

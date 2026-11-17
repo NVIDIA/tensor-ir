@@ -8,6 +8,7 @@
 
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
+#include "mlir/IR/DialectImplementation.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/Support/Debug.h"
@@ -15,6 +16,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <numeric>
 #include <optional>
 
@@ -456,12 +458,154 @@ bool isTensorType(Type type) {
 //===----------------------------------------------------------------------===//
 
 //===----------------------------------------------------------------------===//
+// PolyExprAttr
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+/// The CSR arrays of a canonical polynomial, as stored in PolyExprAttr.
+struct PolyExprArrays {
+  SmallVector<int64_t> coefficients;
+  SmallVector<uint32_t> offsets{0};
+  SmallVector<uint32_t> variables;
+  SmallVector<uint32_t> exponents;
+};
+
+} // namespace
+
+/// Flattens `expr` into `arrays`. Fails if a coefficient does not fit in
+/// `int64_t`.
+static LogicalResult flattenPolyExpr(PolyExpr expr, PolyExprArrays &arrays) {
+  for (PolyExpr::Term term : expr) {
+    if (term.coefficient < std::numeric_limits<int64_t>::min() ||
+        term.coefficient > std::numeric_limits<int64_t>::max()) {
+      return failure();
+    }
+    arrays.coefficients.push_back(static_cast<int64_t>(term.coefficient));
+    for (const Power &power : term.powers) {
+      arrays.variables.push_back(power.variable);
+      arrays.exponents.push_back(power.exponent);
+    }
+    arrays.offsets.push_back(arrays.variables.size());
+  }
+  return success();
+}
+
+/// Converts the CSR arrays to a polynomial in `context`. The result is
+/// canonicalized, whatever the order of the input.
+static PolyExpr buildPolyExpr(PolyExprContext &context,
+                              ArrayRef<int64_t> coefficients,
+                              ArrayRef<uint32_t> offsets,
+                              ArrayRef<uint32_t> variables,
+                              ArrayRef<uint32_t> exponents) {
+  PolyExpr::Storage storage;
+  for (int64_t coefficient : coefficients) {
+    storage.coefficients.emplace_back(coefficient);
+  }
+  storage.offsets.assign(offsets.begin(), offsets.end());
+  for (auto [variable, exponent] : llvm::zip_equal(variables, exponents)) {
+    storage.powers.push_back({variable, exponent});
+  }
+  return PolyExpr::get(context, storage);
+}
+
+LogicalResult PolyExprAttr::verify(function_ref<InFlightDiagnostic()> emitError,
+                                   ArrayRef<int64_t> coefficients,
+                                   ArrayRef<uint32_t> offsets,
+                                   ArrayRef<uint32_t> variables,
+                                   ArrayRef<uint32_t> exponents) {
+  if (offsets.size() != coefficients.size() + 1 || offsets.front() != 0 ||
+      offsets.back() != variables.size() ||
+      variables.size() != exponents.size()) {
+    return emitError() << "Inconsistent polynomial storage";
+  }
+
+  // The arrays are canonical iff they are what the polynomial they describe
+  // flattens to.
+  PolyExprContext context;
+  PolyExprArrays canonical;
+  if (PolyExpr expr =
+          buildPolyExpr(context, coefficients, offsets, variables, exponents);
+      !expr || failed(flattenPolyExpr(expr, canonical)) ||
+      canonical.coefficients != coefficients || canonical.offsets != offsets ||
+      canonical.variables != variables || canonical.exponents != exponents) {
+    return emitError() << "Polynomial is not in canonical form";
+  }
+  return success();
+}
+
+PolyExprAttr PolyExprAttr::get(MLIRContext *context, PolyExpr expr) {
+  PolyExprArrays arrays;
+  if (!expr || failed(flattenPolyExpr(expr, arrays))) {
+    return nullptr;
+  }
+  return get(context, arrays.coefficients, arrays.offsets, arrays.variables,
+             arrays.exponents);
+}
+
+PolyExpr PolyExprAttr::getExpr(PolyExprContext &context) const {
+  return buildPolyExpr(context, getCoefficients(), getOffsets(), getVariables(),
+                       getExponents());
+}
+
+PolyExprAttr PolyExprAttr::getConstant(MLIRContext *context, int64_t value) {
+  if (value == 0) {
+    return get(context, ArrayRef<int64_t>{}, ArrayRef<uint32_t>{0},
+               ArrayRef<uint32_t>{}, ArrayRef<uint32_t>{});
+  }
+  return get(context, ArrayRef<int64_t>{value}, ArrayRef<uint32_t>{0, 0},
+             ArrayRef<uint32_t>{}, ArrayRef<uint32_t>{});
+}
+
+std::optional<int64_t> PolyExprAttr::getConstantValue() const {
+  PolyExprContext context;
+  return getExpr(context).getConstantInt64();
+}
+
+Attribute PolyExprAttr::parse(AsmParser &parser, Type) {
+  // The text contains `^<exponent>`, which the lexer turns into block-id-like
+  // tokens that AsmParser cannot consume. Parse the raw spelling of the
+  // attribute instead; the dialect parser then resumes after the attribute,
+  // whatever the parser position is. Attributes are always parsed through the
+  // dialect, so `parser` is a DialectAsmParser.
+  StringRef spec = static_cast<DialectAsmParser &>(parser).getFullSymbolSpec();
+  size_t begin = spec.find('<');
+  size_t end = spec.rfind('>');
+  if (begin == StringRef::npos || end == StringRef::npos || end < begin) {
+    parser.emitError(parser.getNameLoc(), "expected '<' polynomial '>'");
+    return {};
+  }
+
+  PolyExprContext context;
+  PolyExpr expr = PolyExpr::parse(context, spec.slice(begin + 1, end).trim());
+  if (!expr) {
+    parser.emitError(parser.getNameLoc(), "invalid polynomial: ")
+        << spec.slice(begin + 1, end).trim();
+    return {};
+  }
+  PolyExprAttr attr = PolyExprAttr::get(parser.getContext(), expr);
+  if (!attr) {
+    parser.emitError(parser.getNameLoc(),
+                     "polynomial coefficient does not fit in int64: ")
+        << spec.slice(begin + 1, end).trim();
+  }
+  return attr;
+}
+
+void PolyExprAttr::print(AsmPrinter &printer) const {
+  PolyExprContext context;
+  printer << '<';
+  getExpr(context).printStored(printer.getStream());
+  printer << '>';
+}
+
+//===----------------------------------------------------------------------===//
 // TensorSourceAttr
 //===----------------------------------------------------------------------===//
 
 LogicalResult
 TensorSourceAttr::verify(::llvm::function_ref<InFlightDiagnostic()> emitError,
-                         int32_t tensorId, int64_t offset,
+                         int32_t tensorId, PolyExprAttr offset,
                          llvm::StringRef layout,
                          ArrayRef<int32_t> dynamicValueMapping) {
   auto cgLayout = tcg::from_string<tcg::Layout>(layout);
@@ -495,6 +639,14 @@ TensorSourceAttr::verify(::llvm::function_ref<InFlightDiagnostic()> emitError,
   }
 
   return success();
+}
+
+PolyExpr TensorSourceAttr::getOffsetExpr(PolyExprContext &context) const {
+  return getOffset().getExpr(context);
+}
+
+std::optional<int64_t> TensorSourceAttr::getStaticOffset() const {
+  return getOffset().getConstantValue();
 }
 
 tcg::Layout TensorSourceAttr::getCuteLayout() const {
@@ -766,9 +918,76 @@ TensorSourceAttr::slice(ArrayRef<int64_t> starts, ArrayRef<int64_t> limits,
   }
 
   auto newLayout = tcg::make_layout(parts);
-  return TensorSourceAttr::get(getContext(), getTensorId(),
-                               getOffset() + sliceOffset, newLayout.toString(),
+  PolyExprContext context;
+  PolyExpr offset =
+      getOffsetExpr(context) + PolyExpr::getConstant(context, sliceOffset);
+  PolyExprAttr offsetAttr = PolyExprAttr::get(getContext(), offset);
+  if (!offsetAttr) {
+    return nullptr;
+  }
+  return TensorSourceAttr::get(getContext(), getTensorId(), offsetAttr,
+                               newLayout.toString(),
                                /*dynamicValueMapping=*/{});
+}
+
+TensorSourceAttr TensorSourceAttr::dynamicSlice(
+    ArrayRef<int64_t> starts, ArrayRef<int32_t> dynamicArguments,
+    ArrayRef<int64_t> limits, ArrayRef<int64_t> strides) const {
+  auto layout = getCuteLayout();
+  size_t rank = tcg::rank(layout);
+  if (starts.size() != rank || limits.size() != rank ||
+      strides.size() != rank ||
+      static_cast<size_t>(llvm::count_if(starts, ShapedType::isDynamic)) !=
+          dynamicArguments.size()) {
+    return nullptr;
+  }
+
+  // Dynamic starts are applied to the pointer, so their dimensions must be
+  // simple: one static mode with a static stride.
+  SmallVector<int64_t> staticStarts(starts);
+  SmallVector<int64_t> dynamicStrides;
+  for (size_t i = 0; i < rank; ++i) {
+    if (!ShapedType::isDynamic(starts[i])) {
+      continue;
+    }
+    auto part = tcg::get(layout, i);
+    if (!tcg::is_static(part) || tcg::depth(part) != 0) {
+      LLVM_DEBUG(llvm::dbgs() << "Cannot slice: dimension " << i
+                              << " is not flat for a dynamic start\n");
+      return nullptr;
+    }
+    dynamicStrides.push_back(part.stride().as_int());
+    staticStarts[i] = 0;
+  }
+
+  // Apply the slice with the dynamic starts replaced by zero.
+  auto sliced =
+      dyn_cast_or_null<TensorSourceAttr>(slice(staticStarts, limits, strides));
+  if (!sliced) {
+    return nullptr;
+  }
+  if (dynamicArguments.empty()) {
+    return sliced;
+  }
+
+  // Each dynamic start moves the pointer by `start * stride` elements.
+  PolyExprContext context;
+  PolyExpr offset = sliced.getOffsetExpr(context);
+  for (auto [argument, stride] :
+       llvm::zip_equal(dynamicArguments, dynamicStrides)) {
+    if (argument < 0) {
+      return nullptr;
+    }
+    offset += PolyExpr::getConstant(context, stride) *
+              PolyExpr::getSymbol(context, static_cast<VariableId>(argument));
+  }
+  PolyExprAttr offsetAttr = PolyExprAttr::get(getContext(), offset);
+  if (!offsetAttr) {
+    return nullptr;
+  }
+  return TensorSourceAttr::get(getContext(), sliced.getTensorId(), offsetAttr,
+                               sliced.getLayout(),
+                               sliced.getDynamicValueMapping());
 }
 
 LayoutSourceAttrInterface TensorSourceAttr::normalize() const {

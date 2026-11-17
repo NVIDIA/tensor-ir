@@ -395,7 +395,10 @@ NodeResult makeNode(Operation *op, const NodeFactory &factory) {
       .Case<CmpOp>([&](auto cmp) {
         return factory.make<CompareNode, 2>(cmp.getComparator());
       })
-      .Case<SliceOp>([&](auto slice) {
+      .Case<SliceOp>([&](auto slice) -> NodeResult {
+        if (slice.hasDynamicStarts()) {
+          return Status::NotSupported("dynamic slice starts are not supported");
+        }
         return factory.make<SliceNode, 1>(copyIndices(slice.getStarts()),
                                           copyIndices(slice.getLimits()),
                                           copyIndices(slice.getStrides()));

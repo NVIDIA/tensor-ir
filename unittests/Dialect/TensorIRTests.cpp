@@ -5,11 +5,16 @@
 #include "tensor_ir/Dialect/TensorIRAttrs.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
 
+#include "llvm/Support/raw_ostream.h"
+
 #include <gtest/gtest.h>
+#include <limits>
+#include <string>
 
 class TensorIRTests : public ::testing::Test {
 protected:
@@ -224,7 +229,7 @@ TEST_F(TensorIRTests, ReductionSourceAttrSlice) {
   auto slicedSource =
       mlir::dyn_cast<mlir::nv_tensor_ir::TensorSourceAttr>(sliced.getSource());
   ASSERT_TRUE(slicedSource);
-  EXPECT_EQ(slicedSource.getOffset(), 8);
+  EXPECT_EQ(slicedSource.getStaticOffset(), 8);
   EXPECT_EQ(slicedSource.getLayout(), "(2,8):(16,1)");
 
   // Slicing a dimension out of range is rejected.
@@ -352,6 +357,89 @@ TEST_F(TensorIRTests, MixedTiledMemoryMetadata) {
             SmallVector<Value>(store->getOperands()));
 }
 
+TEST_F(TensorIRTests, PolyExprAttrRoundTripsThroughPolyExpr) {
+  using namespace mlir::nv_tensor_ir;
+  PolyExprContext polyContext;
+  // s0*s1^2 + 2*s1^4*s4^2 - 5
+  PolyExpr s0 = PolyExpr::getSymbol(polyContext, 0);
+  PolyExpr s1 = PolyExpr::getSymbol(polyContext, 1);
+  PolyExpr s4 = PolyExpr::getSymbol(polyContext, 4);
+  PolyExpr expr =
+      s0.multiply(s1)
+          .multiply(s1)
+          .add(PolyExpr::getConstant(polyContext, 2)
+                   .multiply(s1.multiply(s1).multiply(s1).multiply(s1))
+                   .multiply(s4.multiply(s4)))
+          .subtract(PolyExpr::getConstant(polyContext, 5));
+  ASSERT_TRUE(expr);
+
+  auto attr = PolyExprAttr::get(&mlirContext, expr);
+  ASSERT_TRUE(attr);
+  EXPECT_EQ(attr.getCoefficients(), llvm::ArrayRef<int64_t>({1, 2, -5}));
+  EXPECT_EQ(attr.getOffsets(), llvm::ArrayRef<uint32_t>({0, 2, 4, 4}));
+  EXPECT_EQ(attr.getVariables(), llvm::ArrayRef<uint32_t>({0, 1, 1, 4}));
+  EXPECT_EQ(attr.getExponents(), llvm::ArrayRef<uint32_t>({1, 2, 4, 2}));
+
+  // The attribute converts back, also in a different context.
+  PolyExprContext otherContext;
+  PolyExpr converted = attr.getExpr(otherContext);
+  ASSERT_TRUE(converted);
+  std::string text;
+  llvm::raw_string_ostream os(text);
+  converted.printStored(os);
+  EXPECT_EQ(text, "s0*s1^2 + 2*s1^4*s4^2 - 5");
+  EXPECT_EQ(attr.getExpr(polyContext), expr);
+
+  // Equal polynomials are the same attribute.
+  EXPECT_EQ(PolyExprAttr::get(&mlirContext, converted), attr);
+  EXPECT_FALSE(attr.getConstantValue());
+}
+
+TEST_F(TensorIRTests, PolyExprAttrConstants) {
+  using namespace mlir::nv_tensor_ir;
+  PolyExprContext polyContext;
+  auto zero = PolyExprAttr::get(&mlirContext, PolyExpr::getZero(polyContext));
+  ASSERT_TRUE(zero);
+  EXPECT_TRUE(zero.getCoefficients().empty());
+  EXPECT_EQ(zero.getOffsets(), llvm::ArrayRef<uint32_t>({0}));
+  EXPECT_EQ(zero.getConstantValue(), 0);
+
+  auto constant =
+      PolyExprAttr::get(&mlirContext, PolyExpr::getConstant(polyContext, -7));
+  ASSERT_TRUE(constant);
+  EXPECT_EQ(constant.getConstantValue(), -7);
+}
+
+TEST_F(TensorIRTests, PolyExprAttrRejectsUnrepresentableExpr) {
+  using namespace mlir::nv_tensor_ir;
+  PolyExprContext polyContext;
+  EXPECT_FALSE(PolyExprAttr::get(&mlirContext, PolyExpr()));
+  // 2^63 does not fit in int64_t.
+  PolyExpr big = PolyExpr::getConstant(
+      polyContext, llvm::DynamicAPInt(std::numeric_limits<int64_t>::max()) + 1);
+  EXPECT_FALSE(PolyExprAttr::get(&mlirContext, big));
+}
+
+TEST_F(TensorIRTests, PolyExprAttrVerifiesCanonicalForm) {
+  using namespace mlir::nv_tensor_ir;
+  auto check = [&](llvm::ArrayRef<int64_t> coefficients,
+                   llvm::ArrayRef<uint32_t> offsets,
+                   llvm::ArrayRef<uint32_t> variables,
+                   llvm::ArrayRef<uint32_t> exponents) {
+    return mlir::succeeded(PolyExprAttr::verify(
+        [&] { return mlir::emitError(mlir::UnknownLoc::get(&mlirContext)); },
+        coefficients, offsets, variables, exponents));
+  };
+  // s0 + 2*s1 is canonical, 2*s1 + s0 is not.
+  EXPECT_TRUE(check({1, 2}, {0, 1, 2}, {0, 1}, {1, 1}));
+  EXPECT_FALSE(check({2, 1}, {0, 1, 2}, {1, 0}, {1, 1}));
+  // Inconsistent offsets, zero coefficient, zero exponent, repeated variable.
+  EXPECT_FALSE(check({1}, {0}, {}, {}));
+  EXPECT_FALSE(check({0}, {0, 0}, {}, {}));
+  EXPECT_FALSE(check({1}, {0, 1}, {0}, {0}));
+  EXPECT_FALSE(check({1}, {0, 2}, {0, 0}, {1, 1}));
+}
+
 TEST_F(TensorIRTests, TensorSourceReshapeValidatesCompatibleShape) {
   auto source = mlir::nv_tensor_ir::TensorSourceAttr::get(&mlirContext, 3, 7,
                                                           "(2,3):(3,1)", {});
@@ -407,7 +495,7 @@ TEST_F(TensorIRTests, TensorSourceSliceValidatesBounds) {
   auto sliced = mlir::dyn_cast_if_present<mlir::nv_tensor_ir::TensorSourceAttr>(
       source.slice({2}, {7}, {2}));
   ASSERT_TRUE(sliced);
-  EXPECT_EQ(sliced.getOffset(), 9);
+  EXPECT_EQ(sliced.getStaticOffset(), 9);
   EXPECT_EQ(sliced.getShape(), llvm::SmallVector<int64_t>({3}));
   EXPECT_FALSE(source.slice({}, {}, {}));
   EXPECT_FALSE(source.slice({0}, {}, {}));

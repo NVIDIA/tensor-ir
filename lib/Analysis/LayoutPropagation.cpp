@@ -7,6 +7,7 @@
 #include "tensor_ir/Support/TCutegen.h"
 #include "tensor_ir/Utils/Utils.h"
 
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/AttrTypeSubElements.h"
 
 #include "llvm/ADT/DenseMap.h"
@@ -563,7 +564,32 @@ static LogicalResult processOperation(Operation *op, LayoutMap &layouts) {
   // Compute the resulting layout attribute.
   LayoutSourceAttrInterface result;
   bool combinesSources = op->hasTrait<OpTrait::Elementwise>();
-  if (sources.size() > 1 && combinesSources) {
+  auto dynamicSlice = dyn_cast<SliceOp>(op);
+  if (dynamicSlice && dynamicSlice.hasDynamicStarts()) {
+    // Runtime starts are recorded in the layout as polynomials over graph
+    // arguments, so each must be a graph argument and the input a plain
+    // tensor source with flat dimensions.
+    auto input = dyn_cast<TensorSourceAttr>(sources[0]);
+    if (!input) {
+      op->emitError("slice with dynamic starts requires a plain tensor source "
+                    "layout");
+      return failure();
+    }
+    SmallVector<int32_t> arguments;
+    for (Value start : dynamicSlice.getDynamicStarts()) {
+      auto argument = dyn_cast<BlockArgument>(start);
+      if (!argument ||
+          !isa<GraphOp, func::FuncOp>(argument.getOwner()->getParentOp())) {
+        op->emitError("slice with dynamic starts requires every dynamic start "
+                      "to be a graph argument");
+        return failure();
+      }
+      arguments.push_back(argument.getArgNumber());
+    }
+    result =
+        input.dynamicSlice(dynamicSlice.getStarts(), arguments,
+                           dynamicSlice.getLimits(), dynamicSlice.getStrides());
+  } else if (sources.size() > 1 && combinesSources) {
     // Handle operations that combine multiple source layouts.
     llvm::SmallSetVector<LayoutSourceAttrInterface, 4> srcSet;
     for (LayoutSourceAttrInterface src : sources) {

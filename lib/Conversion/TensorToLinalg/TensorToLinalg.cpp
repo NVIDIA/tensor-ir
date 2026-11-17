@@ -768,10 +768,16 @@ public:
                   ConversionPatternRewriter &rewriter) const override {
     auto resultType =
         cast<RankedTensorType>(getTypeConverter()->convertType(op.getType()));
-    SmallVector<OpFoldResult> offsets =
-        llvm::map_to_vector(op.getStarts(), [&](int64_t value) -> OpFoldResult {
-          return rewriter.getIndexAttr(value);
-        });
+    SmallVector<OpFoldResult> offsets;
+    ValueRange dynamicStarts = adaptor.getDynamicStarts();
+    for (int64_t start : op.getStarts()) {
+      if (ShapedType::isDynamic(start)) {
+        offsets.push_back(dynamicStarts.front());
+        dynamicStarts = dynamicStarts.drop_front();
+      } else {
+        offsets.push_back(rewriter.getIndexAttr(start));
+      }
+    }
     SmallVector<OpFoldResult> sizes = llvm::map_to_vector(
         resultType.getShape(), [&](int64_t value) -> OpFoldResult {
           return rewriter.getIndexAttr(value);

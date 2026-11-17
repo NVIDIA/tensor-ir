@@ -643,14 +643,36 @@ nv_tensor_ir.graph @sliceOutOfBounds(
 }
 
 // -----
-// Invalid slice: negative offset and non-positive stride
+// Invalid slice: negative start
 nv_tensor_ir.graph @sliceInvalidAttrs(
   %input: tensor<4x6xf32>
 ) -> (tensor<1x1xf32>) {
-  // expected-error @below {{attribute 'starts' failed to satisfy constraint: i64 dense array attribute whose value is non-negative}}
-  %s = slice %input starts = [-1, 0] limits = [1, 1] strides = [1, 0]
+  // expected-error @below {{'nv_tensor_ir.slice' op starts must be non-negative}}
+  %s = slice %input starts = [-1, 0] limits = [1, 1] strides = [1, 1]
        : tensor<4x6xf32> -> tensor<1x1xf32>
   results %s : tensor<1x1xf32>
+}
+
+// -----
+// Invalid slice: a dynamic start's slice extent must fit the input extent
+nv_tensor_ir.graph @sliceDynamicStartTooLarge(
+  %input: tensor<4x6xf32>, %i: index
+) -> (tensor<5x3xf32>) {
+  // expected-error @below {{'nv_tensor_ir.slice' op slice out of bounds at dimension 0: start=dynamic, limit=5, stride=1, input_dim=4}}
+  %s = slice %input starts = [%i, 2] limits = [5, 5] strides = [1, 1]
+       : tensor<4x6xf32> -> tensor<5x3xf32>
+  results %s : tensor<5x3xf32>
+}
+
+// -----
+// Invalid slice: output extent of a dynamic-start dimension counts from zero
+nv_tensor_ir.graph @sliceDynamicStartSizeMismatch(
+  %input: tensor<4x6xf32>, %i: index
+) -> (tensor<3x3xf32>) {
+  // expected-error @below {{'nv_tensor_ir.slice' op output dimension 0 (size 3) does not match computed slice size 2}}
+  %s = slice %input starts = [%i, 2] limits = [2, 5] strides = [1, 1]
+       : tensor<4x6xf32> -> tensor<3x3xf32>
+  results %s : tensor<3x3xf32>
 }
 
 // -----

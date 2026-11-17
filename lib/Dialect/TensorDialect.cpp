@@ -285,6 +285,30 @@ CudaTileCompilationAttr ModuleInfo::getCudaTileCompilation() const {
       TensorIRDialect::getCudaTileCompilationAttrName());
 }
 
+/// Parses a `TensorSourceAttr` offset: an integer literal or a `poly`
+/// attribute.
+static ParseResult parseOffset(AsmParser &parser, PolyExprAttr &offset) {
+  int64_t constant;
+  OptionalParseResult parsed = parser.parseOptionalInteger(constant);
+  if (!parsed.has_value()) {
+    return parser.parseAttribute(offset);
+  }
+  if (failed(*parsed)) {
+    return failure();
+  }
+  offset = PolyExprAttr::getConstant(parser.getContext(), constant);
+  return success();
+}
+
+/// Prints a constant offset as an integer literal, else as a `poly` attribute.
+static void printOffset(AsmPrinter &printer, PolyExprAttr offset) {
+  if (std::optional<int64_t> constant = offset.getConstantValue()) {
+    printer << *constant;
+  } else {
+    printer << offset;
+  }
+}
+
 #define GET_ATTRDEF_CLASSES
 #include "tensor_ir/Dialect/TensorAttrs.cpp.inc"
 

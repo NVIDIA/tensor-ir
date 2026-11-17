@@ -320,6 +320,10 @@ IterationSpaceValues getIterationSpaceValues(ValueRange initial) {
   SmallVector<Value> worklist(initial.begin(), initial.end());
   while (!worklist.empty()) {
     Value current = worklist.pop_back_val();
+    // Scalars (e.g. dynamic slice starts) do not occupy tile storage.
+    if (!isa<ShapedType>(current.getType())) {
+      continue;
+    }
     if (result.insert(current).second) {
       if (Operation *op = current.getDefiningOp()) {
         // Stop at iteration space boundary.
@@ -753,7 +757,9 @@ LogicalResult EvaluationLayoutIterator::processTensor(TensorSourceAttr tensor) {
 
   // If the offset is not aligned to the sector boundary, an additional sector
   // access may be needed.
-  bool isUnalignedAccess = tensor.getOffset() % elementsPerSector != 0;
+  // A runtime offset is conservatively assumed to be unaligned.
+  std::optional<int64_t> offset = tensor.getStaticOffset();
+  bool isUnalignedAccess = !offset || *offset % elementsPerSector != 0;
 
   // Calculate the number of sector accessed for the current tile.
   int64_t sectorAccesses = 1;

@@ -844,6 +844,9 @@ public:
   matchAndRewrite(SliceOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Value input = adaptor.getInput();
+    if (op.hasDynamicStarts()) {
+      return op.emitError("staged slice does not support dynamic starts");
+    }
     FailureOr<cuda_tile::TileType> resultType =
         getResultType(op, *typeConverter);
     if (failed(resultType)) {

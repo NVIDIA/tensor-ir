@@ -4,6 +4,7 @@
 #ifndef TENSOR_IR_DIALECT_TENSORIRATTRS_H_
 #define TENSOR_IR_DIALECT_TENSORIRATTRS_H_
 
+#include "tensor_ir/Analysis/PolyExprs.h"
 #include "tensor_ir/Support/TCutegen.h"
 
 #include "mlir/IR/Attributes.h"

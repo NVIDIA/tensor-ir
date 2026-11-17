@@ -1748,6 +1748,15 @@ LayoutSourceAttrInterface TransposeOp::inferResultLayout(
   return inputLayouts[0].transpose(getPermutation());
 }
 
+void SliceOp::build(OpBuilder &builder, OperationState &state, Type output,
+                    Value input, ArrayRef<int64_t> starts,
+                    ArrayRef<int64_t> limits, ArrayRef<int64_t> strides) {
+  build(builder, state, output, input, /*dynamic_starts=*/ValueRange{},
+        builder.getDenseI64ArrayAttr(starts),
+        builder.getDenseI64ArrayAttr(limits),
+        builder.getDenseI64ArrayAttr(strides));
+}
+
 LogicalResult SliceOp::verify() {
   auto inputType = getInput().getType();
   auto outputType = getOutput().getType();
@@ -1768,35 +1777,40 @@ LogicalResult SliceOp::verify() {
                             "length equal to tensor rank ("
                          << inputRank << ")";
   }
+  if (failed(verifyListOfOperandsOrIntegers(*this, "starts", inputRank, starts,
+                                            getDynamicStarts()))) {
+    return failure();
+  }
 
-  // Validate non-negativity/positivity
-  if (llvm::any_of(starts, [](int64_t start) { return start < 0; })) {
+  // Validate non-negativity/positivity. Dynamic starts are not constants.
+  if (llvm::any_of(starts, [](int64_t start) {
+        return !ShapedType::isDynamic(start) && start < 0;
+      })) {
     return emitOpError() << "starts must be non-negative";
-  }
-  if (llvm::any_of(limits, [](int64_t limit) { return limit < 0; })) {
-    return emitOpError() << "limits must be non-negative";
-  }
-  if (llvm::any_of(strides, [](int64_t stride) { return stride <= 0; })) {
-    return emitOpError() << "strides must be positive";
   }
 
   auto inShape = inputType.getShape();
   auto outShape = outputType.getShape();
   for (int64_t i = 0; i < inputRank; ++i) {
+    // A dynamic start is only known at runtime; `limits` then holds the slice
+    // extent counted from a start of zero.
+    bool isDynamicStart = ShapedType::isDynamic(starts[i]);
+    int64_t start = isDynamicStart ? 0 : starts[i];
     // Statically check bounds whenever the input extent is known. Bounds on a
     // dynamic input extent are a runtime precondition.
     if (!ShapedType::isDynamic(inShape[i])) {
-      if (starts[i] > inShape[i] || limits[i] > inShape[i]) {
+      if (start > inShape[i] || limits[i] > inShape[i]) {
         return emitOpError()
-               << "slice out of bounds at dimension " << i
-               << ": start=" << starts[i] << ", limit=" << limits[i]
-               << ", stride=" << strides[i] << ", input_dim=" << inShape[i];
+               << "slice out of bounds at dimension " << i << ": start="
+               << (isDynamicStart ? "dynamic" : std::to_string(start))
+               << ", limit=" << limits[i] << ", stride=" << strides[i]
+               << ", input_dim=" << inShape[i];
       }
     }
 
     int64_t expected = 0;
-    if (limits[i] > starts[i]) {
-      expected = 1 + (limits[i] - 1 - starts[i]) / strides[i];
+    if (limits[i] > start) {
+      expected = 1 + (limits[i] - 1 - start) / strides[i];
     }
 
     if (outShape[i] != expected) {
@@ -1813,6 +1827,10 @@ LogicalResult SliceOp::verify() {
 LayoutSourceAttrInterface
 SliceOp::inferResultLayout(ArrayRef<LayoutSourceAttrInterface> inputLayouts) {
   assert(inputLayouts.size() == 1 && "expects one input layout");
+  // Layout propagation rejects dynamic starts before reaching this point.
+  if (hasDynamicStarts()) {
+    return nullptr;
+  }
   return inputLayouts[0].slice(getStarts(), getLimits(), getStrides());
 }
 

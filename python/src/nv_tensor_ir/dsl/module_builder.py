@@ -444,6 +444,7 @@ def _build_node(
             op = nv_tensor_ir.SliceOp(
                 result_type,
                 values[operand],
+                [],  # dynamic_starts: the DSL only produces constant starts.
                 node.kwargs["starts"],
                 node.kwargs["limits"],
                 node.kwargs["strides"],

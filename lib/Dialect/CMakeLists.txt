@@ -16,6 +16,7 @@ add_tensor_ir_dialect_library(NVTensorIRDialect
   LINK_LIBS PUBLIC
   CudaTileDialect
   NVTensorIR::CompilerOptionsEnums
+  NVTensorIR::PolyExprs
   NVTensorIR::Support
   MLIRBufferizationDialect
   MLIRControlFlowInterfaces

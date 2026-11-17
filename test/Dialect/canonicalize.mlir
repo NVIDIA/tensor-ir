@@ -172,6 +172,36 @@ nv_tensor_ir.graph @merge_slices(
 
 // -----
 
+// Slices with dynamic starts are neither merged nor folded away.
+// CHECK-LABEL: nv_tensor_ir.graph @no_merge_dynamic_start_slices
+// CHECK-SAME:  %[[INPUT:.*]]: tensor<20xf32>, %[[I:.*]]: index
+// CHECK:       %[[OUTER:.*]] = slice %[[INPUT]] starts = [%[[I]]]
+// CHECK:       slice %[[OUTER]] starts = [1]
+nv_tensor_ir.graph @no_merge_dynamic_start_slices(
+    %input: tensor<20xf32>, %i: index) -> tensor<2xf32> {
+  %0 = slice %input starts = [%i] limits = [8] strides = [1]
+      : tensor<20xf32> -> tensor<8xf32>
+  %1 = slice %0 starts = [1] limits = [7] strides = [3]
+      : tensor<8xf32> -> tensor<2xf32>
+  results %1 : tensor<2xf32>
+}
+
+// -----
+
+// A full-extent slice with a dynamic start is not an identity.
+// CHECK-LABEL: nv_tensor_ir.graph @no_fold_dynamic_start_identity_slice
+// CHECK-SAME:  %[[INPUT:.*]]: tensor<8xf32>, %[[I:.*]]: index
+// CHECK:       %[[SLICE:.*]] = slice %[[INPUT]] starts = [%[[I]]] limits = [8] strides = [1]
+// CHECK:       results %[[SLICE]]
+nv_tensor_ir.graph @no_fold_dynamic_start_identity_slice(
+    %input: tensor<8xf32>, %i: index) -> tensor<8xf32> {
+  %0 = slice %input starts = [%i] limits = [8] strides = [1]
+      : tensor<8xf32> -> tensor<8xf32>
+  results %0 : tensor<8xf32>
+}
+
+// -----
+
 // A dynamic source shape does not prevent slice merging.
 // CHECK-LABEL: nv_tensor_ir.graph @merge_dynamic_source_slices
 // CHECK-SAME:  %[[INPUT:.*]]: tensor<?xf32>

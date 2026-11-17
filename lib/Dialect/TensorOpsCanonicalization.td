@@ -84,10 +84,12 @@ def MergeSequentialTransposes
 
 // slice(slice(x, s1, l1, t1), s2, l2, t2) -> slice(x, s, l, t)
 def MergeSequentialSlices
-    : Pat<(TensorIR_SliceOp:$outer(TensorIR_SliceOp:$inner $input, $innerStarts,
-               $innerLimits, $innerStrides),
-              $outerStarts, $outerLimits, $outerStrides),
-          (TensorIR_SliceOp $input,
+    : Pat<(TensorIR_SliceOp:$outer(TensorIR_SliceOp:$inner $input, $innerDynamic,
+               $innerStarts, $innerLimits, $innerStrides),
+              $outerDynamic, $outerStarts, $outerLimits, $outerStrides),
+          // CanComposeSlices rejects dynamic starts, so `$innerDynamic` is
+          // empty.
+          (TensorIR_SliceOp $input, $innerDynamic,
               (ComposeSliceStarts $innerStarts, $innerStrides, $outerStarts),
               (ComposeSliceLimits $innerStarts, $innerStrides, $outerStarts,
                   $outerLimits, $outerStrides, $innerLimits),

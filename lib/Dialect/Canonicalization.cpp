@@ -137,6 +137,9 @@ static bool canComposeSlices(Value output) {
   auto outerSlice = output.getDefiningOp<SliceOp>();
   auto innerSlice = outerSlice.getInput().getDefiningOp<SliceOp>();
   assert(innerSlice && "expected a nested slice");
+  if (innerSlice.hasDynamicStarts() || outerSlice.hasDynamicStarts()) {
+    return false;
+  }
   DenseI64ArrayAttr innerStarts = innerSlice.getStartsAttr();
   DenseI64ArrayAttr innerLimits = innerSlice.getLimitsAttr();
   DenseI64ArrayAttr innerStrides = innerSlice.getStridesAttr();
@@ -262,7 +265,8 @@ static bool hasConcatenatedShape(ValueRange inputs, int64_t dimension,
 /// extent `limit - start` along `dimension`.
 static SliceOp getUnitStrideSlice(Value value, int64_t dimension) {
   auto slice = value.getDefiningOp<SliceOp>();
-  if (!slice || slice.getStrides()[dimension] != 1 ||
+  if (!slice || slice.hasDynamicStarts() ||
+      slice.getStrides()[dimension] != 1 ||
       slice.getStarts()[dimension] > slice.getLimits()[dimension]) {
     return {};
   }
@@ -419,6 +423,9 @@ struct SliceConcatenateInputs : OpRewritePattern<SliceOp> {
     auto concat = op.getInput().getDefiningOp<ConcatenateOp>();
     if (!concat) {
       return rewriter.notifyMatchFailure(op, "input is not a concatenate");
+    }
+    if (op.hasDynamicStarts()) {
+      return rewriter.notifyMatchFailure(op, "slice has dynamic starts");
     }
     int64_t dimension = concat.getDimension();
     RankedTensorType outputType = op.getOutput().getType();
@@ -582,7 +589,7 @@ OpFoldResult TransposeOp::fold(FoldAdaptor) {
 OpFoldResult SliceOp::fold(FoldAdaptor) {
   auto inputType = getInput().getType();
   auto outputType = getOutput().getType();
-  if (inputType != outputType ||
+  if (inputType != outputType || hasDynamicStarts() ||
       llvm::any_of(getStarts(), [](int64_t start) { return start != 0; }) ||
       llvm::any_of(getStrides(), [](int64_t stride) { return stride != 1; }) ||
       !llvm::equal(getLimits(), inputType.getShape())) {

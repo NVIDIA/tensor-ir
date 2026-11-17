@@ -59,6 +59,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <numeric>
 #include <optional>
 
@@ -425,7 +426,14 @@ static int64_t getByteAlignmentAfterElementOffset(int64_t baseAlignment,
 /// Verifies that all expected dynamic values are consumed without extras.
 static FailureOr<LogicalDescriptor>
 decodeLogicalDescriptor(TensorSourceAttr source, const BoundaryAccess &access,
-                        Operation *diagnosticOp) {
+                        Operation *diagnosticOp,
+                        bool allowDynamicOffset = false) {
+  std::optional<int64_t> staticOffset = source.getStaticOffset();
+  if (!staticOffset && !allowDynamicOffset) {
+    return diagnosticOp->emitError()
+           << "layout " << source << " has a dynamic offset, which is only "
+           << "supported for tiled loads";
+  }
   auto logical = source.getCuteLayout();
   size_t rank = tcg::rank(logical);
 
@@ -472,12 +480,61 @@ decodeLogicalDescriptor(TensorSourceAttr source, const BoundaryAccess &access,
            << " unused dynamic descriptor value(s)";
   }
 
+  // A runtime offset is arbitrary, so only the element size is guaranteed to
+  // divide the view origin (the offset is replaced by the caller).
   int64_t alignment = getByteAlignmentAfterElementOffset(
-      access.alignment.getInt(), source.getOffset(),
+      access.alignment.getInt(), staticOffset.value_or(1),
       getStorageBitWidth(access.elementType));
-  return LogicalDescriptor{builder.getIndexAttr(source.getOffset()),
+  return LogicalDescriptor{builder.getIndexAttr(staticOffset.value_or(0)),
                            std::move(sizes), std::move(strides),
                            builder.getI64IntegerAttr(alignment)};
+}
+
+/// Emit the element offset of `source`: its offset polynomial evaluated over
+/// the entry block arguments of the bufferized function. Symbol `s<N>` is argument #N,
+/// which must be an `index` value.
+static FailureOr<Value> buildDynamicOffset(TensorSourceAttr source,
+                                           Block &entry, OpBuilder &builder,
+                                           Location loc) {
+  PolyExprContext context;
+  PolyExpr expr = source.getOffsetExpr(context);
+  if (!expr) {
+    return emitError(loc) << "invalid dynamic offset in layout " << source;
+  }
+  Value total;
+  auto accumulate = [&](Value value) {
+    total = total ? Value(arith::AddIOp::create(builder, loc, total, value))
+                  : value;
+  };
+  for (PolyExpr::Term term : expr) {
+    std::optional<int64_t> coefficient;
+    if (term.coefficient >= std::numeric_limits<int64_t>::min() &&
+        term.coefficient <= std::numeric_limits<int64_t>::max()) {
+      coefficient = static_cast<int64_t>(term.coefficient);
+    }
+    if (!coefficient) {
+      return emitError(loc) << "dynamic offset coefficient is out of range in "
+                            << "layout " << source;
+    }
+    Value product = arith::ConstantIndexOp::create(builder, loc, *coefficient);
+    for (Power power : term.powers) {
+      if (power.variable >= entry.getNumArguments() ||
+          !entry.getArgument(power.variable).getType().isIndex()) {
+        return emitError(loc)
+               << "dynamic offset symbol s" << power.variable
+               << " is not an index function argument in layout " << source;
+      }
+      Value argument = entry.getArgument(power.variable);
+      for (Exponent i = 0; i < power.exponent; ++i) {
+        product = arith::MulIOp::create(builder, loc, product, argument);
+      }
+    }
+    accumulate(product);
+  }
+  if (!total) {
+    total = arith::ConstantIndexOp::create(builder, loc, 0);
+  }
+  return total;
 }
 
 /// Returns true if TMA cannot encode the access described by the mixed sizes
@@ -1668,7 +1725,15 @@ private:
     }
     const BoundaryAccess &access = it->second;
     MLIR_ASSIGN_OR_RETURN(LogicalDescriptor descriptor,
-                          decodeLogicalDescriptor(source, access, input));
+                          decodeLogicalDescriptor(source, access, input,
+                                                  /*allowDynamicOffset=*/true));
+    if (!source.getStaticOffset()) {
+      MLIR_ASSIGN_OR_RETURN(
+          Value offset,
+          buildDynamicOffset(source, input->getParentRegion()->front(), builder,
+                             loc));
+      descriptor.offset = offset;
+    }
     Value result = createTiledLoad(builder, loc, access, descriptor,
                                    getAsOpFoldResult(coordinates), tileShape);
     loadedValues.insert(input.getResult(), source, coordinates, tileShape,
