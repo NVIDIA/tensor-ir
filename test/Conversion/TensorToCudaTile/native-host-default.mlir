@@ -5,8 +5,8 @@
 // CHECK-SAME: nv_tensor_ir.host_triple =
 module {
   nv_tensor_ir.graph @copy(
-      %arg: tensor<8xf32> {nv_tensor_ir.stride = "(1)"}) ->
-      (tensor<8xf32> {nv_tensor_ir.stride = "(1)"})
+      %arg: tensor<8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>}) ->
+      (tensor<8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>})
       attributes {tile_size = array<i32: 4>} {
     results %arg : tensor<8xf32>
   }

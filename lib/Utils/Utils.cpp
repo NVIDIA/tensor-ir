@@ -48,38 +48,19 @@ bool isStreamingScanSliceResult(Value value) {
          result.getResultNumber() > 0;
 }
 
-namespace {
-
-FailureOr<SmallVector<TensorDescriptor::StaticOrDynamic>>
-getStaticStrideInfo(StringRef strideText, size_t expectedRank) {
-  std::optional<tcg::Stride> stride = tcg::Stride::fromString(strideText);
-  if (!stride || tcg::rank(*stride) != expectedRank) {
+static FailureOr<SmallVector<TensorDescriptor::StaticOrDynamic>>
+getStrideInfo(MemLayoutAttr layout, size_t expectedRank) {
+  if (layout.getStrides().size() != expectedRank) {
     return failure();
   }
-
   SmallVector<TensorDescriptor::StaticOrDynamic> result;
   result.reserve(expectedRank);
-  for (size_t i = 0; i < expectedRank; ++i) {
-    const auto &dim = (*stride)[i];
-    if (tcg::depth(dim) != 0) {
-      return failure();
-    }
-
-    if (tcg::is_static(dim)) {
-      result.push_back({tcg::static_size(dim), nullptr});
-      continue;
-    }
-
-    int64_t divisibility = tcg::get_divisibility(dim);
-    if (!llvm::isPowerOf2_64(divisibility)) {
-      return failure();
-    }
-    result.push_back({ShapedType::kDynamic, nullptr, divisibility});
+  for (auto [value, divisibility] :
+       llvm::zip_equal(layout.getStrides(), layout.getDivisibility())) {
+    result.push_back({value, nullptr, divisibility});
   }
   return result;
 }
-
-} // namespace
 
 FailureOr<int64_t> getAlignmentFromGraph(Value tensor) {
   Location loc = tensor.getLoc();
@@ -95,9 +76,11 @@ FailureOr<int64_t> getAlignmentFromGraph(Value tensor) {
   auto getAlignmentFromAttr = [&](size_t idx, ArrayAttr arrayAttr) -> size_t {
     if (arrayAttr) {
       if (auto argAttr = dyn_cast<DictionaryAttr>(arrayAttr[idx])) {
-        if (auto alignAttr = argAttr.getAs<IntegerAttr>(
-                TensorIRDialect::getAlignmentAttrName())) {
-          return alignAttr.getInt();
+        if (auto layout = argAttr.getAs<MemLayoutAttr>(
+                TensorIRDialect::getMemLayoutAttrName())) {
+          if (std::optional<int64_t> alignment = layout.getAlignment()) {
+            return *alignment;
+          }
         }
       }
     }
@@ -141,15 +124,10 @@ FailureOr<tcg::Stride> getStrideFromGraph(Value tensor) {
                                 ArrayAttr arrayAttr) -> FailureOr<tcg::Stride> {
     if (arrayAttr && idx < arrayAttr.size()) {
       if (auto argAttr = dyn_cast<DictionaryAttr>(arrayAttr[idx])) {
-        if (auto strideAttr = argAttr.getAs<StringAttr>(
-                TensorIRDialect::getStrideAttrName())) {
-          std::optional<tcg::Stride> stride =
-              tcg::Stride::fromString(strideAttr.strref());
-          if (!stride) {
-            return emitError(loc)
-                   << "Invalid stride attribute: " << strideAttr.strref();
-          }
-          return *stride;
+        auto layout = argAttr.getAs<MemLayoutAttr>(
+            TensorIRDialect::getMemLayoutAttrName());
+        if (layout && layout.hasStrides()) {
+          return layout.getCuteStride();
         }
       }
     }
@@ -294,21 +272,19 @@ getTensorDescriptors(ArrayRef<Type> types, ArrayAttr attributes) {
         continue; // Dictionary attribute is not set, do not query for keys.
       }
 
-      // Get the strides from the dictionary attribute.
-      if (auto strideAttr =
-              attr.getAs<StringAttr>(TensorIRDialect::getStrideAttrName())) {
-        auto strides =
-            getStaticStrideInfo(strideAttr.strref(), descriptor.sizes.size());
-        if (failed(strides)) {
-          return failure();
+      // Get the strides and alignment from the memory layout.
+      if (auto layout = attr.getAs<MemLayoutAttr>(
+              TensorIRDialect::getMemLayoutAttrName())) {
+        if (layout.hasStrides()) {
+          auto strides = getStrideInfo(layout, descriptor.sizes.size());
+          if (failed(strides)) {
+            return failure();
+          }
+          descriptor.strides = std::move(*strides);
         }
-        descriptor.strides = std::move(*strides);
-      }
-
-      // Get the alignment from the dictionary attribute.
-      if (auto alignAttr = attr.getAs<IntegerAttr>(
-              TensorIRDialect::getAlignmentAttrName())) {
-        descriptor.alignment = alignAttr.getInt();
+        if (std::optional<int64_t> alignment = layout.getAlignment()) {
+          descriptor.alignment = *alignment;
+        }
       }
 
       // Get the cost from the dictionary attribute.

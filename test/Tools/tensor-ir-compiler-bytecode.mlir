@@ -7,9 +7,9 @@
 
 module {
   nv_tensor_ir.graph @compiler_bytecode(
-    %a: tensor<?x?xf32> {nv_tensor_ir.stride = "(?,1)"},
-    %b: tensor<?x?xf32> {nv_tensor_ir.stride = "(?,1)"}
-  ) -> (tensor<?x?xf32> {nv_tensor_ir.stride = "(?,1)"}) {
+    %a: tensor<?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>},
+    %b: tensor<?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>}
+  ) -> (tensor<?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>}) {
     %result = add %a, %b : tensor<?x?xf32>
     %m = dim %result dimension = 0 : tensor<?x?xf32>
     %n = dim %result dimension = 1 : tensor<?x?xf32>

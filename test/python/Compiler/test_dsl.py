@@ -226,7 +226,7 @@ def test_add_sample_module_builder(profiling: bool) -> None:
     mlir = _module_text(compiled)
     assert "nv_tensor_ir.graph @add_op_simple" in mlir
     assert mlir.count("tensor<8x8xf32>") >= 4
-    assert 'nv_tensor_ir.stride = "(8,1)"' in mlir
+    assert "nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]" in mlir
     assert "= add " in mlir
     assert ": tensor<8x8xf32>" in mlir
     assert "results " in mlir
@@ -255,8 +255,11 @@ def test_dynamic_tensors_without_unit_stride(profiling: bool) -> None:
     assert compiled.module.operation.verify()
     mlir = _module_text(compiled)
     assert "tensor<?xf32>" in mlir
-    assert mlir.count('nv_tensor_ir.stride = "(?)"') == 3
-    assert "nv_tensor_ir.alignment" not in mlir
+    assert (
+        mlir.count("nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?]")
+        == 3
+    )
+    assert "alignment = " not in mlir
     assert compiled.get_bytecode()
 
     _require_runtime_launch()
@@ -377,7 +380,7 @@ def test_dynamic_shape_pointwise_graph(profiling: bool) -> None:
     )
     mlir = _module_text(compiled)
     assert "tensor<?x?xf32>" in mlir
-    assert 'nv_tensor_ir.stride = "(?,1)"' in mlir
+    assert "nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]" in mlir
     assert ": tensor<?x?xf32>" in mlir
     assert "= add " in mlir
     assert "= softplus_fwd" in mlir
@@ -418,7 +421,7 @@ def test_dynamic_shape_accepts_tensor_specs() -> None:
     mlir = _module_text(compiled)
     assert "nv_tensor_ir.graph @dynamic_pointwise_from_specs" in mlir
     assert "tensor<?x?xf32>" in mlir
-    assert 'nv_tensor_ir.stride = "(?,1)"' in mlir
+    assert "nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]" in mlir
 
 
 def test_dynamic_shape_transpose_graph(profiling: bool) -> None:
@@ -438,7 +441,7 @@ def test_dynamic_shape_transpose_graph(profiling: bool) -> None:
 
     mlir = _module_text(compiled)
     assert "tensor<?x?xf32>" in mlir
-    assert 'nv_tensor_ir.stride = "(?,1)"' in mlir
+    assert "nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]" in mlir
     assert "transpose" in mlir
 
     a = torch.randn((8, 16), device="cuda", dtype=torch.float32)
@@ -777,7 +780,7 @@ def test_compile_accepts_tensor_specs() -> None:
     mlir = _module_text(compiled)
     assert "nv_tensor_ir.graph @add_from_tensor_specs" in mlir
     assert "tensor<8x8xf32>" in mlir
-    assert 'nv_tensor_ir.stride = "(8,1)"' in mlir
+    assert "nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]" in mlir
     assert compiled.graph.nodes[compiled.graph.input_ids[0]].value_info.dtype is (
         tir.DataType.F32
     )
@@ -808,12 +811,16 @@ def test_tensor_spec_alignment_in_compiled_mlir(
 
     mlir = _module_text(compiled)
     if alignment is None:
-        assert "nv_tensor_ir.alignment" not in mlir
+        assert "alignment = " not in mlir
     else:
         tensor_type = "tensor<?x?xf32>" if dynamic_shape else "tensor<8x8xf32>"
-        assert f"{tensor_type} {{nv_tensor_ir.alignment = {alignment} : i64" in mlir
+        assert (
+            f"{tensor_type} {{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<"
+            in mlir
+        )
+        assert f"alignment = {alignment}>" in mlir
         # Only the annotated input gets alignment, not the other input or output.
-        assert mlir.count("nv_tensor_ir.alignment") == 1
+        assert mlir.count("alignment = ") == 1
 
 
 def test_compile_accepts_numpy_dlpack_metadata(profiling: bool) -> None:

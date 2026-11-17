@@ -111,9 +111,11 @@ class CudaTileCompiledKernel(CompiledKernel):
             attrs = ir.ArrayAttr(graph_op.attributes[attr_name])
             for index, tensor in enumerate(tensors):
                 tensor_attrs = ir.DictAttr(attrs[index])
-                if "nv_tensor_ir.alignment" not in tensor_attrs:
+                if "nv_tensor_ir.mem_layout" not in tensor_attrs:
                     continue
-                alignment = ir.IntegerAttr(tensor_attrs["nv_tensor_ir.alignment"]).value
+                alignment = _tensor_ir.mem_layout_alignment(
+                    tensor_attrs["nv_tensor_ir.mem_layout"]
+                )
                 if alignment <= 1:
                     continue
                 _, _, _, pointer = _tensor_ir._tensor_metadata_from_dlpack(tensor)

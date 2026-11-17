@@ -31,6 +31,19 @@ mlirTensorIRRegisterAllDialects(MlirDialectRegistry registry);
 MLIR_CAPI_EXPORTED void mlirTensorIRRegisterAllPasses(void);
 
 //===----------------------------------------------------------------------===//
+// Attributes.
+//===----------------------------------------------------------------------===//
+
+/// Returns true if `attr` is a `#nv_tensor_ir.mem_layout` attribute.
+MLIR_CAPI_EXPORTED bool mlirTensorIRAttributeIsAMemLayout(MlirAttribute attr);
+
+/// Returns the base pointer alignment in bytes of the
+/// `#nv_tensor_ir.mem_layout` attribute `attr`, or 0 if the layout has no
+/// alignment.
+MLIR_CAPI_EXPORTED int64_t
+mlirTensorIRMemLayoutAttrGetAlignment(MlirAttribute attr);
+
+//===----------------------------------------------------------------------===//
 // Bytecode version API.
 //===----------------------------------------------------------------------===//
 

@@ -1062,8 +1062,8 @@ TEST(IotaNodeTest, BuildsAndExecutesFromMLIRGraph) {
 TEST(ReferenceGraphTest, RejectsUnderspecifiedDynamicStrides) {
   const char *source = R"MLIR(
     nv_tensor_ir.graph @dynamic_strides(
-        %input: tensor<2x3xf32> {nv_tensor_ir.stride = "(?,?)"}
-    ) -> (tensor<2x3xf32> {nv_tensor_ir.stride = "(?,?)"}) {
+        %input: tensor<2x3xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, ?]>}
+    ) -> (tensor<2x3xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, ?]>}) {
       results %input : tensor<2x3xf32>
     }
   )MLIR";
@@ -1095,8 +1095,8 @@ TEST(ReferenceGraphTest, RejectsUnderspecifiedDynamicStrides) {
 TEST(ReferenceGraphTest, PreservesOperandsAttributesAndStridesAcrossRebuilds) {
   const char *source = R"MLIR(
     nv_tensor_ir.graph @chain(
-        %input: tensor<?x2xf32> {nv_tensor_ir.stride = "(?,1)"}
-    ) -> (tensor<4x1xsi32> {nv_tensor_ir.stride = "(2,1)"}) {
+        %input: tensor<?x2xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>}
+    ) -> (tensor<4x1xsi32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [2, 1]>}) {
       %t = transpose %input permutation = [1, 0]
           : tensor<?x2xf32> -> tensor<2x?xf32>
       %s = slice %t starts = [0, 0] limits = [2, 1] strides = [1, 1]

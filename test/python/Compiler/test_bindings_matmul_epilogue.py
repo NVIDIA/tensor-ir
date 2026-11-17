@@ -115,15 +115,15 @@ def _matmul_epilogue_mlir(
 ) -> str:
     extra_arg_text = "".join(
         f",\n    %{arg_name}: {_tensor_type(arg_dtype, C_SHAPE)} "
-        f'{{nv_tensor_ir.stride = "{_shape(C_STRIDES)}"}}'
+        f"{{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = {_strides(C_STRIDES)}>}}"
         for arg_name, arg_dtype in extra_args
     )
     return f"""
 module {{
   nv_tensor_ir.graph @{name}(
-    %a: {_tensor_type(mlir_dtype, A_SHAPE)} {{nv_tensor_ir.stride = "{_shape(A_STRIDES)}"}},
-    %b: {_tensor_type(mlir_dtype, B_SHAPE)} {{nv_tensor_ir.stride = "{_shape(B_STRIDES)}"}}{extra_arg_text}
-  ) -> ({_tensor_type(mlir_dtype, C_SHAPE)} {{nv_tensor_ir.stride = "{_shape(C_STRIDES)}"}}) {{
+    %a: {_tensor_type(mlir_dtype, A_SHAPE)} {{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = {_strides(A_STRIDES)}>}},
+    %b: {_tensor_type(mlir_dtype, B_SHAPE)} {{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = {_strides(B_STRIDES)}>}}{extra_arg_text}
+  ) -> ({_tensor_type(mlir_dtype, C_SHAPE)} {{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = {_strides(C_STRIDES)}>}}) {{
   %m = "nv_tensor_ir.matmul"(%a, %b) : ({_tensor_type(mlir_dtype, A_SHAPE)}, {_tensor_type(mlir_dtype, B_SHAPE)}) -> {_tensor_type(mlir_dtype, C_SHAPE)}
 {epilogue}
   results %out : {_tensor_type(mlir_dtype, C_SHAPE)}
@@ -137,5 +137,5 @@ def _tensor_type(dtype: str, shape: tuple[int, ...]) -> str:
     return f"tensor<{dimensions}x{dtype}>"
 
 
-def _shape(values: tuple[int, ...]) -> str:
-    return f"({','.join(str(value) for value in values)})"
+def _strides(values: tuple[int, ...]) -> str:
+    return f"[{', '.join(str(value) for value in values)}]"

@@ -342,9 +342,9 @@ nv_tensor_ir.graph @test_reduce_welford(
 // CHECK:   yield %[[RES0]], %[[RES1]] : tile<f32>, tile<f16>
 // CHECK: store_view_tko weak %[[RESULT]]#0
 nv_tensor_ir.graph @reduce_ud_multi(
-    %arg0: tensor<64x16xf32> {nv_tensor_ir.stride = "(16,1)"},
-    %arg1: tensor<64x16xf16> {nv_tensor_ir.stride = "(16,1)"}
-    ) -> (tensor<64x1xf32> {nv_tensor_ir.stride = "(1,1)"})
+    %arg0: tensor<64x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>},
+    %arg1: tensor<64x16xf16> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>}
+    ) -> (tensor<64x1xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1]>})
     attributes {tile_size = array<i32: 32>} {
   %out0, %out1 = reduce_ud(%arg0, %arg1) <dimensions = [1], identity = [1.0 : f32, 0.0 : f16]>
   (%acc0: f32, %acc1: f16, %val0: f32, %val1: f16) {

@@ -2,7 +2,7 @@
 // RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides,tile-selection),tir-bufferize,func.func(tir-form-grid))' \
 // RUN:   --split-input-file \
 // RUN:   | FileCheck %s \
-// RUN:   --implicit-check-not="= nv_tensor_ir.scan_slice(" --implicit-check-not="layout =" --implicit-check-not="nv_tensor_ir.iter_space_id"
+// RUN:   --implicit-check-not="= nv_tensor_ir.scan_slice(" --implicit-check-not="{{[^_]}}layout =" --implicit-check-not="nv_tensor_ir.iter_space_id"
 
 // Expand the recurrence into a carry loop with per-step input/output accesses.
 // CHECK-LABEL: func.func @streaming_metadata_dispatch(
@@ -66,8 +66,8 @@
 
 nv_tensor_ir.graph @streaming_metadata(
     %initial: tensor<2x8xf32>,
-    %values: tensor<5x2x8xf32> {nv_tensor_ir.stride = "(64,16,2)", nv_tensor_ir.alignment = 256 : i64},
-    %scales: tensor<2x5xf32> {nv_tensor_ir.alignment = 128 : i64})
+    %values: tensor<5x2x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [64, 16, 2], alignment = 256>},
+    %scales: tensor<2x5xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 128>})
     -> (tensor<2x5x8xbf16>, tensor<5x2x1xf32>, tensor<2x8xf32>)
     attributes {tile_size = array<i32: 1, 8>} {
   %initial_carry = neg %initial : tensor<2x8xf32>

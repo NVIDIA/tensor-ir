@@ -26,9 +26,9 @@ module {
 // CHECK:             store_view_tko
 // CHECK:           return
   nv_tensor_ir.graph @add_static_persistent(
-      %arg0: tensor<3200x32x64xf32>{nv_tensor_ir.stride = "(2048,64,1)"},
-      %arg1: tensor<3200x32x64xf32>{nv_tensor_ir.stride = "(2048,64,1)"}
-  ) -> (tensor<3200x32x64xf32> {nv_tensor_ir.stride = "(2048,64,1)"}) {
+      %arg0: tensor<3200x32x64xf32>{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [2048, 64, 1]>},
+      %arg1: tensor<3200x32x64xf32>{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [2048, 64, 1]>}
+  ) -> (tensor<3200x32x64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [2048, 64, 1]>}) {
       %result = add %arg0, %arg1 : tensor<3200x32x64xf32>
       results %result : tensor<3200x32x64xf32>
   }

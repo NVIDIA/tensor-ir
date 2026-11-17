@@ -40,8 +40,8 @@ nv_tensor_ir.graph @add_self_single_input(
 //       CHECK:   store_view_tko weak %[[ADD]], %[[PVIEW_ST]][%[[ZERO]], %[[BID_X]]] :{{.*}}-> token
 //       CHECK:   return
 nv_tensor_ir.graph @add_self_single_input_col_major(
-    %arg0: tensor<32x64xf32> {nv_tensor_ir.stride = "(1,32)"}) ->
-    (tensor<32x64xf32> {nv_tensor_ir.stride = "(1,32)"})
+    %arg0: tensor<32x64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>}) ->
+    (tensor<32x64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>})
     attributes {tile_size = array<i32: 32, 1>} {
   %add = add %arg0, %arg0 : tensor<32x64xf32>
   results %add : tensor<32x64xf32>
@@ -225,8 +225,8 @@ nv_tensor_ir.graph @allow_tma_false_reduction_loop(
 // CHECK: %[[PTR_OUT_ALIGNED:.*]] = assume div_by<128>, %[[PTR_OUT]]
 // CHECK: make_tensor_view %[[PTR_OUT_ALIGNED]]
 nv_tensor_ir.graph @alignment_explicit(
-    %arg0: tensor<64xf32> {nv_tensor_ir.alignment = 128}) ->
-    (tensor<64xf32> {nv_tensor_ir.alignment = 128})
+    %arg0: tensor<64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 128>}) ->
+    (tensor<64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 128>})
     attributes {tile_size = array<i32: 64>} {
   %out = neg %arg0 : tensor<64xf32>
   results %out : tensor<64xf32>
@@ -253,8 +253,8 @@ nv_tensor_ir.graph @alignment_implicit(
 // CHECK: make_tensor_view %[[PTR_IN]]
 // CHECK: make_tensor_view %[[PTR_OUT]]
 nv_tensor_ir.graph @alignment_smaller_than_element_size(
-    %arg0: tensor<64xf32> {nv_tensor_ir.alignment = 2}) ->
-    (tensor<64xf32> {nv_tensor_ir.alignment = 4})
+    %arg0: tensor<64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 2>}) ->
+    (tensor<64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 4>})
     attributes {tile_size = array<i32: 64>} {
   %out = neg %arg0 : tensor<64xf32>
   results %out : tensor<64xf32>
@@ -270,8 +270,8 @@ nv_tensor_ir.graph @alignment_smaller_than_element_size(
 // CHECK: %[[PTR_OUT_ALIGNED:.*]] = assume div_by<128>, %[[PTR_OUT]]
 // CHECK: make_tensor_view %[[PTR_OUT_ALIGNED]]
 nv_tensor_ir.graph @alignment_updated_by_offset(
-    %arg0: tensor<64xf32> {nv_tensor_ir.alignment = 128}) ->
-    (tensor<32xf32> {nv_tensor_ir.alignment = 128})
+    %arg0: tensor<64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 128>}) ->
+    (tensor<32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 128>})
     attributes {tile_size = array<i32: 32>} {
   %out = slice %arg0 starts = [4] limits = [36] strides = [1] : tensor<64xf32> -> tensor<32xf32>
   results %out : tensor<32xf32>

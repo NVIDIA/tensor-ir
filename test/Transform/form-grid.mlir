@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt %s --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides,tile-selection),tir-bufferize,func.func(tir-form-grid))' --split-input-file | FileCheck %s --implicit-check-not='layout =' --implicit-check-not='iteration_space' --implicit-check-not='tile_size' --implicit-check-not='result_views' --implicit-check-not='result_layouts' --implicit-check-not='nv_tensor_ir.iter_space' --implicit-check-not='bufferization.' --implicit-check-not='ptr.to_ptr'
+// RUN: tensor_ir-opt %s --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides,tile-selection),tir-bufferize,func.func(tir-form-grid))' --split-input-file | FileCheck %s --implicit-check-not='{{[^_]}}layout =' --implicit-check-not='iteration_space' --implicit-check-not='tile_size' --implicit-check-not='result_views' --implicit-check-not='result_layouts' --implicit-check-not='nv_tensor_ir.iter_space' --implicit-check-not='bufferization.' --implicit-check-not='ptr.to_ptr'
 
 // CHECK-LABEL: func.func @pointwise_dispatch(
 //  CHECK-SAME: %[[LHS:[^:]+]]: memref<32x64xf32, strided<[64, 1]>>
@@ -32,8 +32,8 @@ nv_tensor_ir.graph @pointwise(
 //       CHECK: nv_tensor_ir.load {{.*}} tile_indices [0, %[[LINEAR]]]
 //       CHECK: nv_tensor_ir.store {{.*}} tile_indices [0, %[[LINEAR]]]
 nv_tensor_ir.graph @unit_outer_tile_count(
-    %input: tensor<4x64xf32> {nv_tensor_ir.stride = "(128,1)"})
-    -> (tensor<4x64xf32> {nv_tensor_ir.stride = "(128,1)"})
+    %input: tensor<4x64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [128, 1]>})
+    -> (tensor<4x64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [128, 1]>})
     attributes {tile_size = array<i32: 4, 16>} {
   %result = cos %input : tensor<4x64xf32>
   results %result : tensor<4x64xf32>
@@ -55,8 +55,8 @@ nv_tensor_ir.graph @unit_outer_tile_count(
 //       CHECK: nv_tensor_ir.store {{.*}}, %[[OUTPUT]] tile_indices [%[[LINEAR]], 0], alignment 4
 //       CHECK: } {mapping = [#gpu.block<x>]}
 nv_tensor_ir.graph @dynamic(
-    %input: tensor<?x32xf32> {nv_tensor_ir.stride = "(?,1)"})
-    -> (tensor<?x32xf32> {nv_tensor_ir.stride = "(?,1)"})
+    %input: tensor<?x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>})
+    -> (tensor<?x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>})
     attributes {tile_size = array<i32: 4, 32>} {
   %result = cos %input : tensor<?x32xf32>
   results %result : tensor<?x32xf32>
@@ -163,9 +163,9 @@ nv_tensor_ir.graph @reduction_tile_cache(%input: tensor<64x128xf32>)
 //       CHECK: nv_tensor_ir.matmul
 //       CHECK: nv_tensor_ir.store {{.*}} tile_indices [%[[BATCH]], 0, 0]
 nv_tensor_ir.graph @matmul_full_tile_coordinate(
-    %lhs: tensor<1x8x32xf32> {nv_tensor_ir.stride = "(0,32,1)"},
-    %rhs: tensor<1x32x16xf32> {nv_tensor_ir.stride = "(0,16,1)"})
-    -> (tensor<8x8x16xf32> {nv_tensor_ir.stride = "(128,16,1)"})
+    %lhs: tensor<1x8x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [0, 32, 1]>},
+    %rhs: tensor<1x32x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [0, 16, 1]>})
+    -> (tensor<8x8x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [128, 16, 1]>})
     attributes {tile_size = array<i32: 4, 8, 16>} {
   %product = matmul(%lhs, %rhs)
       : (tensor<1x8x32xf32>, tensor<1x32x16xf32>) -> tensor<1x8x16xf32>
@@ -319,7 +319,7 @@ func.func @shared_producer(%input: memref<1xf32>,
 
 // CHECK-LABEL: func.func @nonunit
 func.func @nonunit(%input: memref<4x6x8xf32>,
-    %output: memref<4x6x8xf32, strided<[0, 2, 0]>> {nv_tensor_ir.alignment = 16 : i64, nv_tensor_ir.allow_tma = false}) attributes {
+    %output: memref<4x6x8xf32, strided<[0, 2, 0]>> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>, nv_tensor_ir.allow_tma = false}) attributes {
   nv_tensor_ir.bufferized_program,
   tile_size = array<i32: 2, 3, 4>
 } {
@@ -338,7 +338,7 @@ func.func @nonunit(%input: memref<4x6x8xf32>,
 
 // CHECK-LABEL: func.func @scalar
 func.func @scalar(%input: memref<4x8xf32, strided<[16, 1]>>,
-    %output: memref<4x8xf32, strided<[0, 0]>> {nv_tensor_ir.alignment = 16 : i64, nv_tensor_ir.allow_tma = false}) attributes {
+    %output: memref<4x8xf32, strided<[0, 0]>> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>, nv_tensor_ir.allow_tma = false}) attributes {
   nv_tensor_ir.bufferized_program,
   tile_size = array<i32: 2, 4>
 } {

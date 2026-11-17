@@ -35,7 +35,7 @@ module {
 // CHECK:             return
 // CHECK:           }
 // CHECK:         }
-  nv_tensor_ir.graph @reduction_op_add(%input: tensor<16x32x64xf32>{nv_tensor_ir.stride = "(2048,64,1)"}) -> (tensor<16x1x64xf32> {nv_tensor_ir.stride = "(64,64,1)"}) {
+  nv_tensor_ir.graph @reduction_op_add(%input: tensor<16x32x64xf32>{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [2048, 64, 1]>}) -> (tensor<16x1x64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [64, 64, 1]>}) {
     %result = reduce(%input) <
       dimensions = [1],
       reduction_mode = <add>> : tensor<16x32x64xf32> -> tensor<16x1x64xf32>
@@ -57,8 +57,8 @@ module {
 module {
   nv_tensor_ir.graph @reduction_dropped_rank(
       %input: tensor<16x32x64xf32> {
-        nv_tensor_ir.stride = "(2048,64,1)"})
-      -> (tensor<16x64xf32> {nv_tensor_ir.stride = "(64,1)"}) {
+        nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [2048, 64, 1]>})
+      -> (tensor<16x64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [64, 1]>}) {
     %result = reduce(%input) <
       dimensions = [1],
       reduction_mode = <add>> : tensor<16x32x64xf32> -> tensor<16x64xf32>
@@ -102,7 +102,7 @@ module {
 // CHECK:             return
 // CHECK:           }
 // CHECK:         }
-  nv_tensor_ir.graph @reduction_op_mul(%input: tensor<8x32x128xf32>{nv_tensor_ir.stride = "(1,8,256)"}) -> (tensor<8x1x128xf32> {nv_tensor_ir.stride = "(1,1,8)"}) {
+  nv_tensor_ir.graph @reduction_op_mul(%input: tensor<8x32x128xf32>{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 8, 256]>}) -> (tensor<8x1x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1, 8]>}) {
     %result = reduce(%input) <
       dimensions = [1],
       reduction_mode = <mul>> : tensor<8x32x128xf32> -> tensor<8x1x128xf32>
@@ -148,7 +148,7 @@ module {
 // CHECK:             return
 // CHECK:           }
 // CHECK:         }
-  nv_tensor_ir.graph @reduction_op_avg(%input: tensor<8x32x128xf32>{nv_tensor_ir.stride = "(1,8,256)"}) -> (tensor<8x1x128xf32> {nv_tensor_ir.stride = "(1,1,8)"}) {
+  nv_tensor_ir.graph @reduction_op_avg(%input: tensor<8x32x128xf32>{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 8, 256]>}) -> (tensor<8x1x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1, 8]>}) {
     %result = reduce(%input) <
       dimensions = [1],
       reduction_mode = <avg>> : tensor<8x32x128xf32> -> tensor<8x1x128xf32>
@@ -192,7 +192,7 @@ module {
 // CHECK:             return
 // CHECK:           }
 // CHECK:         }
-  nv_tensor_ir.graph @reduction_op_min(%input: tensor<8x32x128xf32>{nv_tensor_ir.stride = "(1,8,256)"}) -> (tensor<8x1x128xf32> {nv_tensor_ir.stride = "(1,1,8)"}) {
+  nv_tensor_ir.graph @reduction_op_min(%input: tensor<8x32x128xf32>{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 8, 256]>}) -> (tensor<8x1x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1, 8]>}) {
     %result = reduce(%input) <
       dimensions = [1],
       reduction_mode = <min>> : tensor<8x32x128xf32> -> tensor<8x1x128xf32>
@@ -236,7 +236,7 @@ module {
 // CHECK:             return
 // CHECK:           }
 // CHECK:         }
-  nv_tensor_ir.graph @reduction_op_max(%input: tensor<8x32x128xf32>{nv_tensor_ir.stride = "(1,8,256)"}) -> (tensor<8x1x128xf32> {nv_tensor_ir.stride = "(1,1,8)"}) {
+  nv_tensor_ir.graph @reduction_op_max(%input: tensor<8x32x128xf32>{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 8, 256]>}) -> (tensor<8x1x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1, 8]>}) {
     %result = reduce(%input) <
       dimensions = [1],
       reduction_mode = <max>> : tensor<8x32x128xf32> -> tensor<8x1x128xf32>
@@ -281,7 +281,7 @@ module {
 // CHECK:             return
 // CHECK:           }
 // CHECK:         }
-  nv_tensor_ir.graph @reduction_op_amax(%input: tensor<16x32x64xf32>{nv_tensor_ir.stride = "(2048,64,1)"}) -> (tensor<16x1x64xf32> {nv_tensor_ir.stride = "(64,64,1)"}) {
+  nv_tensor_ir.graph @reduction_op_amax(%input: tensor<16x32x64xf32>{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [2048, 64, 1]>}) -> (tensor<16x1x64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [64, 64, 1]>}) {
     %result = reduce(%input) <
       dimensions = [1],
       reduction_mode = <amax>> : tensor<16x32x64xf32> -> tensor<16x1x64xf32>
@@ -326,7 +326,7 @@ module {
 // CHECK:             return
 // CHECK:           }
 // CHECK:         }
-  nv_tensor_ir.graph @reduction_op_norm1(%input: tensor<8x32x128xf32>{nv_tensor_ir.stride = "(1,8,256)"}) -> (tensor<8x1x128xf32> {nv_tensor_ir.stride = "(1,1,8)"}) {
+  nv_tensor_ir.graph @reduction_op_norm1(%input: tensor<8x32x128xf32>{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 8, 256]>}) -> (tensor<8x1x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1, 8]>}) {
     %result = reduce(%input) <
       dimensions = [1],
       reduction_mode = <norm1>> : tensor<8x32x128xf32> -> tensor<8x1x128xf32>
@@ -372,7 +372,7 @@ module {
 // CHECK:             return
 // CHECK:           }
 // CHECK:         }
-  nv_tensor_ir.graph @reduction_op_norm2(%input: tensor<8x32x128xf32>{nv_tensor_ir.stride = "(1,8,256)"}) -> (tensor<8x1x128xf32> {nv_tensor_ir.stride = "(1,1,8)"}) {
+  nv_tensor_ir.graph @reduction_op_norm2(%input: tensor<8x32x128xf32>{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 8, 256]>}) -> (tensor<8x1x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1, 8]>}) {
     %result = reduce(%input) <
       dimensions = [1],
       reduction_mode = <norm2>> : tensor<8x32x128xf32> -> tensor<8x1x128xf32>
@@ -420,7 +420,7 @@ module {
 // CHECK:             return
 // CHECK:           }
 // CHECK:         }
-  nv_tensor_ir.graph @reduction_op_mul_no_zeros(%input: tensor<8x32x128xf32>{nv_tensor_ir.stride = "(1,8,256)"}) -> (tensor<8x1x128xf32> {nv_tensor_ir.stride = "(1,1,8)"}) {
+  nv_tensor_ir.graph @reduction_op_mul_no_zeros(%input: tensor<8x32x128xf32>{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 8, 256]>}) -> (tensor<8x1x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1, 8]>}) {
     %result = reduce(%input) <
       dimensions = [1],
       reduction_mode = <mul_no_zeros>> : tensor<8x32x128xf32> -> tensor<8x1x128xf32>

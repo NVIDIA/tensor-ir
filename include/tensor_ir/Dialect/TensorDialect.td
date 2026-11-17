@@ -90,12 +90,10 @@ def TensorIR_Dialect : Dialect {
       return "nv_tensor_ir.host_entrypoints";
     }
 
-    static StringRef getAlignmentAttrName() {
-      return "nv_tensor_ir.alignment";
-    }
-
-    static StringRef getStrideAttrName() {
-      return "nv_tensor_ir.stride";
+    /// `#nv_tensor_ir.mem_layout` strides and alignment of a graph argument or
+    /// result, or of a bufferized function's memref argument.
+    static StringRef getMemLayoutAttrName() {
+      return "nv_tensor_ir.mem_layout";
     }
 
     static StringRef getCostAttrName() {

@@ -26,9 +26,9 @@
 
 module {
   nv_tensor_ir.graph @graph_jpzyTXor4mF8Q1ND(
-      %in: tensor<4x4x4xf16> {nv_tensor_ir.alignment = 16 : i64},
+      %in: tensor<4x4x4xf16> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>},
       %in_0: f32)
-      -> (tensor<4x4x4xf16> {nv_tensor_ir.alignment = 16 : i64}) {
+      -> (tensor<4x4x4xf16> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>}) {
     %convert = convert %in : tensor<4x4x4xf16> -> tensor<4x4x4xf32>
     %splat = splat %in_0 : tensor<4x4x4xf32>
     %add = add %convert, %splat : tensor<4x4x4xf32>
@@ -82,13 +82,13 @@ module {
 module {
   nv_tensor_ir.graph @graph_SfjksTBQx5ehL6Cl(
       %in: tensor<1x64x64xf8E4M3FN> {
-        nv_tensor_ir.alignment = 16
+        nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>
       },
       %in_0: f32,
       %in_1: tensor<1x64x64xf8E4M3FN> {
-        nv_tensor_ir.alignment = 16 : i64
+        nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>
       }, %in_2: f32)
-      -> (tensor<1x64x64xf8E4M3FN> {nv_tensor_ir.alignment = 16 : i64}) {
+      -> (tensor<1x64x64xf8E4M3FN> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>}) {
     %convert = convert %in : tensor<1x64x64xf8E4M3FN> -> tensor<1x64x64xf32>
     %splat = splat %in_0 : tensor<1x64x64xf32>
     %mul = mul %convert, %splat : tensor<1x64x64xf32>

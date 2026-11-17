@@ -775,6 +775,18 @@ NB_MODULE(_tensor_ir, m) {
       },
       nb::arg("context"), nb::arg("load") = true);
 
+  m.def(
+      "mem_layout_alignment",
+      [](MlirAttribute attr) -> int64_t {
+        if (!mlirTensorIRAttributeIsAMemLayout(attr)) {
+          throw nb::type_error("expected a #nv_tensor_ir.mem_layout attribute");
+        }
+        return mlirTensorIRMemLayoutAttrGetAlignment(attr);
+      },
+      nb::arg("attr"),
+      "Return the base pointer alignment in bytes of a "
+      "#nv_tensor_ir.mem_layout attribute, or 0 if it has none.");
+
   nb::enum_<MlirTensorIRArchPortability>(m, "ArchPortability")
       .value("portable", MlirTensorIRArchPortabilityPortable)
       .value("family_portable", MlirTensorIRArchPortabilityFamilyPortable)

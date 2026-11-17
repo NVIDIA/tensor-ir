@@ -20,14 +20,14 @@
 module {
   nv_tensor_ir.graph @mixed_rank_getmaxrank(
     %a: tensor<64x128x32xf32> {
-        nv_tensor_ir.stride = "(4096,32,1)",
+        nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [4096, 32, 1]>,
         nv_tensor_ir.iter_space_map = affine_map<(d0, d1, d2) -> (d0, d1, d2)>
     },
     %b: tensor<64x128xf32> {
-        nv_tensor_ir.stride = "(1,64)",
+        nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 64]>,
         nv_tensor_ir.iter_space_map = affine_map<(d0, d1, d2) -> (d0, d1)>
     }
-  ) -> (tensor<64x128x32xf32> {nv_tensor_ir.stride = "(4096,32,1)"}) {
+  ) -> (tensor<64x128x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [4096, 32, 1]>}) {
     %relu = relu_fwd %a {nv_tensor_ir.iter_space_map = affine_map<(d0, d1, d2) -> (d0, d1, d2)>} : tensor<64x128x32xf32>
     results %relu : tensor<64x128x32xf32>
   }
@@ -52,14 +52,14 @@ module {
 module {
   nv_tensor_ir.graph @mixed_rank_unused_2d(
     %a: tensor<32x64x16xf32> {
-        nv_tensor_ir.stride = "(1024,16,1)",
+        nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1024, 16, 1]>,
         nv_tensor_ir.iter_space_map = affine_map<(d0, d1, d2) -> (d0, d1, d2)>
     },
     %b: tensor<32x64xf32> {
-        nv_tensor_ir.stride = "(1,32)",
+        nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>,
         nv_tensor_ir.iter_space_map = affine_map<(d0, d1, d2) -> (d0, d1)>
     }
-  ) -> (tensor<32x64x16xf32> {nv_tensor_ir.stride = "(1024,16,1)"}) {
+  ) -> (tensor<32x64x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1024, 16, 1]>}) {
     %relu = relu_fwd %a {nv_tensor_ir.iter_space_map = affine_map<(d0, d1, d2) -> (d0, d1, d2)>} : tensor<32x64x16xf32>
     results %relu : tensor<32x64x16xf32>
   }

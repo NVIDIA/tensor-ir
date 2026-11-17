@@ -8,9 +8,9 @@
 /// attributes without needing to know the default-layout convention.
 
 #include "tensor_ir/Dialect/TensorIR.h"
-#include "tensor_ir/Support/TCutegen.h"
 #include "tensor_ir/Transform/Passes.h"
 
+#include "mlir/Dialect/Utils/IndexingUtils.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/Pass/Pass.h"
 
@@ -23,18 +23,11 @@ namespace mlir::nv_tensor_ir {
 
 namespace {
 
-namespace tcg = mlir::nv_tensor_ir::tcutegen;
-
-/// Build the row-major stride string for a tensor type's shape.
-std::string makeRowMajorStrideString(RankedTensorType tensorTy) {
-  tcg::Shape shape = getShapeRef(tensorTy);
-  return tcg::to_string(tcg::Layout(shape).stride());
-}
-
-/// If `existing` lacks a stride entry, return a new dictionary with one
-/// inserted. Otherwise return `existing` unchanged. Skipped cases:
+/// If `existing` has no `nv_tensor_ir.mem_layout` strides, return a new
+/// dictionary whose layout has row-major strides and keeps any alignment.
+/// Otherwise return `existing` unchanged. Skipped cases:
 ///   - Rank <= 1: trivially contiguous (stride is always 1); materializing
-///     just clutters IR with `nv_tensor_ir.stride = "(1)"`.
+///     just clutters IR with `strides = [1]`.
 ///   - Any dynamic shape dim: materializing would introduce dynamic stride
 ///     values that the kernel launcher does not pass (the ABI only knows
 ///     about dynamic strides that were already explicit in the graph), so
@@ -42,20 +35,23 @@ std::string makeRowMajorStrideString(RankedTensorType tensorTy) {
 ///     Dynamic-shape graphs fall back to the codegen-time row-major default.
 DictionaryAttr ensureStrideEntry(MLIRContext *ctx, DictionaryAttr existing,
                                  RankedTensorType tensorTy,
-                                 StringRef strideName) {
-  if (existing && existing.contains(strideName)) {
+                                 StringRef layoutName) {
+  auto layout =
+      existing ? existing.getAs<MemLayoutAttr>(layoutName) : MemLayoutAttr();
+  if (layout && layout.hasStrides()) {
     return existing;
   }
   if (tensorTy.getRank() <= 1 || !tensorTy.hasStaticShape()) {
     return existing ? existing : DictionaryAttr::get(ctx, {});
   }
-  SmallVector<NamedAttribute> attrs;
+  NamedAttrList attrs;
   if (existing) {
-    attrs.append(existing.getValue().begin(), existing.getValue().end());
+    attrs.append(existing.getValue());
   }
-  attrs.emplace_back(StringAttr::get(ctx, strideName),
-                     StringAttr::get(ctx, makeRowMajorStrideString(tensorTy)));
-  return DictionaryAttr::get(ctx, attrs);
+  attrs.set(layoutName,
+            MemLayoutAttr::get(ctx, computeSuffixProduct(tensorTy.getShape()),
+                               layout ? layout.getAlignment() : std::nullopt));
+  return attrs.getDictionary(ctx);
 }
 
 /// Materialize stride entries on one attribute array (arg_attrs or res_attrs).
@@ -63,7 +59,7 @@ DictionaryAttr ensureStrideEntry(MLIRContext *ctx, DictionaryAttr existing,
 /// updated. `types` provides the per-slot types so non-tensor slots are
 /// passed through.
 ArrayAttr materializeStrides(MLIRContext *ctx, ArrayAttr existing,
-                             ArrayRef<Type> types, StringRef strideName,
+                             ArrayRef<Type> types, StringRef layoutName,
                              bool &changed) {
   SmallVector<Attribute> updated;
   updated.reserve(types.size());
@@ -77,7 +73,7 @@ ArrayAttr materializeStrides(MLIRContext *ctx, ArrayAttr existing,
       updated.push_back(slot ? Attribute(slot) : DictionaryAttr::get(ctx, {}));
       continue;
     }
-    DictionaryAttr next = ensureStrideEntry(ctx, slot, tensorTy, strideName);
+    DictionaryAttr next = ensureStrideEntry(ctx, slot, tensorTy, layoutName);
     if (next != slot) {
       changed = true;
     }
@@ -97,12 +93,12 @@ struct MaterializeDefaultStridesPass
   void runOnOperation() override {
     GraphOp graphOp = getOperation();
     MLIRContext *ctx = graphOp.getContext();
-    StringRef strideName = TensorIRDialect::getStrideAttrName();
+    StringRef layoutName = TensorIRDialect::getMemLayoutAttrName();
 
     bool argsChanged = false;
     ArrayAttr newArgAttrs =
         materializeStrides(ctx, graphOp.getAllArgAttrs(),
-                           graphOp.getArgumentTypes(), strideName, argsChanged);
+                           graphOp.getArgumentTypes(), layoutName, argsChanged);
     if (argsChanged) {
       graphOp.setAllArgAttrs(newArgAttrs);
     }
@@ -110,7 +106,7 @@ struct MaterializeDefaultStridesPass
     bool resultsChanged = false;
     ArrayAttr newResAttrs = materializeStrides(ctx, graphOp.getAllResultAttrs(),
                                                graphOp.getResultTypes(),
-                                               strideName, resultsChanged);
+                                               layoutName, resultsChanged);
     if (resultsChanged) {
       graphOp.setAllResultAttrs(newResAttrs);
     }

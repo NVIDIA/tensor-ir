@@ -28,7 +28,7 @@ nv_tensor_ir.graph @pw_1d_contiguous(%in: tensor<1048576xf32>) -> (tensor<104857
 // DEFAULT-LABEL: nv_tensor_ir.graph @pw_2d_row_major
 // DEFAULT-SAME: {tile_candidates = [array<i32: 64, 32>]}
 
-nv_tensor_ir.graph @pw_2d_row_major(%in: tensor<512x1024xf32> {nv_tensor_ir.stride = "(1,512)"}) -> (tensor<512x1024xf32> {nv_tensor_ir.stride = "(1,512)"}) {
+nv_tensor_ir.graph @pw_2d_row_major(%in: tensor<512x1024xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 512]>}) -> (tensor<512x1024xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 512]>}) {
     %out = abs %in : tensor<512x1024xf32>
     results %out : tensor<512x1024xf32>
 }
@@ -45,8 +45,8 @@ nv_tensor_ir.graph @pw_2d_row_major(%in: tensor<512x1024xf32> {nv_tensor_ir.stri
 // DEFAULT-LABEL: nv_tensor_ir.graph @pw_binary_add
 // DEFAULT-SAME: {tile_candidates = [array<i32: 32, 64>]}
 
-nv_tensor_ir.graph @pw_binary_add(%a: tensor<256x1024xf32> {nv_tensor_ir.stride = "(1,256)"},
-                                   %b: tensor<256x1024xf32> {nv_tensor_ir.stride = "(1,256)"}) -> (tensor<256x1024xf32> {nv_tensor_ir.stride = "(1,256)"}) {
+nv_tensor_ir.graph @pw_binary_add(%a: tensor<256x1024xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 256]>},
+                                   %b: tensor<256x1024xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 256]>}) -> (tensor<256x1024xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 256]>}) {
     %out = add %a, %b : tensor<256x1024xf32>
     results %out : tensor<256x1024xf32>
 }
@@ -64,7 +64,7 @@ nv_tensor_ir.graph @pw_binary_add(%a: tensor<256x1024xf32> {nv_tensor_ir.stride 
 // DEFAULT-LABEL: nv_tensor_ir.graph @pw_add_with_transpose
 // DEFAULT-SAME: {tile_candidates = [array<i32: 128, 16>]}
 
-nv_tensor_ir.graph @pw_add_with_transpose(%in: tensor<512x512xf32> {nv_tensor_ir.stride = "(1,512)"}) -> (tensor<512x512xf32> {nv_tensor_ir.stride = "(1,512)"}) {
+nv_tensor_ir.graph @pw_add_with_transpose(%in: tensor<512x512xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 512]>}) -> (tensor<512x512xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 512]>}) {
     %transposed = transpose %in permutation = [1, 0] : tensor<512x512xf32> -> tensor<512x512xf32>
     %out = add %in, %transposed : tensor<512x512xf32>
     results %out : tensor<512x512xf32>
@@ -82,7 +82,7 @@ nv_tensor_ir.graph @pw_add_with_transpose(%in: tensor<512x512xf32> {nv_tensor_ir
 // DEFAULT-LABEL: nv_tensor_ir.graph @pw_small_tensor
 // DEFAULT-SAME: {tile_candidates = [array<i32: 32, 2>]}
 
-nv_tensor_ir.graph @pw_small_tensor(%in: tensor<64x128xf32> {nv_tensor_ir.stride = "(1,64)"}) -> (tensor<64x128xf32> {nv_tensor_ir.stride = "(1,64)"}) {
+nv_tensor_ir.graph @pw_small_tensor(%in: tensor<64x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 64]>}) -> (tensor<64x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 64]>}) {
     %out = abs %in : tensor<64x128xf32>
     results %out : tensor<64x128xf32>
 }
@@ -99,7 +99,7 @@ nv_tensor_ir.graph @pw_small_tensor(%in: tensor<64x128xf32> {nv_tensor_ir.stride
 // DEFAULT-LABEL: nv_tensor_ir.graph @pw_f16
 // DEFAULT-SAME: {tile_candidates = [array<i32: 64, 32>]}
 
-nv_tensor_ir.graph @pw_f16(%in: tensor<512x1024xf16> {nv_tensor_ir.stride = "(1,512)"}) -> (tensor<512x1024xf16> {nv_tensor_ir.stride = "(1,512)"}) {
+nv_tensor_ir.graph @pw_f16(%in: tensor<512x1024xf16> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 512]>}) -> (tensor<512x1024xf16> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 512]>}) {
     %out = abs %in : tensor<512x1024xf16>
     results %out : tensor<512x1024xf16>
 }
@@ -116,9 +116,9 @@ nv_tensor_ir.graph @pw_f16(%in: tensor<512x1024xf16> {nv_tensor_ir.stride = "(1,
 // DEFAULT-LABEL: nv_tensor_ir.graph @pw_three_inputs
 // DEFAULT-SAME: {tile_candidates = [array<i32: 32, 64>]}
 
-nv_tensor_ir.graph @pw_three_inputs(%a: tensor<256x1024xf32> {nv_tensor_ir.stride = "(1,256)"},
-                                     %b: tensor<256x1024xf32> {nv_tensor_ir.stride = "(1,256)"},
-                                     %c: tensor<256x1024xf32> {nv_tensor_ir.stride = "(1,256)"}) -> (tensor<256x1024xf32> {nv_tensor_ir.stride = "(1,256)"}) {
+nv_tensor_ir.graph @pw_three_inputs(%a: tensor<256x1024xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 256]>},
+                                     %b: tensor<256x1024xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 256]>},
+                                     %c: tensor<256x1024xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 256]>}) -> (tensor<256x1024xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 256]>}) {
     %ab = add %a, %b : tensor<256x1024xf32>
     %out = add %ab, %c : tensor<256x1024xf32>
     results %out : tensor<256x1024xf32>
@@ -136,7 +136,7 @@ nv_tensor_ir.graph @pw_three_inputs(%a: tensor<256x1024xf32> {nv_tensor_ir.strid
 // DEFAULT-LABEL: nv_tensor_ir.graph @pw_broadcast
 // DEFAULT-SAME: {tile_candidates = [array<i32: 32, 64>]}
 
-nv_tensor_ir.graph @pw_broadcast(%in: tensor<1x1024xf32> {nv_tensor_ir.stride = "(0,1)"}) -> (tensor<256x1024xf32> {nv_tensor_ir.stride = "(1,256)"}) {
+nv_tensor_ir.graph @pw_broadcast(%in: tensor<1x1024xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [0, 1]>}) -> (tensor<256x1024xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 256]>}) {
     %out = broadcast %in : tensor<1x1024xf32> -> tensor<256x1024xf32>
     results %out : tensor<256x1024xf32>
 }
@@ -153,8 +153,8 @@ nv_tensor_ir.graph @pw_broadcast(%in: tensor<1x1024xf32> {nv_tensor_ir.stride = 
 // DEFAULT-LABEL: nv_tensor_ir.graph @concat_direct
 // DEFAULT-SAME: {tile_candidates = [array<i32: 32, 1, 32>]}
 
-nv_tensor_ir.graph @concat_direct(%a: tensor<256x512xf32> {nv_tensor_ir.stride = "(1,256)"},
-                                   %b: tensor<256x512xf32> {nv_tensor_ir.stride = "(1,256)"}) -> (tensor<256x1024xf32> {nv_tensor_ir.stride = "(1,256)"}) {
+nv_tensor_ir.graph @concat_direct(%a: tensor<256x512xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 256]>},
+                                   %b: tensor<256x512xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 256]>}) -> (tensor<256x1024xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 256]>}) {
     %out = concatenate %a, %b dimension = 1
         : (tensor<256x512xf32>, tensor<256x512xf32>) -> tensor<256x1024xf32>
     results %out : tensor<256x1024xf32>
@@ -172,9 +172,9 @@ nv_tensor_ir.graph @concat_direct(%a: tensor<256x512xf32> {nv_tensor_ir.stride =
 // DEFAULT-LABEL: nv_tensor_ir.graph @concat_in_composite
 // DEFAULT-SAME: {tile_candidates = [array<i32: 32, 1, 32>]}
 
-nv_tensor_ir.graph @concat_in_composite(%a: tensor<256x512xf32> {nv_tensor_ir.stride = "(1,256)"},
-                                         %b: tensor<256x512xf32> {nv_tensor_ir.stride = "(1,256)"},
-                                         %c: tensor<256x1024xf32> {nv_tensor_ir.stride = "(1,256)"}) -> (tensor<256x1024xf32> {nv_tensor_ir.stride = "(1,256)"}) {
+nv_tensor_ir.graph @concat_in_composite(%a: tensor<256x512xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 256]>},
+                                         %b: tensor<256x512xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 256]>},
+                                         %c: tensor<256x1024xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 256]>}) -> (tensor<256x1024xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 256]>}) {
     %cat = concatenate %a, %b dimension = 1
         : (tensor<256x512xf32>, tensor<256x512xf32>) -> tensor<256x1024xf32>
     %out = add %cat, %c : tensor<256x1024xf32>
@@ -195,8 +195,8 @@ nv_tensor_ir.graph @concat_in_composite(%a: tensor<256x512xf32> {nv_tensor_ir.st
 // DEFAULT-SAME: {tile_candidates = [array<i32: 4, 1, 8>]}
 
 nv_tensor_ir.graph @reshape_npow2(
-    %in: tensor<3x4x5xf32> {nv_tensor_ir.alignment = 16 : i64, nv_tensor_ir.stride = "(1,3,12)"}
-) -> (tensor<6x10xf32> {nv_tensor_ir.alignment = 16 : i64, nv_tensor_ir.stride = "(10,1)"}) {
+    %in: tensor<3x4x5xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 3, 12], alignment = 16>}
+) -> (tensor<6x10xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [10, 1], alignment = 16>}) {
     %0 = reshape %in : tensor<3x4x5xf32> -> tensor<6x10xf32>
     results %0 : tensor<6x10xf32>
 }

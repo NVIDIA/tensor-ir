@@ -14,9 +14,9 @@
 // CHECK:       load_view_tko weak %{{.+}}[%{{.+}}, %{{.+}}] : partition_view<{{.*}}tensor_view<19x4xf32, strides=[4,1]>>
 // CHECK-NOT:   allow_tma
 nv_tensor_ir.graph @row_stride_76_bytes(
-    %arg0: tensor<2048x19xf32> {nv_tensor_ir.alignment = 16 : i64},
-    %arg1: tensor<19x4xf32> {nv_tensor_ir.alignment = 16 : i64})
-    -> (tensor<2048x4xf32> {nv_tensor_ir.alignment = 16 : i64}) {
+    %arg0: tensor<2048x19xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>},
+    %arg1: tensor<19x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>})
+    -> (tensor<2048x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>}) {
   %0 = matmul(%arg0, %arg1) : (tensor<2048x19xf32>, tensor<19x4xf32>) -> tensor<2048x4xf32>
   results %0 : tensor<2048x4xf32>
 }
@@ -27,9 +27,9 @@ nv_tensor_ir.graph @row_stride_76_bytes(
 // CHECK-LABEL: entry @row_stride_72_bytes
 // CHECK:       load_view_tko weak %{{.+}}[%{{.+}}, %{{.+}}] optimization_hints = <default = {allow_tma = false}> : partition_view<{{.*}}tensor_view<2048x18xf32, strides=[18,1]>>
 nv_tensor_ir.graph @row_stride_72_bytes(
-    %arg0: tensor<2048x18xf32> {nv_tensor_ir.alignment = 16 : i64},
-    %arg1: tensor<18x4xf32> {nv_tensor_ir.alignment = 16 : i64})
-    -> (tensor<2048x4xf32> {nv_tensor_ir.alignment = 16 : i64}) {
+    %arg0: tensor<2048x18xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>},
+    %arg1: tensor<18x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>})
+    -> (tensor<2048x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>}) {
   %0 = matmul(%arg0, %arg1) : (tensor<2048x18xf32>, tensor<18x4xf32>) -> tensor<2048x4xf32>
   results %0 : tensor<2048x4xf32>
 }
@@ -41,9 +41,9 @@ nv_tensor_ir.graph @row_stride_72_bytes(
 // CHECK:       load_view_tko weak %{{.+}}[%{{.+}}, %{{.+}}] : partition_view<{{.*}}tensor_view<2048x20xf32, strides=[20,1]>>
 // CHECK-NOT:   allow_tma
 nv_tensor_ir.graph @row_stride_80_bytes(
-    %arg0: tensor<2048x20xf32> {nv_tensor_ir.alignment = 16 : i64},
-    %arg1: tensor<20x4xf32> {nv_tensor_ir.alignment = 16 : i64})
-    -> (tensor<2048x4xf32> {nv_tensor_ir.alignment = 16 : i64}) {
+    %arg0: tensor<2048x20xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>},
+    %arg1: tensor<20x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>})
+    -> (tensor<2048x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>}) {
   %0 = matmul(%arg0, %arg1) : (tensor<2048x20xf32>, tensor<20x4xf32>) -> tensor<2048x4xf32>
   results %0 : tensor<2048x4xf32>
 }

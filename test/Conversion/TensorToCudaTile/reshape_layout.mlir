@@ -16,7 +16,7 @@
 //       CHECK:   return
 module {
   nv_tensor_ir.graph @reshape_join_self_add(
-      %arg0: tensor<64x32xf32> {nv_tensor_ir.stride = "(1,64)"}) ->
+      %arg0: tensor<64x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 64]>}) ->
       (tensor<2048xf32>)
       attributes {tile_size = array<i32: 32>} {
     %input_reversed = transpose %arg0 permutation = [1, 0] : tensor<64x32xf32> -> tensor<32x64xf32>
@@ -79,8 +79,8 @@ module {
 //       CHECK:   return
 module {
   nv_tensor_ir.graph @reshape_add_chain(
-      %arg0: tensor<64x32xf32> {nv_tensor_ir.stride = "(1,64)"},
-      %arg1: tensor<64x32xf32> {nv_tensor_ir.stride = "(1,64)"},
+      %arg0: tensor<64x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 64]>},
+      %arg1: tensor<64x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 64]>},
       %arg2: tensor<2048xf32>) ->
       (tensor<2048xf32>)
       attributes {tile_size = array<i32: 32>} {
@@ -113,8 +113,8 @@ module {
 //       CHECK:   return
 module {
   nv_tensor_ir.graph @reshape_two_inputs(
-      %arg0: tensor<64x32xf32> {nv_tensor_ir.stride = "(1,64)"},
-      %arg1: tensor<32x64xf32> {nv_tensor_ir.stride = "(1,32)"}) ->
+      %arg0: tensor<64x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 64]>},
+      %arg1: tensor<32x64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>}) ->
       (tensor<2048xf32>)
       attributes {tile_size = array<i32: 32>} {
     %arg0_reversed = transpose %arg0 permutation = [1, 0] : tensor<64x32xf32> -> tensor<32x64xf32>
@@ -172,8 +172,8 @@ module {
 //       CHECK:   store_view_tko weak %[[ADD]], %[[POUT]][%[[C0]], %[[BID_X]]] : tile<32x2xf32>, partition_view<tile=(32x2), tensor_view<32x512xf32, strides=[1,32]>>, tile<i32> -> token
 //       CHECK:   return
 nv_tensor_ir.graph @reshape_4d_to_2d_rowmajor(
-    %arg0: tensor<4x8x16x32xf32> {nv_tensor_ir.stride = "(8,1,1024,32)"}
-) -> (tensor<32x512xf32> {nv_tensor_ir.stride = "(1,32)"}) {
+    %arg0: tensor<4x8x16x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1, 1024, 32]>}
+) -> (tensor<32x512xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>}) {
   %r = reshape %arg0 : tensor<4x8x16x32xf32> -> tensor<32x512xf32>
   %add = add %r, %r : tensor<32x512xf32>
   results %add : tensor<32x512xf32>
@@ -198,7 +198,7 @@ nv_tensor_ir.graph @reshape_4d_to_2d_rowmajor(
 //       CHECK:   store_view_tko weak %[[ADD]], %[[POUT]][%[[C0]]] : tile<32xf32>, partition_view<tile=(32), tensor_view<32xf32, strides=[1]>>, tile<i32> -> token
 module {
   nv_tensor_ir.graph @reshape_2d_to_1d_rowmajor(
-      %arg0: tensor<4x8xf32> {nv_tensor_ir.stride = "(8,1)"}
+      %arg0: tensor<4x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}
   ) -> (tensor<32xf32>) {
     %r = reshape %arg0 : tensor<4x8xf32> -> tensor<32xf32>
     %add = add %r, %r : tensor<32xf32>
@@ -226,7 +226,7 @@ module {
 //       CHECK:   return
 module {
   nv_tensor_ir.graph @constant_feeding_reshape()
-      -> (tensor<1x1xf32> {nv_tensor_ir.stride = "(1,1)"})
+      -> (tensor<1x1xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1]>})
       attributes {tile_size = array<i32: 1>} {
     %c = nv_tensor_ir.constant dense<1.0> : tensor<1x1xf32>
     %r = reshape %c {lexicographic = true} : tensor<1x1xf32> -> tensor<1x1xf32>

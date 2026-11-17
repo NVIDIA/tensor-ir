@@ -14,8 +14,8 @@
 //  CHECK-SAME: (%[[IN_PTR:.+]]: tile<ptr<f32>>, %{{.+}}: tile<i32>, %{{.+}}: tile<i32>, %[[OUT_PTR:.+]]: tile<ptr<f32>>, %{{.+}}: tile<i32>, %{{.+}}: tile<i32>)
 //       CHECK: make_tensor_view %[[IN_PTR]], shape = [%{{.+}}, 128], strides = [1, %{{.+}}]
 nv_tensor_ir.graph @dynamic_shape_partial_dynamic_stride_colmajor(
-    %in: tensor<?x128xf32> {nv_tensor_ir.stride = "(1,?)"}
-) -> (tensor<?x128xf32> {nv_tensor_ir.stride = "(1,?)"}) {
+    %in: tensor<?x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, ?]>}
+) -> (tensor<?x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, ?]>}) {
     %relu_fwd = relu_fwd %in : tensor<?x128xf32>
     results %relu_fwd : tensor<?x128xf32>
 }
@@ -31,8 +31,8 @@ nv_tensor_ir.graph @dynamic_shape_partial_dynamic_stride_colmajor(
 //  CHECK-SAME: (%[[IN_PTR:.+]]: tile<ptr<f32>>, %{{.+}}: tile<i32>, %{{.+}}: tile<i32>, %{{.+}}: tile<i32>, %[[OUT_PTR:.+]]: tile<ptr<f32>>, %{{.+}}: tile<i32>, %{{.+}}: tile<i32>, %{{.+}}: tile<i32>)
 //       CHECK: make_tensor_view %[[IN_PTR]], shape = [%{{.+}}, %{{.+}}], strides = [1, %{{.+}}]
 nv_tensor_ir.graph @fully_dynamic_shape_partial_dynamic_stride(
-    %in: tensor<?x?xf32> {nv_tensor_ir.stride = "(1,?)"}
-) -> (tensor<?x?xf32> {nv_tensor_ir.stride = "(1,?)"}) {
+    %in: tensor<?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, ?]>}
+) -> (tensor<?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, ?]>}) {
     %relu_fwd = relu_fwd %in : tensor<?x?xf32>
     results %relu_fwd : tensor<?x?xf32>
 }
@@ -48,8 +48,8 @@ nv_tensor_ir.graph @fully_dynamic_shape_partial_dynamic_stride(
 //  CHECK-SAME: (%[[IN_PTR:.+]]: tile<ptr<f32>>, %{{.+}}: tile<i32>, %{{.+}}: tile<i32>, %{{.+}}: tile<i32>, %{{.+}}: tile<i32>, %[[OUT_PTR:.+]]: tile<ptr<f32>>, %{{.+}}: tile<i32>, %{{.+}}: tile<i32>, %{{.+}}: tile<i32>, %{{.+}}: tile<i32>)
 //       CHECK: make_tensor_view %[[IN_PTR]], shape = [%{{.+}}, %{{.+}}], strides = [%{{.+}}, %{{.+}}]
 nv_tensor_ir.graph @fully_dynamic_shape_fully_dynamic_stride(
-    %in: tensor<?x?xf32> {nv_tensor_ir.stride = "(?,?)"}
-) -> (tensor<?x?xf32> {nv_tensor_ir.stride = "(?,?)"}) {
+    %in: tensor<?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, ?]>}
+) -> (tensor<?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, ?]>}) {
     %relu_fwd = relu_fwd %in : tensor<?x?xf32>
     results %relu_fwd : tensor<?x?xf32>
 }
@@ -67,8 +67,8 @@ nv_tensor_ir.graph @fully_dynamic_shape_fully_dynamic_stride(
 //  CHECK-SAME: (%[[IN_PTR:.+]]: tile<ptr<f32>>, %{{.+}}: tile<i32>, %[[OUT_PTR:.+]]: tile<ptr<f32>>, %{{.+}}: tile<i32>)
 //       CHECK: make_tensor_view %[[IN_PTR]], shape = [%{{.+}}, 128], strides = [1, 128]
 nv_tensor_ir.graph @dynamic_shape_static_stride(
-    %in: tensor<?x128xf32> {nv_tensor_ir.stride = "(1,128)"}
-) -> (tensor<?x128xf32> {nv_tensor_ir.stride = "(1,128)"}) {
+    %in: tensor<?x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 128]>}
+) -> (tensor<?x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 128]>}) {
     %relu_fwd = relu_fwd %in : tensor<?x128xf32>
     results %relu_fwd : tensor<?x128xf32>
 }
@@ -84,8 +84,8 @@ nv_tensor_ir.graph @dynamic_shape_static_stride(
 //  CHECK-SAME: (%[[IN_PTR:.+]]: tile<ptr<f32>>, %[[OUT_PTR:.+]]: tile<ptr<f32>>)
 //       CHECK: make_tensor_view %[[IN_PTR]], shape = [64, 128], strides = [1, 64]
 nv_tensor_ir.graph @static_shape_static_stride(
-    %in: tensor<64x128xf32> {nv_tensor_ir.stride = "(1,64)"}
-) -> (tensor<64x128xf32> {nv_tensor_ir.stride = "(1,64)"}) {
+    %in: tensor<64x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 64]>}
+) -> (tensor<64x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 64]>}) {
     %relu_fwd = relu_fwd %in : tensor<64x128xf32>
     results %relu_fwd : tensor<64x128xf32>
 }
@@ -194,8 +194,8 @@ nv_tensor_ir.graph @no_stride_3d_first_dim_dynamic(
 // CHECK: %[[INPUT:.*]], %{{.*}} = load_view_tko {{.*}} -> [[FP4_TILE:tile<[0-9]+x[0-9]+xf4E2M1FN>]], token
 // CHECK: ftof %[[INPUT]] : [[FP4_TILE]] -> tile<{{[0-9]+x[0-9]+}}xf32>
 nv_tensor_ir.graph @fp4_dynamic_shape_and_stride(
-    %input: tensor<?x128xf4E2M1FN> {nv_tensor_ir.stride = "(1,?)"}
-) -> (tensor<?x128xf32> {nv_tensor_ir.stride = "(1,?)"}) {
+    %input: tensor<?x128xf4E2M1FN> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, ?]>}
+) -> (tensor<?x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, ?]>}) {
   %result = convert %input : tensor<?x128xf4E2M1FN> -> tensor<?x128xf32>
   results %result : tensor<?x128xf32>
 }

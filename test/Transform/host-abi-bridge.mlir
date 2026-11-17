@@ -324,7 +324,7 @@ module attributes {gpu.container_module} {
   // Observable only where the run-time extent is not one.
   // CHECK:       %[[S0_TEXT:.+]] = llvm.mlir.addressof @[[S0_MSG]]
   // CHECK-NEXT:  llvm.cond_br %{{.+}}, ^{{bb[0-9]+}}, ^[[NO]](%[[S0_TEXT]] : !llvm.ptr)
-  func.func @add(%a: memref<4x8xf16> {nv_tensor_ir.alignment = 16 : i64},
+  func.func @add(%a: memref<4x8xf16> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>},
                  %s: f32) {
     %one = arith.constant 1 : index
     gpu.launch_func @kernels::@k blocks in (%one, %one, %one)
@@ -348,7 +348,7 @@ module attributes {gpu.container_module} {
   // CHECK:       %[[DYN_FORM_TEXT:.+]] = llvm.mlir.addressof @[[DYN_FORM_MSG]]
   // CHECK-NEXT:  llvm.cond_br %{{.+}}, ^{{bb[0-9]+}}, ^{{bb[0-9]+}}(%[[DYN_FORM_TEXT]] : !llvm.ptr)
   // CHECK-NOT:   data pointer must be aligned
-  func.func @dynamic(%a: memref<?xf32> {nv_tensor_ir.alignment = 1 : i64}) {
+  func.func @dynamic(%a: memref<?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 1>}) {
     %one = arith.constant 1 : index
     gpu.launch_func @kernels::@k blocks in (%one, %one, %one)
         threads in (%one, %one, %one)

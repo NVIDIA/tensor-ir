@@ -39,8 +39,8 @@ module {
 module {
   nv_tensor_ir.graph @broadcast_two_dimensions(
       %arg0: tensor<1x1xf32>,
-      %arg1: tensor<32x32xf32> {nv_tensor_ir.stride = "(1,32)"})
-      -> (tensor<32x32xf32> {nv_tensor_ir.stride = "(1,32)"})
+      %arg1: tensor<32x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>})
+      -> (tensor<32x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>})
       attributes {tile_size = array<i32: 32, 1>} {
     %bcast = broadcast %arg0 : tensor<1x1xf32> -> tensor<32x32xf32>
     %add = add %bcast, %arg1 : tensor<32x32xf32>
@@ -113,9 +113,9 @@ module {
 // CHECK: store_view_tko weak %[[RESULT]]
 module {
   nv_tensor_ir.graph @broadcast_static_scale_to_dynamic_rows(
-      %scale: tensor<1x32xf32> {nv_tensor_ir.stride = "(32,1)"},
-      %input: tensor<?x32xf32> {nv_tensor_ir.stride = "(32,1)"})
-      -> (tensor<?x32xf32> {nv_tensor_ir.stride = "(32,1)"})
+      %scale: tensor<1x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [32, 1]>},
+      %input: tensor<?x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [32, 1]>})
+      -> (tensor<?x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [32, 1]>})
       attributes {tile_size = array<i32: 4, 32>} {
     %rows = dim %input dimension = 0 : tensor<?x32xf32>
     %scale_broadcasted = broadcast %scale dynamic_dims(%rows)

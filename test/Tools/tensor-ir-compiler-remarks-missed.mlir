@@ -4,9 +4,9 @@
 
 module {
   nv_tensor_ir.graph @source_add(
-    %a: tensor<?x?xf32> {nv_tensor_ir.stride = "(?,1)"},
-    %b: tensor<?x?xf32> {nv_tensor_ir.stride = "(?,1)"}
-  ) -> (tensor<?x?xf32> {nv_tensor_ir.stride = "(?,1)"}) {
+    %a: tensor<?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>},
+    %b: tensor<?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>}
+  ) -> (tensor<?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>}) {
     %result = add %a, %b : tensor<?x?xf32> loc("source.py":12:7)
     results %result : tensor<?x?xf32> loc("source.py":13:3)
   } loc("source.py":10:1)

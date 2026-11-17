@@ -2,9 +2,9 @@
 
 module {
   nv_tensor_ir.graph @add_square_op_simple(
-    %a: tensor<8x8xf32> {nv_tensor_ir.stride = "(8,1)"},
-    %b: tensor<8x8xf32> {nv_tensor_ir.stride = "(8,1)"}
-  ) -> (tensor<8x8xf32> {nv_tensor_ir.stride = "(8,1)"}) {
+    %a: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>},
+    %b: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}
+  ) -> (tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}) {
     %add_square = add_square %a, %b : tensor<8x8xf32>
     results %add_square : tensor<8x8xf32>
   }

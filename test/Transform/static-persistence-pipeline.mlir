@@ -127,8 +127,8 @@ nv_tensor_ir.graph @fits_grid(%input: tensor<32xf32>)
 //         LOWERED: store_view_tko weak %[[COS]], %[[OPVIEW]][%[[ROW]], %[[COLUMN]]]
 //    LOWERED-NEXT: }
 nv_tensor_ir.graph @dynamic_grid(
-    %input: tensor<?x32xf32> {nv_tensor_ir.stride = "(?,1)"})
-    -> (tensor<?x32xf32> {nv_tensor_ir.stride = "(?,1)"})
+    %input: tensor<?x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>})
+    -> (tensor<?x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>})
     attributes {tile_size = array<i32: 4, 32>} {
   %result = cos %input : tensor<?x32xf32>
   results %result : tensor<?x32xf32>

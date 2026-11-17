@@ -80,7 +80,7 @@ def test_pointwise_op_from_python_bindings(
 def _pointwise_mlir(op_name: str, num_inputs: int) -> str:
     tensor_type = f"tensor<{TEST_SIZE}xf32>"
     args = ",\n    ".join(
-        f'%arg{i}: {tensor_type} {{nv_tensor_ir.stride = "(1)"}}'
+        f"%arg{i}: {tensor_type} {{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>}}"
         for i in range(num_inputs)
     )
     operands = ", ".join(f"%arg{i}" for i in range(num_inputs))
@@ -88,7 +88,7 @@ def _pointwise_mlir(op_name: str, num_inputs: int) -> str:
 module {{
   nv_tensor_ir.graph @test_{op_name}(
     {args}
-  ) -> ({tensor_type} {{nv_tensor_ir.stride = "(1)"}}) {{
+  ) -> ({tensor_type} {{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>}}) {{
     %out = {op_name} {operands} : {tensor_type}
     results %out : {tensor_type}
   }}

@@ -93,8 +93,9 @@ static LogicalResult bufferizeGraph(GraphOp graph) {
   auto setAccessAttrs = [&](unsigned index,
                             const TensorDescriptor &descriptor) {
     int64_t alignment = std::max<int64_t>(1, descriptor.alignment);
-    function.setArgAttr(index, TensorIRDialect::getAlignmentAttrName(),
-                        builder.getI64IntegerAttr(alignment));
+    function.setArgAttr(
+        index, TensorIRDialect::getMemLayoutAttrName(),
+        MemLayoutAttr::get(builder.getContext(), {}, alignment));
     if (!descriptor.allowTma) {
       function.setArgAttr(index, TensorIRDialect::getAllowTMAAttrName(),
                           builder.getBoolAttr(false));

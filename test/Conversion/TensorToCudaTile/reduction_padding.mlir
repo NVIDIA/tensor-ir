@@ -77,7 +77,7 @@ nv_tensor_ir.graph @test_pad_load_one_loop(
 // CHECK: store_view_tko weak %[[RESULT]]
 
 nv_tensor_ir.graph @test_pad_load_two_loops(
-    %arg0: tensor<64x30x60xf32> {nv_tensor_ir.stride = "(2048,64,1)"}
+    %arg0: tensor<64x30x60xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [2048, 64, 1]>}
     ) -> (tensor<64x1x1xf32>)
     attributes {tile_size = array<i32: 32>} {
   %out = reduce(%arg0) <dimensions = [1, 2], reduction_mode = <add>>
@@ -272,7 +272,7 @@ nv_tensor_ir.graph @test_pad_mask_one_loop(
 // CHECK: store_view_tko weak %[[RESULT]]
 
 nv_tensor_ir.graph @test_pad_mask_two_loops(
-    %arg0: tensor<64x30x60xf32> {nv_tensor_ir.stride = "(2048,64,1)"}
+    %arg0: tensor<64x30x60xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [2048, 64, 1]>}
     ) -> (tensor<64x1x1xf32>)
     attributes {tile_size = array<i32: 32>} {
   %out = reduce(%arg0) <dimensions = [1, 2], reduction_mode = <mul>>

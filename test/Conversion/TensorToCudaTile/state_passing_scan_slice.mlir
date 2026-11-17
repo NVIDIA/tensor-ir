@@ -89,7 +89,7 @@
 //         GRID: return
 
 nv_tensor_ir.graph @generic_add_scan(
-    %values: tensor<5x2x8xf32> {nv_tensor_ir.stride = "(64,16,2)"},
+    %values: tensor<5x2x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [64, 16, 2]>},
     %initial: tensor<2x8xf32>
   ) -> (tensor<2x8xf32>, tensor<5x2x8xf32>, tensor<2x8xf32>) {
   %final, %prefixes = "nv_tensor_ir.scan_slice"(%initial, %values) <{

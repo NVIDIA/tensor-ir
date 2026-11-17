@@ -12,9 +12,9 @@
 
 module {
   nv_tensor_ir.graph @matmul(
-    %a: tensor<128x64xf16> {nv_tensor_ir.stride = "(64,1)"},
-    %b: tensor<64x128xf16> {nv_tensor_ir.stride = "(128,1)"}
-  ) -> (tensor<128x128xf32> {nv_tensor_ir.stride = "(128,1)"}) {
+    %a: tensor<128x64xf16> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [64, 1]>},
+    %b: tensor<64x128xf16> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [128, 1]>}
+  ) -> (tensor<128x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [128, 1]>}) {
     %c = "nv_tensor_ir.matmul"(%a, %b) : (tensor<128x64xf16>, tensor<64x128xf16>) -> tensor<128x128xf32> loc("gemm.py":8:3)
     results %c : tensor<128x128xf32>
   } loc("gemm.py":5:1)

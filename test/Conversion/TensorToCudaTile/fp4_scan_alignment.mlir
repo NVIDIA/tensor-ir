@@ -16,7 +16,7 @@
 // CHECK: nv_tensor_ir.load %[[VIEW]] tile_indices [0], alignment 2 :
 nv_tensor_ir.graph @fp4_scan_stride_four_is_two_bytes(
     %initial: tensor<4xf4E2M1FN>,
-    %values: tensor<3x4xf4E2M1FN> {nv_tensor_ir.alignment = 16 : i64})
+    %values: tensor<3x4xf4E2M1FN> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>})
     -> tensor<4xf4E2M1FN> {
   %final = scan_slice(%initial, %values)
       <scan_dimensions = [0], output_dimensions = []>

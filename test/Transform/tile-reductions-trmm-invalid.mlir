@@ -3,7 +3,7 @@
 // The initial TRMM implementation rejects fragmented K instead of using
 // a one-dimensional triangular bound on a multi-dimensional K loop nest.
 nv_tensor_ir.graph @fragmented_matmul(
-    %lhs: tensor<64x32x32xf32> {nv_tensor_ir.stride = "(1024,32,1)"},
+    %lhs: tensor<64x32x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1024, 32, 1]>},
     %rhs: tensor<1024x48xf32>)
     -> tensor<64x48xf32> attributes {tile_size = array<i32: 32, 16>} {
   %lhs_transposed = transpose %lhs permutation = [2, 1, 0]
@@ -21,7 +21,7 @@ nv_tensor_ir.graph @fragmented_matmul(
 // -----
 
 nv_tensor_ir.graph @fragmented_right_matmul(
-    %lhs: tensor<64x32x32xf32> {nv_tensor_ir.stride = "(1024,32,1)"},
+    %lhs: tensor<64x32x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1024, 32, 1]>},
     %rhs: tensor<1024x48xf32>)
     -> tensor<64x48xf32> attributes {tile_size = array<i32: 32, 16>} {
   %lhs_transposed = transpose %lhs permutation = [2, 1, 0]

@@ -16,8 +16,8 @@
 // CHECK: store_view_tko weak %[[COS]], %[[PVIEW_OUT]][%[[BLOCK]]] optimization_hints = <default = {allow_tma = false}>
 module {
   nv_tensor_ir.graph @dynamic_shape_static_stride_rank_1(
-      %arg0: tensor<?xf32> {nv_tensor_ir.stride = "(1)"}) ->
-      (tensor<?xf32> {nv_tensor_ir.stride = "(1)"})
+      %arg0: tensor<?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>}) ->
+      (tensor<?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>})
       attributes {tile_size = array<i32: 32>} {
     %res = cos %arg0 : tensor<?xf32>
     results %res : tensor<?xf32>
@@ -49,8 +49,8 @@ module {
 // CHECK: store_view_tko weak %[[COS]], %[[PVIEW_OUT]][%[[IDX0]], %[[IDX1]], %[[IDX2]]] optimization_hints = <default = {allow_tma = false}>
 module {
   nv_tensor_ir.graph @dynamic_shape_static_stride_rank_3(
-      %arg0: tensor<?x?x?xf32> {nv_tensor_ir.stride = "(16384,128,1)"}) ->
-      (tensor<?x?x?xf32> {nv_tensor_ir.stride = "(16384,128,1)"})
+      %arg0: tensor<?x?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16384, 128, 1]>}) ->
+      (tensor<?x?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16384, 128, 1]>})
       attributes {tile_size = array<i32: 8, 8, 8>} {
     %res = cos %arg0 : tensor<?x?x?xf32>
     results %res : tensor<?x?x?xf32>
@@ -75,8 +75,8 @@ module {
 // CHECK: store_view_tko weak %[[COS]], %[[PVIEW_OUT]][%[[BLOCK]]] optimization_hints = <default = {allow_tma = false}>
 module {
   nv_tensor_ir.graph @static_shape_dynamic_stride_rank_1(
-      %arg0: tensor<1024xf32> {nv_tensor_ir.stride = "(?)"}) ->
-      (tensor<1024xf32> {nv_tensor_ir.stride = "(?)"})
+      %arg0: tensor<1024xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?]>}) ->
+      (tensor<1024xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?]>})
       attributes {tile_size = array<i32: 32>} {
     %res = cos %arg0 : tensor<1024xf32>
     results %res : tensor<1024xf32>
@@ -107,8 +107,8 @@ module {
 // CHECK: store_view_tko weak %[[COS]], %[[PVIEW_OUT]][%[[IDX0]], %[[IDX1]], %[[IDX2]]] optimization_hints = <default = {allow_tma = false}>
 module {
   nv_tensor_ir.graph @static_shape_dynamic_stride_rank_3(
-      %arg0: tensor<32x64x128xf32> {nv_tensor_ir.stride = "(?,?,?)"}) ->
-      (tensor<32x64x128xf32> {nv_tensor_ir.stride = "(?,?,?)"})
+      %arg0: tensor<32x64x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, ?, ?]>}) ->
+      (tensor<32x64x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, ?, ?]>})
       attributes {tile_size = array<i32: 8, 8, 8>} {
     %res = cos %arg0 : tensor<32x64x128xf32>
     results %res : tensor<32x64x128xf32>
@@ -196,8 +196,8 @@ module {
 // CHECK: store_view_tko weak %[[COS]], %[[PVIEW_OUT]][%[[BLOCK]]] optimization_hints = <default = {allow_tma = false}>
 module {
   nv_tensor_ir.graph @dynamic_shape_and_stride_rank_1(
-      %arg0: tensor<?xf32> {nv_tensor_ir.stride = "(?)"}) ->
-      (tensor<?xf32> {nv_tensor_ir.stride = "(?)"})
+      %arg0: tensor<?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?]>}) ->
+      (tensor<?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?]>})
       attributes {tile_size = array<i32: 32>} {
     %res = cos %arg0 : tensor<?xf32>
     results %res : tensor<?xf32>
@@ -229,8 +229,8 @@ module {
 // CHECK: store_view_tko weak %[[COS]], %[[PVIEW_OUT]][%[[IDX0]], %[[IDX1]], %[[IDX2]]] optimization_hints = <default = {allow_tma = false}>
 module {
   nv_tensor_ir.graph @dynamic_shape_and_stride_rank_3(
-      %arg0: tensor<?x?x?xf32> {nv_tensor_ir.stride = "(?,?,?)"}) ->
-      (tensor<?x?x?xf32> {nv_tensor_ir.stride = "(?,?,?)"})
+      %arg0: tensor<?x?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, ?, ?]>}) ->
+      (tensor<?x?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, ?, ?]>})
       attributes {tile_size = array<i32: 8, 8, 8>} {
     %res = cos %arg0 : tensor<?x?x?xf32>
     results %res : tensor<?x?x?xf32>
@@ -262,8 +262,8 @@ module {
 // CHECK: store_view_tko weak %[[COS]], %[[PVIEW_OUT]][%[[IDX0]], %[[IDX1]], %[[IDX2]]]
 module {
   nv_tensor_ir.graph @mixed_dynamic_shape_and_stride(
-      %arg0: tensor<?x?x32xf32> {nv_tensor_ir.stride = "(?,?,1)"}) ->
-      (tensor<?x?x32xf32> {nv_tensor_ir.stride = "(?,?,1)"})
+      %arg0: tensor<?x?x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, ?, 1]>}) ->
+      (tensor<?x?x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, ?, 1]>})
       attributes {tile_size = array<i32: 8, 8, 8>} {
     %res = cos %arg0 : tensor<?x?x32xf32>
     results %res : tensor<?x?x32xf32>

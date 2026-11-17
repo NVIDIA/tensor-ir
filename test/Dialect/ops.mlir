@@ -410,12 +410,12 @@ nv_tensor_ir.graph @float_f64(%x: tensor<4xf64>) -> tensor<4xf64> {
 
 // Matmul Operation
 // CHECK-LABEL: nv_tensor_ir.graph @MatmulTestGraph
-// CHECK-SAME: %[[arg0:.*]]: tensor<8x16x32xf32> {nv_tensor_ir.stride = "(512,32,1)"},
-// CHECK-SAME: %[[arg1:.*]]: tensor<8x32x48xf32> {nv_tensor_ir.stride = "(1536,48,1)"}
+// CHECK-SAME: %[[arg0:.*]]: tensor<8x16x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [512, 32, 1]>},
+// CHECK-SAME: %[[arg1:.*]]: tensor<8x32x48xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1536, 48, 1]>}
 nv_tensor_ir.graph @MatmulTestGraph(
-  %A: tensor<8x16x32xf32> {nv_tensor_ir.stride = "(512,32,1)"},
-  %B: tensor<8x32x48xf32> {nv_tensor_ir.stride = "(1536,48,1)"}
-) -> (tensor<8x16x48xf32> {nv_tensor_ir.stride = "(768,48,1)"}) {
+  %A: tensor<8x16x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [512, 32, 1]>},
+  %B: tensor<8x32x48xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1536, 48, 1]>}
+) -> (tensor<8x16x48xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [768, 48, 1]>}) {
   // CHECK: %[[matmul:.*]] = matmul(%[[arg0]], %[[arg1]])
   // CHECK: : (tensor<8x16x32xf32>, tensor<8x32x48xf32>) -> tensor<8x16x48xf32>
   %C = matmul(%A, %B)

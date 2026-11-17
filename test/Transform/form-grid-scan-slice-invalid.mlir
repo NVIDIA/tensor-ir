@@ -70,7 +70,7 @@ nv_tensor_ir.graph @partial_reduction_tile(%initial: tensor<2x8xf32>, %values: t
 // -----
 
 nv_tensor_ir.graph @strided_history(%initial: tensor<2x8xf32>, %values: tensor<5x2x8xf32>)
-    -> (tensor<2x8xf32>, tensor<5x2x8xf32> {nv_tensor_ir.stride = "(64,32,2)"})
+    -> (tensor<2x8xf32>, tensor<5x2x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [64, 32, 2]>})
     attributes {tile_size = array<i32: 1, 8>} {
   // expected-error@below {{scan_slice side outputs require contiguous strides}}
   %final, %history = scan_slice(%initial, %values) <scan_dimensions = [0], output_dimensions = [0]>

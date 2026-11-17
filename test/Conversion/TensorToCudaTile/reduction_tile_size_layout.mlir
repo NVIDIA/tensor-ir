@@ -2,8 +2,8 @@
 
 module {
   nv_tensor_ir.graph @rmsnorm_reduction_tile(
-    %input: tensor<16x1024xf32> {nv_tensor_ir.stride = "(1024,1)"}
-  ) -> (tensor<16x1024xf32> {nv_tensor_ir.stride = "(1024,1)"}) {
+    %input: tensor<16x1024xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1024, 1]>}
+  ) -> (tensor<16x1024xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1024, 1]>}) {
     %input_squared = nv_tensor_ir.mul %input, %input : tensor<16x1024xf32>
     %sum_x2 = nv_tensor_ir.reduce(%input_squared) <
       dimensions = [1],

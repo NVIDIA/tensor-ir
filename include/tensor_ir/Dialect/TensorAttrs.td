@@ -127,6 +127,60 @@ def CudaTileCompilationAttr : TensorIRAttr<"CudaTileCompilation", "cuda_tile_com
   let genVerifyDecl = 1;
 }
 
+def MemLayoutAttr : TensorIRAttr<"MemLayout", "mem_layout"> {
+  let summary = "Memory layout of a TensorIR boundary buffer";
+  let description = [{
+    The value of the `nv_tensor_ir.mem_layout` argument and result attribute
+    of an `nv_tensor_ir.graph` and of a bufferized function. It describes the
+    storage behind a boundary tensor or memref with two optional fields:
+
+    - `strides` lists one stride per tensor dimension, measured in elements. A
+      stride is either a static non-negative integer or `?`, a stride known
+      only at run time. A dynamic stride may carry the integer width of its
+      run-time value (`i32` by default) and a positive power-of-two divisor of
+      its value (1 by default). A tensor without strides is row-major. Memref
+      arguments carry their strides in the memref type and have none here.
+    - `alignment` is the guaranteed byte alignment of the buffer's base
+      pointer. Without it, the alignment is the element size.
+
+    ```mlir
+    nv_tensor_ir.graph @g(
+        %a: tensor<?x?xf16> {nv_tensor_ir.mem_layout =
+              #nv_tensor_ir.mem_layout<strides = [?<div = 8>, 1], alignment = 16>},
+        %b: tensor<?x?x?xf16> {nv_tensor_ir.mem_layout =
+              #nv_tensor_ir.mem_layout<strides = [?<i64>, 1, ?<i64, div = 16>]>},
+        %c: tensor<4x8xf16> {nv_tensor_ir.mem_layout =
+              #nv_tensor_ir.mem_layout<alignment = 16>})
+    ```
+
+    `strides` holds `ShapedType::kDynamic` for a dynamic stride, and is empty
+    when the layout has no strides. Static strides have divisor 1 and width
+    32.
+  }];
+  let parameters = (ins
+    ArrayRefParameter<"int64_t", "stride per dimension">:$strides,
+    ArrayRefParameter<"int64_t", "divisor per dimension">:$divisibility,
+    ArrayRefParameter<"int32_t", "integer width per dimension">:$widths,
+    OptionalParameter<"std::optional<int64_t>", "base pointer alignment in bytes">:$alignment
+  );
+  let builders = [
+    AttrBuilder<(ins "::llvm::ArrayRef<int64_t>":$strides,
+                     CArg<"std::optional<int64_t>", "std::nullopt">:$alignment)>
+  ];
+  let extraClassDeclaration = [{
+    /// Returns true if the layout lists strides.
+    bool hasStrides() const { return !getStrides().empty(); }
+
+    /// Returns true if the stride of `dim` is known only at run time.
+    bool isDynamicStride(size_t dim) const;
+
+    /// The strides as a cutegen stride with the same divisors and widths.
+    ::mlir::nv_tensor_ir::tcutegen::Stride getCuteStride() const;
+  }];
+  let hasCustomAssemblyFormat = 1;
+  let genVerifyDecl = 1;
+}
+
 def TensorSourceAttr : TensorIRAttr<"TensorSource", "tensor_source",
     [DeclareAttrInterfaceMethods<LayoutSourceAttrInterface>]> {
   let summary = [{

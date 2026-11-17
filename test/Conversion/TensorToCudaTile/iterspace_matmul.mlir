@@ -205,7 +205,7 @@ nv_tensor_ir.graph @test_matmul_large_one_loop(
 // CHECK: store_view_tko weak %[[RESULT]], %[[OUT_PVIEW]][%[[IDX_M]], %[[IDX_N]]]
 
 nv_tensor_ir.graph @test_matmul_large_two_loops(
-    %arg0: tensor<64x32x32xf32> {nv_tensor_ir.stride = "(1024,32,1)"},
+    %arg0: tensor<64x32x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1024, 32, 1]>},
     %arg1: tensor<1024x48xf32>
     ) -> (tensor<64x48xf32>)
     attributes {tile_size = array<i32: 32, 16>} {
@@ -312,9 +312,9 @@ nv_tensor_ir.graph @test_matmul_dimension_split(
 // CHECK:       %[[OUT_PVIEW:.*]] = make_partition_view %[[OUT_VIEW]]
 // CHECK:       store_view_tko weak %[[MMA]], %[[OUT_PVIEW]][%{{.*}}, %{{.*}}]
 nv_tensor_ir.graph @matmul_blockarg_lhs(
-    %arg0: tensor<128x64xf32> {nv_tensor_ir.stride = "(64,1)"},
-    %arg1: tensor<64x128xf32> {nv_tensor_ir.stride = "(128,1)"}
-    ) -> (tensor<128x128xf32> {nv_tensor_ir.stride = "(128,1)"})
+    %arg0: tensor<128x64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [64, 1]>},
+    %arg1: tensor<64x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [128, 1]>}
+    ) -> (tensor<128x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [128, 1]>})
     attributes {tile_size = array<i32: 32, 16>} {
   %c = "nv_tensor_ir.matmul"(%arg0, %arg1)
     : (tensor<128x64xf32>, tensor<64x128xf32>) -> tensor<128x128xf32>
@@ -350,8 +350,8 @@ nv_tensor_ir.graph @matmul_blockarg_lhs(
 // CHECK: store_view_tko weak %[[RESULT]], %[[OUT_PVIEW]][%[[ZERO]], %[[ZERO]]]
 
 nv_tensor_ir.graph @test_matmul_two_dimensions_one_loop(
-    %arg0: tensor<32x16x48xf32> {nv_tensor_ir.stride = "(1,32,1024)"},
-    %arg1: tensor<16x48x16xf32> {nv_tensor_ir.stride = "(16,1024,1)"}
+    %arg0: tensor<32x16x48xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32, 1024]>},
+    %arg1: tensor<16x48x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1024, 1]>}
     ) -> (tensor<32x16xf32>)
     attributes {tile_size = array<i32: 32, 16>} {
   %lhs = reshape %arg0 : tensor<32x16x48xf32> -> tensor<32x768xf32>

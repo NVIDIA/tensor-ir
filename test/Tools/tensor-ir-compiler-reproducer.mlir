@@ -7,9 +7,9 @@
 module {
   // CHECK-LABEL: func
   nv_tensor_ir.graph @func(
-    %a: tensor<8x8xf32> {nv_tensor_ir.stride = "(8,1)"},
-    %b: tensor<8x8xf32> {nv_tensor_ir.stride = "(8,1)"}
-  ) -> (tensor<8x8xf32> {nv_tensor_ir.stride = "(8,1)"}) {
+    %a: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>},
+    %b: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}
+  ) -> (tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}) {
     %mul = mul %a, %b : tensor<8x8xf32>
     %size = dim %mul dimension = 0 : tensor<8x8xf32>
     // CHECK: mlir_reproducer

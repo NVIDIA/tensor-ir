@@ -6,9 +6,9 @@
 // and that the test harness resolves both dynamic dims and dynamic strides.
 module {
   nv_tensor_ir.graph @add_dynamic_shape(
-    %a: tensor<?x?xf32> {nv_tensor_ir.stride = "(?,1)"},
-    %b: tensor<?x?xf32> {nv_tensor_ir.stride = "(?,1)"}
-  ) -> (tensor<?x?xf32> {nv_tensor_ir.stride = "(?,1)"}) {
+    %a: tensor<?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>},
+    %b: tensor<?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>}
+  ) -> (tensor<?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>}) {
     %add = add %a, %b : tensor<?x?xf32>
     results %add : tensor<?x?xf32>
   }

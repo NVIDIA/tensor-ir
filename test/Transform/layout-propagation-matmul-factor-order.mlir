@@ -22,8 +22,8 @@
 //       GRID: %[[OUT:.*]] = nv_tensor_ir.reshape %[[PRODUCT]]
 //       GRID: nv_tensor_ir.store %[[OUT]], {{.*}} tile_indices [%[[B0]], %[[B1]], 0, 0]
 nv_tensor_ir.graph @batch_factor_order(
-    %lhs: tensor<2x3x2x4xbf16> {nv_tensor_ir.stride = "(96,16,4,1)"},
-    %rhs: tensor<2x3x4x2xbf16> {nv_tensor_ir.stride = "(96,16,2,1)"})
+    %lhs: tensor<2x3x2x4xbf16> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [96, 16, 4, 1]>},
+    %rhs: tensor<2x3x4x2xbf16> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [96, 16, 2, 1]>})
     -> tensor<2x3x2x2xf32> attributes {tile_size = array<i32: 1, 1, 2, 2>} {
   %product = matmul(%lhs, %rhs) : (tensor<2x3x2x4xbf16>, tensor<2x3x4x2xbf16>) -> tensor<2x3x2x2xf32>
   results %product : tensor<2x3x2x2xf32>
@@ -51,8 +51,8 @@ nv_tensor_ir.graph @batch_factor_order(
 //       GRID: %[[OUT:.*]] = nv_tensor_ir.reshape %[[SUM]]
 //       GRID: nv_tensor_ir.store %[[OUT]], {{.*}} tile_indices [%[[BATCH]], 0, 0]
 nv_tensor_ir.graph @permuted_batch_reduction(
-    %lhs: tensor<2x3x2x4xbf16> {nv_tensor_ir.stride = "(96,16,4,1)"},
-    %rhs: tensor<2x3x4x2xbf16> {nv_tensor_ir.stride = "(96,16,2,1)"})
+    %lhs: tensor<2x3x2x4xbf16> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [96, 16, 4, 1]>},
+    %rhs: tensor<2x3x4x2xbf16> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [96, 16, 2, 1]>})
     -> tensor<3x1x2x2xf32> attributes {tile_size = array<i32: 1, 2, 2>} {
   %product = matmul(%lhs, %rhs) : (tensor<2x3x2x4xbf16>, tensor<2x3x4x2xbf16>) -> tensor<2x3x2x2xf32>
   %permuted = transpose %product permutation = [1, 0, 2, 3] : tensor<2x3x2x2xf32> -> tensor<3x2x2x2xf32>

@@ -2,8 +2,8 @@
 
 module {
   nv_tensor_ir.graph @convert_int_float(
-    %input: tensor<8x8xsi32> {nv_tensor_ir.stride = "(8,1)"}
-  ) -> (tensor<8x8xsi32> {nv_tensor_ir.stride = "(8,1)"}) {
+    %input: tensor<8x8xsi32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}
+  ) -> (tensor<8x8xsi32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}) {
     // This chain covers the supported ordered pairs that cross between si32
     // and the floating-point reference types. Float-to-float conversions are
     // covered by convert_supported_float_types.mlir.

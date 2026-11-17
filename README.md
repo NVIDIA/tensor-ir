@@ -283,9 +283,9 @@ Dynamic-shape pointwise add:
 ```mlir
 module {
   nv_tensor_ir.graph @add_dynamic_shape(
-    %a: tensor<?x?xf32> {nv_tensor_ir.stride = "(?,1)"},
-    %b: tensor<?x?xf32> {nv_tensor_ir.stride = "(?,1)"}
-  ) -> (tensor<?x?xf32> {nv_tensor_ir.stride = "(?,1)"}) {
+    %a: tensor<?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>},
+    %b: tensor<?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>}
+  ) -> (tensor<?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>}) {
     %add = add %a, %b : tensor<?x?xf32>
     results %add : tensor<?x?xf32>
   }
@@ -317,9 +317,9 @@ from nv_tensor_ir._mlir.dialects import nv_tensor_ir
 mlir_text = """
 module {
   nv_tensor_ir.graph @add_op(
-    %a: tensor<8x8xf32> {nv_tensor_ir.stride = "(8,1)"},
-    %b: tensor<8x8xf32> {nv_tensor_ir.stride = "(8,1)"}
-  ) -> (tensor<8x8xf32> {nv_tensor_ir.stride = "(8,1)"}) {
+    %a: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>},
+    %b: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}
+  ) -> (tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}) {
     %out = add %a, %b : tensor<8x8xf32>
     results %out : tensor<8x8xf32>
   }

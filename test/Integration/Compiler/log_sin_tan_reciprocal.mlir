@@ -2,8 +2,8 @@
 
 module {
   nv_tensor_ir.graph @log_sin_tan_reciprocal_op_simple(
-    %input: tensor<8x8xf32> {nv_tensor_ir.stride = "(8,1)"}
-  ) -> (tensor<8x8xf32> {nv_tensor_ir.stride = "(8,1)"}) {
+    %input: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}
+  ) -> (tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}) {
     %abs = abs %input : tensor<8x8xf32>
     %constant = nv_tensor_ir.constant 1.25 : f32
     %splat = nv_tensor_ir.splat %constant : tensor<8x8xf32>

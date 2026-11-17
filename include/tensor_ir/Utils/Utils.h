@@ -148,10 +148,9 @@ struct TensorDescriptor {
   struct StaticOrDynamic {
     int64_t staticValue;
     Value dynamicValue;
-    /// Known power-of-two divisibility for dynamic descriptor values. TensorIR
-    /// currently uses this for dynamic strides parsed from `?{div=N}` in the
-    /// stride layout string. A value of 1 means no useful dynamic divisibility
-    /// fact is known.
+    /// Known power-of-two divisibility for dynamic descriptor values: the
+    /// divisor of a dynamic stride in `#nv_tensor_ir.mem_layout`. A value of 1
+    /// means no useful dynamic divisibility fact is known.
     int64_t divisibility = 1;
   };
 

@@ -75,10 +75,10 @@ module {
 
 module {
   nv_tensor_ir.graph @test_dynamic_inputs_outputs(
-    %a: tensor<?x?x?xf16> {nv_tensor_ir.stride = "(?,?,1)"},
-    %b: tensor<?x?xf32> {nv_tensor_ir.stride = "(?,1)"}) -> (
-      tensor<?x?xf32> {nv_tensor_ir.stride = "(?,1)"},
-      tensor<?x?x?xf16> {nv_tensor_ir.stride = "(?,?,1)"}) {
+    %a: tensor<?x?x?xf16> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, ?, 1]>},
+    %b: tensor<?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>}) -> (
+      tensor<?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>},
+      tensor<?x?x?xf16> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, ?, 1]>}) {
       results %b, %a : tensor<?x?xf32>, tensor<?x?x?xf16>
   }
 }

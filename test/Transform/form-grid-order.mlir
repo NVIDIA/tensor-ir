@@ -68,7 +68,7 @@ nv_tensor_ir.graph @minor_transpose(%input: tensor<2048x32768xf32>)
 //       CHECK: %[[D0:.*]] = arith.divui %[[LINEAR]], %[[C32]]
 //       CHECK: nv_tensor_ir.store {{.*}}[%[[D0]], %[[D1]]]
 nv_tensor_ir.graph @broadcast_input(
-    %input: tensor<32768x1xf32> {nv_tensor_ir.stride = "(1,1)"})
+    %input: tensor<32768x1xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1]>})
     -> tensor<32768x2048xf32>
     attributes {tile_size = array<i32: 32, 64>} {
   %result = broadcast %input
@@ -88,8 +88,8 @@ nv_tensor_ir.graph @broadcast_input(
 //       CHECK: %[[D0:.*]] = arith.divui %[[Q2]], %[[C8]]
 //       CHECK: nv_tensor_ir.store {{.*}}[%[[D0]], %[[D1]], %[[D2]]]
 nv_tensor_ir.graph @disagreeing_inputs(
-    %lhs: tensor<16x32x64xf32> {nv_tensor_ir.stride = "(1,1024,16)"},
-    %rhs: tensor<16x32x64xf32> {nv_tensor_ir.stride = "(32,1,512)"})
+    %lhs: tensor<16x32x64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1024, 16]>},
+    %rhs: tensor<16x32x64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [32, 1, 512]>})
     -> tensor<16x32x64xf32>
     attributes {tile_size = array<i32: 4, 4, 4>} {
   %result = add %lhs, %rhs : tensor<16x32x64xf32>
@@ -105,7 +105,7 @@ nv_tensor_ir.graph @disagreeing_inputs(
 //       CHECK: %[[D0:.*]] = arith.divui %[[LINEAR]], %[[C8]]
 //       CHECK: nv_tensor_ir.store {{.*}}[%[[D0]], %[[D1]]]
 nv_tensor_ir.graph @dynamic_output_stride(%input: tensor<64x128xf32>)
-    -> (tensor<64x128xf32> {nv_tensor_ir.stride = "(?,1)"})
+    -> (tensor<64x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>})
     attributes {tile_size = array<i32: 8, 16>} {
   %result = cos %input : tensor<64x128xf32>
   results %result : tensor<64x128xf32>
@@ -121,8 +121,8 @@ nv_tensor_ir.graph @dynamic_output_stride(%input: tensor<64x128xf32>)
 //       CHECK: nv_tensor_ir.store {{.*}}[%[[D0]], %[[D1]]]
 //       CHECK: nv_tensor_ir.store {{.*}}[%[[D0]], %[[D1]]]
 nv_tensor_ir.graph @multi_output(%input: tensor<64x128xf32>)
-    -> (tensor<64x128xf32> {nv_tensor_ir.stride = "(256,1)"},
-        tensor<64x128xf32> {nv_tensor_ir.stride = "(256,1)"})
+    -> (tensor<64x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [256, 1]>},
+        tensor<64x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [256, 1]>})
     attributes {tile_size = array<i32: 8, 16>} {
   %cos = cos %input : tensor<64x128xf32>
   %sin = sin %input : tensor<64x128xf32>
@@ -138,7 +138,7 @@ nv_tensor_ir.graph @multi_output(%input: tensor<64x128xf32>)
 //       CHECK: %[[D0:.*]] = arith.divui %[[LINEAR]], %[[C8]]
 //       CHECK: nv_tensor_ir.store {{.*}}[%[[D0]], %[[D1]]]
 nv_tensor_ir.graph @dynamic_stride(
-    %input: tensor<64x128xf32> {nv_tensor_ir.stride = "(1,?)"})
+    %input: tensor<64x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, ?]>})
     -> tensor<64x128xf32>
     attributes {tile_size = array<i32: 8, 16>} {
   %result = cos %input : tensor<64x128xf32>
@@ -157,7 +157,7 @@ nv_tensor_ir.graph @dynamic_stride(
 //       CHECK: %[[D0:.*]] = arith.divui %[[Q2]], %[[C8]]
 //       CHECK: nv_tensor_ir.load {{.*}}[%[[D0]], %[[D1]], %[[D2]]]
 nv_tensor_ir.graph @permuted_three_dim_input(
-    %input: tensor<16x32x64xf32> {nv_tensor_ir.stride = "(2048,1,32)"})
+    %input: tensor<16x32x64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [2048, 1, 32]>})
     -> tensor<16x32x64xf32>
     attributes {tile_size = array<i32: 4, 4, 4>} {
   %result = cos %input : tensor<16x32x64xf32>
@@ -174,7 +174,7 @@ nv_tensor_ir.graph @permuted_three_dim_input(
 //       CHECK: nv_tensor_ir.load {{.*}}[%[[D0]], %[[D1]]]
 //       CHECK: nv_tensor_ir.load {{.*}}[%[[D0]], %[[D1]]]
 nv_tensor_ir.graph @mixed_inputs(
-    %lhs: tensor<256x256xf32> {nv_tensor_ir.stride = "(1,256)"},
+    %lhs: tensor<256x256xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 256]>},
     %rhs: tensor<256x256xf32>)
     -> tensor<256x256xf32>
     attributes {tile_size = array<i32: 32, 32>} {
@@ -194,7 +194,7 @@ nv_tensor_ir.graph @mixed_inputs(
 //       CHECK: nv_tensor_ir.load {{.*}}[0, %[[N]]]
 //       CHECK: nv_tensor_ir.store {{.*}}[%[[M]], %[[N]]]
 nv_tensor_ir.graph @matmul_operands(
-    %lhs: tensor<256x64xf32> {nv_tensor_ir.stride = "(1,256)"},
+    %lhs: tensor<256x64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 256]>},
     %rhs: tensor<64x256xf32>)
     -> tensor<256x256xf32>
     attributes {tile_size = array<i32: 32, 32>} {

@@ -247,13 +247,15 @@ def test_explicit_trace_alignment_overrides_inference(dynamic_shape):
 
 def _launch_test_kernel(alignments=(32, 16, 16, 32), *, dynamic_shape=False):
     tensor_type = "tensor<?x?xf32>" if dynamic_shape else "tensor<8x8xf32>"
-    stride = "(?,1)" if dynamic_shape else "(8,1)"
+    stride = "[?, 1]" if dynamic_shape else "[8, 1]"
     attrs = []
     for alignment in alignments:
-        attr = f'nv_tensor_ir.stride = "{stride}"'
+        fields = f"strides = {stride}"
         if alignment is not None:
-            attr += f", nv_tensor_ir.alignment = {alignment} : i64"
-        attrs.append("{" + attr + "}")
+            fields += f", alignment = {alignment}"
+        attrs.append(
+            "{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<" + fields + ">}"
+        )
     context = ir.Context()
     with context:
         module = ir.Module.parse(
@@ -346,12 +348,8 @@ def test_matmul_alignment_attributes_and_cache_key(dynamic_shape):
     graph, module, context = _matmul_module(0x1000, dynamic_shape)
     text = str(module)
     assert module.operation.verify()
-    assert text.count("nv_tensor_ir.alignment = 32 : i64") == (
-        0 if dynamic_shape else 2
-    )
-    assert text.count("nv_tensor_ir.alignment = 16 : i64") == (
-        3 if dynamic_shape else 1
-    )
+    assert text.count("alignment = 32>") == (0 if dynamic_shape else 2)
+    assert text.count("alignment = 16>") == (3 if dynamic_shape else 1)
     assert graph.nodes[graph.input_ids[0]].value_info.alignment is None
     assert graph.nodes[graph.input_ids[0]].value_info._traced_tensor_ptr == 0x1000
     assert graph.nodes[graph.output_ref_ids[0]].value_info.alignment is None

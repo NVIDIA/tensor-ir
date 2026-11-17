@@ -1052,13 +1052,10 @@ FailureOr<LayoutBoundary> LayoutBoundary::get(GraphOp graph) {
     if (auto dict = resultAttrs
                         ? dyn_cast<DictionaryAttr>(resultAttrs[resultIndex])
                         : DictionaryAttr()) {
-      if (auto strideAttr =
-              dict.getAs<StringAttr>(TensorIRDialect::getStrideAttrName())) {
-        outputStride = tcg::from_string<tcg::Stride>(strideAttr.str());
-        if (!outputStride) {
-          return graph.emitError() << "invalid output stride for result "
-                                   << resultIndex << ": " << strideAttr;
-        }
+      auto layout =
+          dict.getAs<MemLayoutAttr>(TensorIRDialect::getMemLayoutAttrName());
+      if (layout && layout.hasStrides()) {
+        outputStride = layout.getCuteStride();
       }
     }
     tcg::Layout outputLayout =

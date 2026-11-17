@@ -330,7 +330,7 @@ module {
 module {
   nv_tensor_ir.graph @store_output_rank_increase(
       %arg0: tensor<32x32xf32>) ->
-      (tensor<32x32xf32> {nv_tensor_ir.stride = "(1,64)"})
+      (tensor<32x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 64]>})
       attributes {tile_size = array<i32: 4, 8, 2, 1>} {
     %reshape1_input_reversed = transpose %arg0 permutation = [1, 0] : tensor<32x32xf32> -> tensor<32x32xf32>
     %reshape1_reversed = reshape %reshape1_input_reversed : tensor<32x32xf32> -> tensor<8x4x8x4xf32>
@@ -355,8 +355,8 @@ module {
 // CHECK: store_view_tko weak %[[TILE]], %[[PVIEW_OUT]][%[[BID_X]]] : tile<32xf32>,
 module {
   nv_tensor_ir.graph @store_output_rank_decrease(
-      %arg0: tensor<32x32xf32> {nv_tensor_ir.stride = "(1,32)"}) ->
-      (tensor<32x32xf32> {nv_tensor_ir.stride = "(32,1)"})
+      %arg0: tensor<32x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>}) ->
+      (tensor<32x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [32, 1]>})
       attributes {tile_size = array<i32: 32>} {
     %trans = transpose %arg0 permutation = [1, 0] : tensor<32x32xf32> -> tensor<32x32xf32>
     results %trans : tensor<32x32xf32>
@@ -380,8 +380,8 @@ module {
 // CHECK-SAME: tensor_view<65xf32, strides=[1]>
 module {
   nv_tensor_ir.graph @unaligned_reduction_output(
-      %arg0: tensor<65x128xf32> {nv_tensor_ir.alignment = 16 : i64})
-      -> (tensor<65x1xf32> {nv_tensor_ir.alignment = 16 : i64})
+      %arg0: tensor<65x128xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>})
+      -> (tensor<65x1xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>})
       attributes {tile_size = array<i32: 32>} {
     %0 = reduce(%arg0) <dimensions = [1], reduction_mode = <add>>
         : tensor<65x128xf32> -> tensor<65x1xf32>

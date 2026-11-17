@@ -156,9 +156,8 @@ static SmallVector<int32_t> convertInt64ToI32(ArrayRef<int64_t> int64Values) {
 
 /// Static shape/layout facts decoded from TensorIR tensor descriptors.
 ///
-/// TensorIR no longer encodes dynamic shape divisibility in RankedTensorType. Dynamic
-/// stride divisibility still comes from the stride layout string
-/// `?{div=N}` and is relayed to make_tensor_view operands.
+/// Dynamic stride divisibility comes from the `div` of a dynamic stride in
+/// `#nv_tensor_ir.mem_layout` and is relayed to make_tensor_view operands.
 struct TensorDescriptorStaticMetadata {
   SmallVector<int64_t> sizes;
   SmallVector<int64_t> strides;
@@ -484,10 +483,9 @@ static int64_t getStaticDivisibility(int64_t value) {
 
 /// Derive divisibility for implicit row-major strides from static size facts.
 ///
-/// TensorIR dynamic shape divisibility was removed; only static dimensions can
-/// prove factors in implicit row-major strides. Explicit strides do not use
-/// this path; they relay their own TensorIR stride divisibility metadata from
-/// `?{div=N}` in the stride layout string.
+/// Only static dimensions can prove factors in implicit row-major strides.
+/// Explicit strides do not use this path; they relay the divisors of their
+/// `#nv_tensor_ir.mem_layout` strides.
 static SmallVector<int64_t>
 computeRowMajorStrideDivisibility(ArrayRef<int64_t> staticStrides,
                                   ArrayRef<int64_t> staticSizes) {

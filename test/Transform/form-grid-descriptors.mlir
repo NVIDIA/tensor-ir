@@ -23,9 +23,9 @@
 
 func.func @descriptor(
     %input: memref<?x?xf32, strided<[?, 1]>>
-        {nv_tensor_ir.alignment = 16 : i64},
+        {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>},
     %output: memref<?x?xf32, strided<[?, 1]>>
-        {nv_tensor_ir.alignment = 16 : i64}) attributes {
+        {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>}) attributes {
   nv_tensor_ir.bufferized_program,
   tile_size = array<i32: 4, 8>
 } {
@@ -58,9 +58,9 @@ func.func @descriptor(
 
 func.func @logical_offset(
     %input: memref<21xf32>
-        {nv_tensor_ir.alignment = 16 : i64},
+        {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>},
     %output: memref<16xf32>
-        {nv_tensor_ir.alignment = 16 : i64}) attributes {
+        {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>}) attributes {
   nv_tensor_ir.bufferized_program,
   tile_size = array<i32: 4>
 } {
@@ -92,9 +92,9 @@ func.func @logical_offset(
 
 func.func @unchanged_views(
     %input: memref<16xf32>
-        {nv_tensor_ir.alignment = 16 : i64},
+        {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>},
     %output: memref<16xf32>
-        {nv_tensor_ir.alignment = 16 : i64}) attributes {
+        {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>}) attributes {
   nv_tensor_ir.bufferized_program,
   tile_size = array<i32: 4>
 } {

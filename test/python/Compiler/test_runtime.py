@@ -354,9 +354,9 @@ def test_site_initializer_registers_tensor_ir_dialect() -> None:
 _ARTIFACT_TEST_MODULE = """
 module {
   nv_tensor_ir.graph @artifact_test(
-    %a: tensor<8xf32> {nv_tensor_ir.stride = "(1)"},
-    %b: tensor<8xf32> {nv_tensor_ir.stride = "(1)"}
-  ) -> (tensor<8xf32> {nv_tensor_ir.stride = "(1)"}) {
+    %a: tensor<8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>},
+    %b: tensor<8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>}
+  ) -> (tensor<8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>}) {
     %result = add %a, %b : tensor<8xf32>
     results %result : tensor<8xf32>
   }
@@ -543,8 +543,8 @@ def test_analyze_module_generates_candidates(use_options):
 def test_analyze_module_preserves_tile_hints(hint, expected):
     with ir.Context(), ir.Location.unknown():
         source = _ARTIFACT_TEST_MODULE.replace(
-            ') -> (tensor<8xf32> {nv_tensor_ir.stride = "(1)"}) {',
-            ') -> (tensor<8xf32> {nv_tensor_ir.stride = "(1)"}) attributes {'
+            ") -> (tensor<8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>}) {",
+            ") -> (tensor<8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>}) attributes {"
             + hint
             + "} {",
         )

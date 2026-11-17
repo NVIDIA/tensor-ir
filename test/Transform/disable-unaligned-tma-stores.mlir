@@ -29,9 +29,9 @@ nv_tensor_ir.graph @aligned_1d(%arg0: tensor<64xf32>) -> tensor<64xf32> {
 
 // The unit-extent dimension folds into a 65-element (260-byte) run.
 // CHECK-LABEL: nv_tensor_ir.graph @column_vector
-// CHECK-SAME:  -> (tensor<65x1xf32> {nv_tensor_ir.allow_tma = false, nv_tensor_ir.stride = "(1,1)"})
+// CHECK-SAME:  -> (tensor<65x1xf32> {nv_tensor_ir.allow_tma = false, nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1]>})
 nv_tensor_ir.graph @column_vector(
-    %arg0: tensor<65x128xf32>) -> (tensor<65x1xf32> {nv_tensor_ir.stride = "(1,1)"}) {
+    %arg0: tensor<65x128xf32>) -> (tensor<65x1xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1]>}) {
   %0 = reduce(%arg0) <dimensions = [1], reduction_mode = <add>>
       : tensor<65x128xf32> -> tensor<65x1xf32>
   results %0 : tensor<65x1xf32>
@@ -42,10 +42,10 @@ nv_tensor_ir.graph @column_vector(
 // Rows are 16-byte aligned (144 B): partial boundary tiles are clipped
 // exactly by TMA, so TMA stays allowed.
 // CHECK-LABEL: nv_tensor_ir.graph @aligned_2d
-// CHECK-SAME:  -> (tensor<65x36xf32> {nv_tensor_ir.stride = "(36,1)"})
+// CHECK-SAME:  -> (tensor<65x36xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [36, 1]>})
 // CHECK-NOT:   allow_tma
 nv_tensor_ir.graph @aligned_2d(
-    %arg0: tensor<65x36xf32>) -> (tensor<65x36xf32> {nv_tensor_ir.stride = "(36,1)"}) {
+    %arg0: tensor<65x36xf32>) -> (tensor<65x36xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [36, 1]>}) {
   %0 = exp %arg0 : tensor<65x36xf32>
   results %0 : tensor<65x36xf32>
 }
@@ -54,10 +54,10 @@ nv_tensor_ir.graph @aligned_2d(
 
 // Rows fold into one 65 * 4 elements (1040 B) run, which is aligned.
 // CHECK-LABEL: nv_tensor_ir.graph @collapsing_rows_aligned
-// CHECK-SAME:  -> (tensor<65x4xf32> {nv_tensor_ir.stride = "(4,1)"})
+// CHECK-SAME:  -> (tensor<65x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [4, 1]>})
 // CHECK-NOT:   allow_tma
 nv_tensor_ir.graph @collapsing_rows_aligned(
-    %arg0: tensor<65x4xf32>) -> (tensor<65x4xf32> {nv_tensor_ir.stride = "(4,1)"}) {
+    %arg0: tensor<65x4xf32>) -> (tensor<65x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [4, 1]>}) {
   %0 = exp %arg0 : tensor<65x4xf32>
   results %0 : tensor<65x4xf32>
 }
@@ -66,9 +66,9 @@ nv_tensor_ir.graph @collapsing_rows_aligned(
 
 // Padded rows: the rows do not fold (stride 8 != 5), leaving a 20-byte run.
 // CHECK-LABEL: nv_tensor_ir.graph @padded_rows_unaligned_run
-// CHECK-SAME:  -> (tensor<65x5xf32> {nv_tensor_ir.allow_tma = false, nv_tensor_ir.stride = "(8,1)"})
+// CHECK-SAME:  -> (tensor<65x5xf32> {nv_tensor_ir.allow_tma = false, nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>})
 nv_tensor_ir.graph @padded_rows_unaligned_run(
-    %arg0: tensor<65x5xf32>) -> (tensor<65x5xf32> {nv_tensor_ir.stride = "(8,1)"}) {
+    %arg0: tensor<65x5xf32>) -> (tensor<65x5xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}) {
   %0 = exp %arg0 : tensor<65x5xf32>
   results %0 : tensor<65x5xf32>
 }
@@ -110,11 +110,11 @@ nv_tensor_ir.graph @dynamic_leading_aligned_run(%arg0: tensor<?x64xf32>) -> tens
 // A dynamic row stride can only extend the run, so the aligned 32-element
 // (128 B) unit-stride run keeps TMA allowed.
 // CHECK-LABEL: nv_tensor_ir.graph @dynamic_row_stride_aligned_run
-// CHECK-SAME:  -> (tensor<?x32xf32> {nv_tensor_ir.stride = "(?,1)"})
+// CHECK-SAME:  -> (tensor<?x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>})
 // CHECK-NOT:   allow_tma
 nv_tensor_ir.graph @dynamic_row_stride_aligned_run(
-    %arg0: tensor<?x32xf32> {nv_tensor_ir.stride = "(?,1)"})
-    -> (tensor<?x32xf32> {nv_tensor_ir.stride = "(?,1)"}) {
+    %arg0: tensor<?x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>})
+    -> (tensor<?x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>}) {
   %0 = exp %arg0 : tensor<?x32xf32>
   results %0 : tensor<?x32xf32>
 }
@@ -123,9 +123,9 @@ nv_tensor_ir.graph @dynamic_row_stride_aligned_run(
 
 // An explicit `allow_tma = false` is preserved, other attributes untouched.
 // CHECK-LABEL: nv_tensor_ir.graph @already_disabled
-// CHECK-SAME:  -> (tensor<65xf32> {nv_tensor_ir.alignment = 16 : i64, nv_tensor_ir.allow_tma = false})
+// CHECK-SAME:  -> (tensor<65xf32> {nv_tensor_ir.allow_tma = false, nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>})
 nv_tensor_ir.graph @already_disabled(
-    %arg0: tensor<65xf32>) -> (tensor<65xf32> {nv_tensor_ir.allow_tma = false, nv_tensor_ir.alignment = 16 : i64}) {
+    %arg0: tensor<65xf32>) -> (tensor<65xf32> {nv_tensor_ir.allow_tma = false, nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>}) {
   %0 = exp %arg0 : tensor<65xf32>
   results %0 : tensor<65xf32>
 }

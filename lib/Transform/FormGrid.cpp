@@ -337,12 +337,12 @@ static FailureOr<BoundaryAccess> getBoundaryAccess(OpBuilder &builder,
                        : getAsIndexOpFoldResult(builder.getContext(), strides);
   llvm::append_range(access.dynamicValues,
                      decomposeMixedValues(access.strides).second);
-  auto alignment = function.getArgAttrOfType<IntegerAttr>(
-      argument.getArgNumber(), TensorIRDialect::getAlignmentAttrName());
+  auto layout = function.getArgAttrOfType<MemLayoutAttr>(
+      argument.getArgNumber(), TensorIRDialect::getMemLayoutAttrName());
   int64_t elementBytes =
       std::max(1u, type.getElementType().getIntOrFloatBitWidth() / 8);
-  access.alignment =
-      builder.getI64IntegerAttr(alignment ? alignment.getInt() : elementBytes);
+  access.alignment = builder.getI64IntegerAttr(
+      layout ? layout.getAlignment().value_or(elementBytes) : elementBytes);
   auto allowTma = function.getArgAttrOfType<BoolAttr>(
       argument.getArgNumber(), TensorIRDialect::getAllowTMAAttrName());
   access.allowTma = !allowTma || allowTma.getValue();

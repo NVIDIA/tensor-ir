@@ -49,9 +49,9 @@ TEST_P(NativeHostStrategyTest, ExecuteSerializedObjectWithRecordingCallback) {
   auto module = mlir::parseSourceString<mlir::ModuleOp>(R"mlir(
     module @different_module_name {
       nv_tensor_ir.graph @add(
-        %a: tensor<?xf32> {nv_tensor_ir.stride = "(1)"},
-        %b: tensor<?xf32> {nv_tensor_ir.stride = "(1)"}
-      ) -> (tensor<?xf32> {nv_tensor_ir.stride = "(1)"}) {
+        %a: tensor<?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>},
+        %b: tensor<?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>}
+      ) -> (tensor<?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>}) {
         %c = add %a, %b : tensor<?xf32>
         results %c : tensor<?xf32>
       }
@@ -348,9 +348,9 @@ TEST(NativeHostModuleTest, AffineMatmulUsesIndependentDimensionsAndStrides) {
   mlir::MLIRContext context(registry);
   auto module = mlir::parseSourceString<mlir::ModuleOp>(R"mlir(
     nv_tensor_ir.graph @matmul(
-        %a: tensor<?x?xf16> {nv_tensor_ir.stride = "(?,1)"},
-        %b: tensor<?x?xf16> {nv_tensor_ir.stride = "(?,1)"})
-        -> (tensor<?x?xf16> {nv_tensor_ir.stride = "(?,1)"}) {
+        %a: tensor<?x?xf16> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>},
+        %b: tensor<?x?xf16> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>})
+        -> (tensor<?x?xf16> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>}) {
       %result = "nv_tensor_ir.matmul"(%a, %b)
           : (tensor<?x?xf16>, tensor<?x?xf16>) -> tensor<?x?xf16>
       results %result : tensor<?x?xf16>

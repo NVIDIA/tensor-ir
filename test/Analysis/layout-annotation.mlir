@@ -76,9 +76,9 @@ nv_tensor_ir.graph @layout_transpose_add(%arg0: tensor<8x8xf32>) -> tensor<8x8xf
 // CHECK-SAME: #nv_tensor_ir.tensor_source<0, 0, "(64,32):(32,1)">
 // CHECK-SAME: #nv_tensor_ir.tensor_source<1, 0, "(64,32):(1,64)">
 nv_tensor_ir.graph @layout_a_plus_transpose_b_row_major(
-    %arg0: tensor<64x32xf32> {nv_tensor_ir.stride = "(32,1)"},
-    %arg1: tensor<32x64xf32> {nv_tensor_ir.stride = "(64,1)"}) ->
-    (tensor<64x32xf32> {nv_tensor_ir.stride = "(32,1)"}) {
+    %arg0: tensor<64x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [32, 1]>},
+    %arg1: tensor<32x64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [64, 1]>}) ->
+    (tensor<64x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [32, 1]>}) {
   %t = transpose %arg1 permutation = [1, 0] : tensor<32x64xf32> -> tensor<64x32xf32>
   %add = add %arg0, %t : tensor<64x32xf32>
   results %add : tensor<64x32xf32>

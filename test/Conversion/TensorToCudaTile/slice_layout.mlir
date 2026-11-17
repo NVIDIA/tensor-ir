@@ -29,7 +29,7 @@ nv_tensor_ir.graph @slice_reshape_row_major_output(
 // CHECK-SAME: (%[[ARG0:.+]]: tile<ptr<f32>>, %[[OUT:.+]]: tile<ptr<f32>>)
 nv_tensor_ir.graph @slice_reshape_col_major_output(
     %arg0: tensor<1024xf32>)
-    -> (tensor<16x16xf32> {nv_tensor_ir.stride = "(1,16)"})
+    -> (tensor<16x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 16]>})
     attributes {tile_size = array<i32: 16, 2>} {
   // Slice offsets use the pipeline's i32 index type.
   // CHECK-DAG: %[[C768:.+]] = constant <i32: 768> : tile<i32>

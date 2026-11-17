@@ -695,10 +695,11 @@ emitTensorIRCheckSupportEntries(RewriterBase &b, ModuleOp module,
     for (auto [index, operand] : llvm::enumerate(operands)) {
       emitter.beginOperand(index);
       ArgLayoutV1Reader arg(b, loc, layout, args, static_cast<int32_t>(index));
-      IntegerAttr alignment = entrypoint.getArgAttrOfType<IntegerAttr>(
-          index + 1, TensorIRDialect::getAlignmentAttrName());
-      emitOperandCriteria(emitter, arg, operand,
-                          alignment ? alignment.getInt() : 1);
+      auto layout = entrypoint.getArgAttrOfType<MemLayoutAttr>(
+          index + 1, TensorIRDialect::getMemLayoutAttrName());
+      std::optional<int64_t> alignment =
+          layout ? layout.getAlignment() : std::nullopt;
+      emitOperandCriteria(emitter, arg, operand, alignment.value_or(1));
     }
     cf::BranchOp::create(b, loc, supported);
     checkSymbols.push_back(EntrypointMetadataAttr::get(

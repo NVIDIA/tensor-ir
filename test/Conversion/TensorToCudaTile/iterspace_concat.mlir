@@ -119,10 +119,10 @@ nv_tensor_ir.graph @test_concat_across_rows(
 // CHECK: %[[OUT_PVIEW:.*]] = make_partition_view %[[OUT_VIEW]]
 // CHECK: store_view_tko weak %[[RESULT]], %[[OUT_PVIEW]][%[[ZERO]], %[[BLOCK]], %[[ZERO]]]
 nv_tensor_ir.graph @test_concat_3way(
-    %arg0: tensor<32x32xf32> {nv_tensor_ir.stride = "(1,32)"},
-    %arg1: tensor<32x48xf32> {nv_tensor_ir.stride = "(1,32)"},
-    %arg2: tensor<32x64xf32> {nv_tensor_ir.stride = "(1,32)"}
-    ) -> (tensor<32x144xf32> {nv_tensor_ir.stride = "(1,32)"})
+    %arg0: tensor<32x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>},
+    %arg1: tensor<32x48xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>},
+    %arg2: tensor<32x64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>}
+    ) -> (tensor<32x144xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>})
     attributes {tile_size = array<i32: 32, 1, 16>} {
   %out = concatenate %arg0, %arg1, %arg2 dimension = 1
     : (tensor<32x32xf32>,
@@ -177,11 +177,11 @@ nv_tensor_ir.graph @test_concat_3way(
 // CHECK: %[[OUT_PVIEW:.*]] = make_partition_view %[[OUT_VIEW]]
 // CHECK: store_view_tko weak %[[RESULT]], %[[OUT_PVIEW]][%[[ZERO]], %[[BLOCK]], %[[ZERO]]]
 nv_tensor_ir.graph @test_concat_nested(
-    %arg0: tensor<32x32xf32> {nv_tensor_ir.stride = "(1,32)"},
-    %arg1: tensor<32x48xf32> {nv_tensor_ir.stride = "(1,32)"},
-    %arg2: tensor<32x64xf32> {nv_tensor_ir.stride = "(1,32)"},
-    %arg3: tensor<32x80xf32> {nv_tensor_ir.stride = "(1,32)"}
-    ) -> (tensor<32x224xf32> {nv_tensor_ir.stride = "(1,32)"})
+    %arg0: tensor<32x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>},
+    %arg1: tensor<32x48xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>},
+    %arg2: tensor<32x64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>},
+    %arg3: tensor<32x80xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>}
+    ) -> (tensor<32x224xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>})
     attributes {tile_size = array<i32: 32, 1, 16>} {
   %lhs = concatenate %arg0, %arg1 dimension = 1
     : (tensor<32x32xf32>,
@@ -225,9 +225,9 @@ nv_tensor_ir.graph @test_concat_nested(
 // CHECK: %[[OUT_PVIEW:.*]] = make_partition_view %[[OUT_VIEW]]
 // CHECK: store_view_tko weak %[[RESULT]], %[[OUT_PVIEW]][%[[ZERO]], %[[SEL]], %[[COL]]]
 nv_tensor_ir.graph @test_concat_transpose_col_major(
-    %arg0: tensor<8x8xf32> {nv_tensor_ir.stride = "(1,8)"},
-    %arg1: tensor<8x8xf32> {nv_tensor_ir.stride = "(1,8)"}
-    ) -> (tensor<8x16xf32> {nv_tensor_ir.stride = "(1,8)"})
+    %arg0: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 8]>},
+    %arg1: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 8]>}
+    ) -> (tensor<8x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 8]>})
     attributes {tile_size = array<i32: 8, 1, 1>} {
   %tr = transpose %arg0 permutation = [1, 0]
     : tensor<8x8xf32> -> tensor<8x8xf32>
@@ -274,8 +274,8 @@ nv_tensor_ir.graph @test_concat_transpose_col_major(
 // CHECK:       }
 // CHECK:       store_view_tko weak %[[RESULT]], %{{.*}}[%[[BLOCK]]] optimization_hints = <default = {allow_tma = false}>
 nv_tensor_ir.graph @fused_concatenate(
-    %arg0: tensor<20xf32> {nv_tensor_ir.stride = "(1)"}
-    ) -> (tensor<22xf32> {nv_tensor_ir.stride = "(1)"})
+    %arg0: tensor<20xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>}
+    ) -> (tensor<22xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>})
     attributes {tile_size = array<i32: 1>} {
   %s0 = slice %arg0 starts = [19] limits = [20] strides = [1] : tensor<20xf32> -> tensor<1xf32>
   %c0 = nv_tensor_ir.constant dense<-0.59> : tensor<1xf32>
@@ -325,10 +325,10 @@ nv_tensor_ir.graph @fused_concatenate(
 // CHECK:       %[[OUT_PVIEW:.*]] = make_partition_view %[[OUT_VIEW]]
 // CHECK:       store_view_tko weak %[[RESULT]], %[[OUT_PVIEW]][%[[ZERO]], %[[SEL]], %[[COL]]] optimization_hints = <default = {allow_tma = false}>
 nv_tensor_ir.graph @pruned_concatenate(
-    %in0: tensor<8x2xf32> {nv_tensor_ir.stride = "(2,1)"},
-    %in1: tensor<8x4xf32> {nv_tensor_ir.stride = "(4,1)"},
-    %in2: tensor<8x8xf32> {nv_tensor_ir.stride = "(8,1)"}
-    ) -> (tensor<8x10xf32> {nv_tensor_ir.stride = "(10,1)"})
+    %in0: tensor<8x2xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [2, 1]>},
+    %in1: tensor<8x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [4, 1]>},
+    %in2: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}
+    ) -> (tensor<8x10xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [10, 1]>})
     attributes {tile_size = array<i32: 8, 1, 1>} {
   %concat = concatenate %in0, %in1, %in2 dimension = 1
     : (tensor<8x2xf32>,
@@ -375,9 +375,9 @@ nv_tensor_ir.graph @pruned_concatenate(
 // CHECK:       %[[OUT_PVIEW:.*]] = make_partition_view %[[OUT_VIEW]]
 // CHECK:       store_view_tko weak %[[RESULT]], %[[OUT_PVIEW]][%[[ZERO]], %[[SEL]], %[[COL]]] optimization_hints = <default = {allow_tma = false}>
 nv_tensor_ir.graph @self_ref_pruned_concatenate(
-    %arg0: tensor<8x2xf32> {nv_tensor_ir.stride = "(2,1)"},
-    %arg1: tensor<8x8xf32> {nv_tensor_ir.stride = "(8,1)"}
-    ) -> (tensor<8x10xf32> {nv_tensor_ir.stride = "(10,1)"})
+    %arg0: tensor<8x2xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [2, 1]>},
+    %arg1: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}
+    ) -> (tensor<8x10xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [10, 1]>})
     attributes {tile_size = array<i32: 8, 1, 1>} {
   %c = nv_tensor_ir.constant dense<0.5> : tensor<8x2xf32>
   %v = add %arg0, %c : tensor<8x2xf32>

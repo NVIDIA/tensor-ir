@@ -10,7 +10,7 @@
 // CHECK: %[[VIEW:.*]] = memref.reinterpret_cast %[[INPUT]] to offset: [2], sizes: [4], strides: [1]
 // CHECK: nv_tensor_ir.load %[[VIEW]] tile_indices [{{.*}}], alignment 1 :
 nv_tensor_ir.graph @fp4_offset_two_is_one_byte(
-    %input: tensor<8xf4E2M1FN> {nv_tensor_ir.alignment = 16 : i64})
+    %input: tensor<8xf4E2M1FN> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>})
     -> tensor<4xf4E2M1FN> {
   %slice = slice %input starts = [2] limits = [6] strides = [1]
       : tensor<8xf4E2M1FN> -> tensor<4xf4E2M1FN>
@@ -25,7 +25,7 @@ nv_tensor_ir.graph @fp4_offset_two_is_one_byte(
 // CHECK: %[[VIEW:.*]] = memref.reinterpret_cast %[[INPUT]] to offset: [4], sizes: [4], strides: [1]
 // CHECK: nv_tensor_ir.load %[[VIEW]] tile_indices [{{.*}}], alignment 2 :
 nv_tensor_ir.graph @fp4_offset_four_is_two_bytes(
-    %input: tensor<8xf4E2M1FN> {nv_tensor_ir.alignment = 16 : i64})
+    %input: tensor<8xf4E2M1FN> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>})
     -> tensor<4xf4E2M1FN> {
   %slice = slice %input starts = [4] limits = [8] strides = [1]
       : tensor<8xf4E2M1FN> -> tensor<4xf4E2M1FN>
@@ -42,7 +42,7 @@ nv_tensor_ir.graph @fp4_offset_four_is_two_bytes(
 // CHECK: %[[VIEW:.*]] = memref.reinterpret_cast %[[INPUT]] to offset: [1], sizes: [4], strides: [1]
 // CHECK: nv_tensor_ir.load %[[VIEW]] tile_indices [{{.*}}], alignment 1 :
 nv_tensor_ir.graph @fp4_offset_one_has_no_byte_alignment(
-    %input: tensor<8xf4E2M1FN> {nv_tensor_ir.alignment = 16 : i64})
+    %input: tensor<8xf4E2M1FN> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>})
     -> tensor<4xf4E2M1FN> {
   %slice = slice %input starts = [1] limits = [5] strides = [1]
       : tensor<8xf4E2M1FN> -> tensor<4xf4E2M1FN>

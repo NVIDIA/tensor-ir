@@ -12,9 +12,9 @@
 // VIEWS-SAME: #nv_tensor_ir.tensor_source<1, 0, "(64,16):(16,1)">
 // VIEWS-SAME: #nv_tensor_ir.tensor_source<2, 0, "(64,16):(1,0)">
 nv_tensor_ir.graph @rmsnorm_auto_tile(
-    %x: tensor<64x16xf32> {nv_tensor_ir.stride = "(16,1)"}
-    ) -> (tensor<64x16xf32> {nv_tensor_ir.stride = "(16,1)"},
-          tensor<64x1xf32> {nv_tensor_ir.stride = "(1,1)"}) {
+    %x: tensor<64x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>}
+    ) -> (tensor<64x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>},
+          tensor<64x1xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1]>}) {
   %sq = mul %x, %x : tensor<64x16xf32>
   %sum = reduce(%sq)<dimensions = [1], reduction_mode = <add>>
       : tensor<64x16xf32> -> tensor<64x1xf32>
@@ -29,9 +29,9 @@ nv_tensor_ir.graph @rmsnorm_auto_tile(
 // CHECK-LABEL: nv_tensor_ir.graph @rmsnorm_large_auto_tile
 // CHECK-SAME: attributes {tile_size = array<i32: 1, 512>}
 nv_tensor_ir.graph @rmsnorm_large_auto_tile(
-    %x: tensor<8x512xf32> {nv_tensor_ir.stride = "(512,1)"}
-    ) -> (tensor<8x512xf32> {nv_tensor_ir.stride = "(512,1)"},
-          tensor<8x1xf32> {nv_tensor_ir.stride = "(1,1)"}) {
+    %x: tensor<8x512xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [512, 1]>}
+    ) -> (tensor<8x512xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [512, 1]>},
+          tensor<8x1xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1]>}) {
   %sq = mul %x, %x : tensor<8x512xf32>
   %sum = reduce(%sq)<dimensions = [1], reduction_mode = <add>>
       : tensor<8x512xf32> -> tensor<8x1xf32>
@@ -46,9 +46,9 @@ nv_tensor_ir.graph @rmsnorm_large_auto_tile(
 // CHECK-LABEL: nv_tensor_ir.graph @rmsnorm_non_power_of_two_auto_tile
 // CHECK-SAME: attributes {tile_size = array<i32: 1, 1024>}
 nv_tensor_ir.graph @rmsnorm_non_power_of_two_auto_tile(
-    %x: tensor<64x640xf32> {nv_tensor_ir.stride = "(640,1)"}
-    ) -> (tensor<64x640xf32> {nv_tensor_ir.stride = "(640,1)"},
-          tensor<64x1xf32> {nv_tensor_ir.stride = "(1,1)"}) {
+    %x: tensor<64x640xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [640, 1]>}
+    ) -> (tensor<64x640xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [640, 1]>},
+          tensor<64x1xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1]>}) {
   %sq = mul %x, %x : tensor<64x640xf32>
   %sum = reduce(%sq)<dimensions = [1], reduction_mode = <add>>
       : tensor<64x640xf32> -> tensor<64x1xf32>

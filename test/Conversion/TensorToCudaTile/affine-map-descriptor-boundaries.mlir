@@ -93,7 +93,7 @@ nv_tensor_ir.graph @divisibility_saturation(
 // DESC:       make_tensor_view %[[IN_PTR]], shape = [%[[IN_M_BOUND]], %[[IN_N_BOUND]]], strides = [%[[IN_STRIDE0_FINAL]], 1]
 nv_tensor_ir.graph @explicit_stride_divisibility(
     %in: tensor<?x?xf32> {
-      nv_tensor_ir.stride = "(? { div = 8 }, 1)"
+      nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?< div = 8 >, 1]>
     }
 ) -> tensor<?x?xf32> {
     %relu_fwd = relu_fwd %in : tensor<?x?xf32>
@@ -201,7 +201,7 @@ nv_tensor_ir.graph @capped_reduction(%input: tensor<2x2xf32>)
 // FP4: %[[BROADCAST:.*]] = broadcast %[[INPUT]] : tile<16x1xf4E2M1FN> -> tile<16x8xf4E2M1FN>
 // FP4: ftof %[[BROADCAST]] : tile<16x8xf4E2M1FN> -> tile<16x8xf32>
 nv_tensor_ir.graph @fp4_broadcast(
-    %input: tensor<16x1xf4E2M1FN> {nv_tensor_ir.stride = "(1,2)"})
+    %input: tensor<16x1xf4E2M1FN> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 2]>})
     -> tensor<16x8xf32> {
   %tile = broadcast %input : tensor<16x1xf4E2M1FN> -> tensor<16x8xf4E2M1FN>
   %result = convert %tile : tensor<16x8xf4E2M1FN> -> tensor<16x8xf32>

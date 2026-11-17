@@ -34,13 +34,13 @@ def _compile(source, tile_sizes=(8,)):
 def _add_graph(element_type, extent, alignment=None):
     """A kernel adding two 1-D tensors of the given element type; `alignment`
     is the byte alignment the first operand's data pointer must have."""
-    align = f", nv_tensor_ir.alignment = {alignment} : i64" if alignment else ""
+    align = f", alignment = {alignment}" if alignment else ""
     return f"""
     module @module_name {{
       nv_tensor_ir.graph @add(
-        %a: tensor<{extent}x{element_type}> {{nv_tensor_ir.stride = "(1)"{align}}},
-        %b: tensor<{extent}x{element_type}> {{nv_tensor_ir.stride = "(1)"}}
-      ) -> (tensor<{extent}x{element_type}> {{nv_tensor_ir.stride = "(1)"}}) {{
+        %a: tensor<{extent}x{element_type}> {{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]{align}>}},
+        %b: tensor<{extent}x{element_type}> {{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>}}
+      ) -> (tensor<{extent}x{element_type}> {{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>}}) {{
         %c = add %a, %b : tensor<{extent}x{element_type}>
         results %c : tensor<{extent}x{element_type}>
       }}
@@ -50,7 +50,11 @@ def _add_graph(element_type, extent, alignment=None):
 
 def _add2d_graph(shape, stride=None):
     """A kernel adding two f32 matrices; no `stride` means the identity layout."""
-    attr = f' {{nv_tensor_ir.stride = "{stride}"}}' if stride else ""
+    attr = (
+        f" {{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = {stride}>}}"
+        if stride
+        else ""
+    )
     ty = f"tensor<{shape}xf32>"
     return f"""
     module @module_name {{
@@ -65,7 +69,7 @@ def _add2d_graph(shape, stride=None):
 def _transposed_graph():
     """A kernel adding two 16x16 matrices stored column-major."""
     ty = "tensor<16x16xf32>"
-    attr = ' {nv_tensor_ir.stride = "(1,16)"}'
+    attr = " {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 16]>}"
     return f"""
     module @module_name {{
       nv_tensor_ir.graph @add2d(%a: {ty}{attr}, %b: {ty}{attr}) -> ({ty}{attr}) {{
@@ -136,7 +140,7 @@ def test_check_support_needs_no_device_code():
 
 
 def test_load_selects_an_entrypoint_by_graph_name():
-    ty = 'tensor<16xf32> {nv_tensor_ir.stride = "(1)"}'
+    ty = "tensor<16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>}"
     source = f"""
     module @module_name {{
       nv_tensor_ir.graph @negate(%a: {ty}) -> ({ty}) {{
@@ -222,7 +226,7 @@ def test_check_support_checks_non_default_strides():
 # A singleton dimension never advances the address, so its stride may differ
 # from the compiled layout and the kernel still applies.
 def test_check_support_exempts_singleton_dim_strides():
-    with _loaded(_add2d_graph("1x16", "(16,1)")) as kernel:
+    with _loaded(_add2d_graph("1x16", "[16, 1]")) as kernel:
         out = [_f32(1, 16) for _ in range(2)]
         # Shape (1,16) with stride (64,1); the kernel was compiled for (16,1).
         assert kernel.check_support(_f32(1, 64)[:, :16], *out)
@@ -231,7 +235,7 @@ def test_check_support_exempts_singleton_dim_strides():
 # Being a singleton is a run-time fact: a dynamic extent arriving as 1 leaves
 # its stride just as unobservable.
 def test_check_support_exempts_singleton_stride_of_a_dynamic_dimension():
-    with _loaded(_add2d_graph("?x16", "(16,1)"), tile_sizes=(1, 8)) as kernel:
+    with _loaded(_add2d_graph("?x16", "[16, 1]"), tile_sizes=(1, 8)) as kernel:
         # Extent 1: the stride (64,1) is unobservable.
         out = [_f32(1, 16) for _ in range(2)]
         assert kernel.check_support(_f32(1, 64)[:, :16], *out)
@@ -273,8 +277,8 @@ def _widen_graph(element_type):
     return f"""
     module @module_name {{
       nv_tensor_ir.graph @widen(
-        %a: tensor<16x{element_type}> {{nv_tensor_ir.stride = "(1)"}}
-      ) -> (tensor<16xf32> {{nv_tensor_ir.stride = "(1)"}}) {{
+        %a: tensor<16x{element_type}> {{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>}}
+      ) -> (tensor<16xf32> {{nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>}}) {{
         %c = convert %a : tensor<16x{element_type}> -> tensor<16xf32>
         results %c : tensor<16xf32>
       }}
@@ -421,7 +425,7 @@ def test_check_support_rejects_an_fp4_scalar():
 _SCALAR_SOURCE = """
 module {
   nv_tensor_ir.graph @splat(%s: f32)
-      -> (tensor<8xf32> {nv_tensor_ir.stride = "(1)"}) {
+      -> (tensor<8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>}) {
     %v = splat %s : tensor<8xf32>
     results %v : tensor<8xf32>
   }

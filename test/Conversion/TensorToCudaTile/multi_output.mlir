@@ -19,10 +19,10 @@
 // CHECK: %[[S_PART:.+]] = make_partition_view %[[S_VIEW]]
 // CHECK: store_view_tko weak %[[COMPACT]], %[[S_PART]][%[[ROW]], %[[ZERO]]] : tile<32x1xf32>
 nv_tensor_ir.graph @rmsnorm_fwd_train(
-    %x: tensor<64x16xf32> {nv_tensor_ir.stride = "(16,1)"},
-    %scale: tensor<16xf32> {nv_tensor_ir.stride = "(1)"}
-    ) -> (tensor<64x16xf32> {nv_tensor_ir.stride = "(16,1)"},
-          tensor<64x1xf32> {nv_tensor_ir.stride = "(1,1)"})
+    %x: tensor<64x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>},
+    %scale: tensor<16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>}
+    ) -> (tensor<64x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>},
+          tensor<64x1xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1]>})
     attributes {tile_size = array<i32: 32, 16>} {
   %sq = mul %x, %x : tensor<64x16xf32>
   %sum = reduce(%sq)<dimensions = [1], reduction_mode = <add>>
@@ -56,10 +56,10 @@ nv_tensor_ir.graph @rmsnorm_fwd_train(
 // CHECK: %[[RY_PART:.+]] = make_partition_view %[[RY_VIEW]]
 // CHECK: store_view_tko weak %[[RY_RESULT]], %[[RY_PART]][%[[ROW]], %[[ZERO]]] : tile<32x16xf32>
 nv_tensor_ir.graph @rmsnorm_fwd_train_reversed(
-    %x: tensor<64x16xf32> {nv_tensor_ir.stride = "(16,1)"},
-    %scale: tensor<16xf32> {nv_tensor_ir.stride = "(1)"}
-    ) -> (tensor<64x1xf32> {nv_tensor_ir.stride = "(1,1)"},
-          tensor<64x16xf32> {nv_tensor_ir.stride = "(16,1)"})
+    %x: tensor<64x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>},
+    %scale: tensor<16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>}
+    ) -> (tensor<64x1xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1]>},
+          tensor<64x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>})
     attributes {tile_size = array<i32: 32, 16>} {
   %sq = mul %x, %x : tensor<64x16xf32>
   %sum = reduce(%sq)<dimensions = [1], reduction_mode = <add>>
@@ -96,10 +96,10 @@ nv_tensor_ir.graph @rmsnorm_fwd_train_reversed(
 // CHECK: store_view_tko weak %[[COMPACT]], %[[TR_PART]][%[[ROW]], %[[ZERO]]] : tile<32x1xf32>
 // CHECK-NOT: = transpose
 nv_tensor_ir.graph @rmsnorm_fwd_train_transposed_statistic(
-    %x: tensor<64x16xf32> {nv_tensor_ir.stride = "(16,1)"},
-    %scale: tensor<16xf32> {nv_tensor_ir.stride = "(1)"}
-    ) -> (tensor<64x16xf32> {nv_tensor_ir.stride = "(16,1)"},
-          tensor<1x64xf32> {nv_tensor_ir.stride = "(1,1)"})
+    %x: tensor<64x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>},
+    %scale: tensor<16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>}
+    ) -> (tensor<64x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>},
+          tensor<1x64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1]>})
     attributes {tile_size = array<i32: 32, 16>} {
   %sq = mul %x, %x : tensor<64x16xf32>
   %sum = reduce(%sq)<dimensions = [1], reduction_mode = <add>>
@@ -133,9 +133,9 @@ nv_tensor_ir.graph @rmsnorm_fwd_train_transposed_statistic(
 // CHECK: store_view_tko weak %[[REV_Y_RESULT]], %[[REV_Y_PART]][%[[REV_ROW]], %[[REV_ZERO]]] : tile<32x16xf32>
 // CHECK-NOT: = transpose
 nv_tensor_ir.graph @transposed_statistic_reversed(
-    %x: tensor<64x16xf32> {nv_tensor_ir.stride = "(16,1)"}
-    ) -> (tensor<1x64xf32> {nv_tensor_ir.stride = "(1,1)"},
-          tensor<64x16xf32> {nv_tensor_ir.stride = "(16,1)"})
+    %x: tensor<64x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>}
+    ) -> (tensor<1x64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1]>},
+          tensor<64x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>})
     attributes {tile_size = array<i32: 32, 16>} {
   %sum = reduce(%x)<dimensions = [1], reduction_mode = <add>>
       : tensor<64x16xf32> -> tensor<64x1xf32>
@@ -166,9 +166,9 @@ nv_tensor_ir.graph @transposed_statistic_reversed(
 // CHECK: store_view_tko weak %[[EQ_COMPACT]], %[[EQ_PART]][%[[EQ_ROW]], %[[EQ_ZERO]]] : tile<8x1xf32>
 // CHECK-NOT: = transpose
 nv_tensor_ir.graph @transposed_statistic_equal_extents(
-    %x: tensor<16x16xf32> {nv_tensor_ir.stride = "(16,1)"}
-    ) -> (tensor<16x16xf32> {nv_tensor_ir.stride = "(16,1)"},
-          tensor<1x16xf32> {nv_tensor_ir.stride = "(1,1)"})
+    %x: tensor<16x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>}
+    ) -> (tensor<16x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>},
+          tensor<1x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1]>})
     attributes {tile_size = array<i32: 8, 16>} {
   %sum = reduce(%x)<dimensions = [1], reduction_mode = <add>>
       : tensor<16x16xf32> -> tensor<16x1xf32>
@@ -198,9 +198,9 @@ nv_tensor_ir.graph @transposed_statistic_equal_extents(
 // CHECK: %[[ER_PART:.+]] = make_partition_view %[[EQ_RESHAPE_VIEW]]
 // CHECK: store_view_tko weak %[[EQ_RESHAPE_COMPACT]], %[[ER_PART]][%[[EQ_RESHAPE_ROW]], %[[EQ_RESHAPE_ZERO]]] : tile<8x1xf32>
 nv_tensor_ir.graph @reshaped_statistic_equal_extents(
-    %x: tensor<16x16xf32> {nv_tensor_ir.stride = "(16,1)"}
-    ) -> (tensor<16x16xf32> {nv_tensor_ir.stride = "(16,1)"},
-          tensor<1x16xf32> {nv_tensor_ir.stride = "(1,1)"})
+    %x: tensor<16x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>}
+    ) -> (tensor<16x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>},
+          tensor<1x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1]>})
     attributes {tile_size = array<i32: 8, 16>} {
   %sum = reduce(%x)<dimensions = [1], reduction_mode = <add>>
       : tensor<16x16xf32> -> tensor<16x1xf32>
@@ -229,9 +229,9 @@ nv_tensor_ir.graph @reshaped_statistic_equal_extents(
 // CHECK: store_view_tko weak %[[TR3_COMPACT]], %[[TR3_S_PART]][%[[TR3_ZERO]], %[[TR3_ZERO]], %[[TR3_ZERO]]] : tile<4x1x16xf32>
 // CHECK-NOT: = transpose
 nv_tensor_ir.graph @transposed_statistic_3d(
-    %x: tensor<4x8x16xf32> {nv_tensor_ir.stride = "(128,16,1)"}
-    ) -> (tensor<4x8x16xf32> {nv_tensor_ir.stride = "(128,16,1)"},
-          tensor<16x4x1xf32> {nv_tensor_ir.stride = "(4,1,1)"})
+    %x: tensor<4x8x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [128, 16, 1]>}
+    ) -> (tensor<4x8x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [128, 16, 1]>},
+          tensor<16x4x1xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [4, 1, 1]>})
     attributes {tile_size = array<i32: 4, 8, 16>} {
   %y = abs %x : tensor<4x8x16xf32>
   %sum = reduce(%x)<dimensions = [1], reduction_mode = <add>>
@@ -261,9 +261,9 @@ nv_tensor_ir.graph @transposed_statistic_3d(
 // CHECK: %[[LOOP_S_PART:.+]] = make_partition_view %[[LOOP_S_VIEW]]
 // CHECK: store_view_tko weak %[[COMPACT]], %[[LOOP_S_PART]][%[[ROW]], %[[ZERO]]] : tile<1x1xf32>
 nv_tensor_ir.graph @rmsnorm_fwd_looped_reduction(
-    %x: tensor<8x512xf32> {nv_tensor_ir.stride = "(512,1)"}
-    ) -> (tensor<8x512xf32> {nv_tensor_ir.stride = "(512,1)"},
-          tensor<8x1xf32> {nv_tensor_ir.stride = "(1,1)"})
+    %x: tensor<8x512xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [512, 1]>}
+    ) -> (tensor<8x512xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [512, 1]>},
+          tensor<8x1xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1]>})
     attributes {tile_size = array<i32: 1, 512>} {
   %sq = mul %x, %x : tensor<8x512xf32>
   %sum = reduce(%sq)<dimensions = [1], reduction_mode = <add>>
@@ -291,9 +291,9 @@ nv_tensor_ir.graph @rmsnorm_fwd_looped_reduction(
 // CHECK: %[[B1_P_PART:.+]] = make_partition_view %[[B1_P_VIEW]]
 // CHECK: store_view_tko weak %[[PARTIAL]], %[[B1_P_PART]][%[[ROW]], %[[ZERO]], %[[ZERO]]] : tile<1x1x16xf32>
 nv_tensor_ir.graph @rmsnorm_bwd_kernel1(
-    %x: tensor<4x8x16xf32> {nv_tensor_ir.stride = "(128,16,1)"}
-    ) -> (tensor<4x8x16xf32> {nv_tensor_ir.stride = "(128,16,1)"},
-          tensor<4x1x16xf32> {nv_tensor_ir.stride = "(16,16,1)"})
+    %x: tensor<4x8x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [128, 16, 1]>}
+    ) -> (tensor<4x8x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [128, 16, 1]>},
+          tensor<4x1x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 16, 1]>})
     attributes {tile_size = array<i32: 1, 8, 16>} {
   %dx = neg %x : tensor<4x8x16xf32>
   %partial = reduce(%x)<dimensions = [1], reduction_mode = <add>>
@@ -314,8 +314,8 @@ nv_tensor_ir.graph @rmsnorm_bwd_kernel1(
 // CHECK: %[[DSCALE_PART:.+]] = make_partition_view %[[DSCALE_VIEW]]
 // CHECK: store_view_tko weak %[[REDUCE]], %[[DSCALE_PART]][%[[ZERO]]] : tile<16xf32>
 nv_tensor_ir.graph @rmsnorm_bwd_kernel2(
-    %partial: tensor<4x16xf32> {nv_tensor_ir.stride = "(16,1)"}
-    ) -> (tensor<1x16xf32> {nv_tensor_ir.stride = "(16,1)"})
+    %partial: tensor<4x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>}
+    ) -> (tensor<1x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>})
     attributes {tile_size = array<i32: 16>} {
   %dscale = reduce(%partial)<dimensions = [0], reduction_mode = <add>>
       : tensor<4x16xf32> -> tensor<1x16xf32>
@@ -349,11 +349,11 @@ nv_tensor_ir.graph @rmsnorm_bwd_kernel2(
 // CHECK: %[[LN_INV_PART:.+]] = make_partition_view %[[LN_INV_VIEW]]
 // CHECK: store_view_tko weak %[[LN_INV]], %[[LN_INV_PART]][%[[ROW]], %[[ZERO]]] : tile<32x1xf32>
 nv_tensor_ir.graph @layernorm_fwd_train(
-    %x: tensor<64x16xf32> {nv_tensor_ir.stride = "(16,1)"},
-    %xx: tensor<64x16xf32> {nv_tensor_ir.stride = "(16,1)"}
-    ) -> (tensor<64x16xf32> {nv_tensor_ir.stride = "(16,1)"},
-          tensor<64x1xf32> {nv_tensor_ir.stride = "(1,1)"},
-          tensor<64x1xf32> {nv_tensor_ir.stride = "(1,1)"})
+    %x: tensor<64x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>},
+    %xx: tensor<64x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>}
+    ) -> (tensor<64x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>},
+          tensor<64x1xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1]>},
+          tensor<64x1xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1]>})
     attributes {tile_size = array<i32: 32, 16>} {
   %sum, %sumsq = reduce_ud(%x, %xx)
       <dimensions = [1], identity = [0.0 : f32, 0.0 : f32]>
@@ -398,11 +398,11 @@ nv_tensor_ir.graph @layernorm_fwd_train(
 // CHECK: %[[LNB_PB_PART:.+]] = make_partition_view %[[LNB_PB_VIEW]]
 // CHECK: store_view_tko weak %[[LNB_PB]], %[[LNB_PB_PART]][%[[ROW]], %[[ZERO]], %[[ZERO]]] : tile<1x1x16xf32>
 nv_tensor_ir.graph @layernorm_bwd_kernel1(
-    %x: tensor<4x8x16xf32> {nv_tensor_ir.stride = "(128,16,1)"},
-    %dy: tensor<4x8x16xf32> {nv_tensor_ir.stride = "(128,16,1)"}
-    ) -> (tensor<4x8x16xf32> {nv_tensor_ir.stride = "(128,16,1)"},
-          tensor<4x1x16xf32> {nv_tensor_ir.stride = "(16,16,1)"},
-          tensor<4x1x16xf32> {nv_tensor_ir.stride = "(16,16,1)"})
+    %x: tensor<4x8x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [128, 16, 1]>},
+    %dy: tensor<4x8x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [128, 16, 1]>}
+    ) -> (tensor<4x8x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [128, 16, 1]>},
+          tensor<4x1x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 16, 1]>},
+          tensor<4x1x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 16, 1]>})
     attributes {tile_size = array<i32: 1, 8, 16>} {
   %dx = sub %x, %dy : tensor<4x8x16xf32>
   %partial_scale, %partial_bias = reduce_ud(%x, %dy)
@@ -440,10 +440,10 @@ nv_tensor_ir.graph @layernorm_bwd_kernel1(
 // CHECK: %[[BIAS_PART:.+]] = make_partition_view %[[BIAS_VIEW]]
 // CHECK: store_view_tko weak %[[BIAS_SLICE]], %[[BIAS_PART]][%[[ZERO]], %[[ZERO]]] : tile<1x16xf32>
 nv_tensor_ir.graph @layernorm_bwd_kernel2(
-    %partial_scale: tensor<4x16xf32> {nv_tensor_ir.stride = "(16,1)"},
-    %partial_bias: tensor<4x16xf32> {nv_tensor_ir.stride = "(16,1)"}
-    ) -> (tensor<1x16xf32> {nv_tensor_ir.stride = "(16,1)"},
-          tensor<1x16xf32> {nv_tensor_ir.stride = "(16,1)"})
+    %partial_scale: tensor<4x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>},
+    %partial_bias: tensor<4x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>}
+    ) -> (tensor<1x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>},
+          tensor<1x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>})
     attributes {tile_size = array<i32: 4, 16>} {
   %dscale, %dbias = reduce_ud(%partial_scale, %partial_bias)
       <dimensions = [0], identity = [0.0 : f32, 0.0 : f32]>
@@ -477,9 +477,9 @@ nv_tensor_ir.graph @layernorm_bwd_kernel2(
 // CHECK: store_view_tko weak %[[SQ_TILE]], %[[SQ_T_PART]][%[[SQ_ZERO]], %[[SQ_ZERO]]]
 // CHECK-NOT: = transpose
 nv_tensor_ir.graph @square_original_and_transpose(
-    %x: tensor<8x8xf32> {nv_tensor_ir.stride = "(8,1)"}
-    ) -> (tensor<8x8xf32> {nv_tensor_ir.stride = "(8,1)"},
-          tensor<8x8xf32> {nv_tensor_ir.stride = "(8,1)"})
+    %x: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}
+    ) -> (tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>},
+          tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>})
     attributes {tile_size = array<i32: 8, 8>} {
   %y = abs %x : tensor<8x8xf32>
   %t = transpose %x permutation = [1, 0]
@@ -507,9 +507,9 @@ nv_tensor_ir.graph @square_original_and_transpose(
 // CHECK: store_view_tko weak %[[NS_TILE]], %[[NS_T_PART]][%[[NS_ZERO]], %[[NS_ZERO]]]
 // CHECK-NOT: = transpose
 nv_tensor_ir.graph @original_and_transpose(
-    %x: tensor<8x16xf32> {nv_tensor_ir.stride = "(16,1)"}
-    ) -> (tensor<8x16xf32> {nv_tensor_ir.stride = "(16,1)"},
-          tensor<16x8xf32> {nv_tensor_ir.stride = "(8,1)"})
+    %x: tensor<8x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>}
+    ) -> (tensor<8x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>},
+          tensor<16x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>})
     attributes {tile_size = array<i32: 8, 16>} {
   %y = abs %x : tensor<8x16xf32>
   %t = transpose %x permutation = [1, 0]
@@ -537,9 +537,9 @@ nv_tensor_ir.graph @original_and_transpose(
 // CHECK: store_view_tko weak %[[STRIDED_TILE]], %[[STRIDED_T_PART]][%[[ROW]], %[[ZERO]]] : tile<1x16xf32>
 // CHECK-NOT: = transpose
 nv_tensor_ir.graph @original_and_transpose_non_default_output_strides(
-    %x: tensor<8x16xf32> {nv_tensor_ir.stride = "(16,1)"}
-    ) -> (tensor<8x16xf32> {nv_tensor_ir.stride = "(1,8)"},
-          tensor<16x8xf32> {nv_tensor_ir.stride = "(1,16)"}) {
+    %x: tensor<8x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>}
+    ) -> (tensor<8x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 8]>},
+          tensor<16x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 16]>}) {
   %y = abs %x : tensor<8x16xf32>
   %t = transpose %x permutation = [1, 0]
       : tensor<8x16xf32> -> tensor<16x8xf32>
@@ -564,9 +564,9 @@ nv_tensor_ir.graph @original_and_transpose_non_default_output_strides(
 // CHECK: %[[D_PART:.+]] = make_partition_view %[[D_VIEW]]
 // CHECK: store_view_tko weak %[[D_SLICE]], %[[D_PART]][%[[ROW]], %[[ZERO]], %[[ZERO]]] : tile<1x8x1xf32>
 nv_tensor_ir.graph @crossed_reductions(
-    %x: tensor<64x8x16xf32> {nv_tensor_ir.stride = "(128,16,1)"}
-    ) -> (tensor<64x1x16xf32> {nv_tensor_ir.stride = "(16,16,1)"},
-          tensor<64x8x1xf32> {nv_tensor_ir.stride = "(8,1,1)"})
+    %x: tensor<64x8x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [128, 16, 1]>}
+    ) -> (tensor<64x1x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 16, 1]>},
+          tensor<64x8x1xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1, 1]>})
     attributes {tile_size = array<i32: 1, 8, 16>} {
   %c = reduce(%x)<dimensions = [1], reduction_mode = <add>>
       : tensor<64x8x16xf32> -> tensor<64x1x16xf32>

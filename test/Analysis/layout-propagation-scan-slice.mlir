@@ -28,7 +28,7 @@
 
 nv_tensor_ir.graph @streaming_metadata(
     %initial: tensor<2x8xf32>,
-    %values: tensor<5x2x8xf32> {nv_tensor_ir.stride = "(64,16,2)"},
+    %values: tensor<5x2x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [64, 16, 2]>},
     %scales: tensor<2x5xf32>)
     -> (tensor<2x5x8xbf16>, tensor<5x2x1xf32>, tensor<2x8xf32>)
     attributes {tile_size = array<i32: 1, 8>} {

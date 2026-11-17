@@ -2,8 +2,8 @@
 
 module {
   nv_tensor_ir.graph @convert_supported_float_types(
-    %input: tensor<8x8xf32> {nv_tensor_ir.stride = "(8,1)"}
-  ) -> (tensor<8x8xf32> {nv_tensor_ir.stride = "(8,1)"}) {
+    %input: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}
+  ) -> (tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}) {
     // This chain covers every supported ordered pair over f32/f16/bf16/f64
     // exactly once while keeping layout-propagation lowering single-output.
     %f32_to_f32 = convert %input : tensor<8x8xf32> -> tensor<8x8xf32>

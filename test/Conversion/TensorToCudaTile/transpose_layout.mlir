@@ -106,7 +106,7 @@ module {
 // -----
 
 // ============================================================================
-// TEST 4: Row-major explicit strides -> add with nv_tensor_ir.stride = "(32,1)"
+// TEST 4: Row-major explicit strides -> add with nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [32, 1]>
 // ============================================================================
 // CHECK-LABEL: entry @add_row_major
 //  CHECK-SAME: (%[[RM_IN0_PTR:.+]]: tile<ptr<f32>>, %[[RM_IN1_PTR:.+]]: tile<ptr<f32>>, %[[RM_OUT_PTR:.+]]: tile<ptr<f32>>)
@@ -124,9 +124,9 @@ module {
 //       CHECK:   return
 module {
   nv_tensor_ir.graph @add_row_major(
-      %arg0: tensor<64x32xf32> {nv_tensor_ir.stride = "(32,1)"},
-      %arg1: tensor<64x32xf32> {nv_tensor_ir.stride = "(32,1)"}) ->
-                          (tensor<64x32xf32> {nv_tensor_ir.stride = "(32,1)"})
+      %arg0: tensor<64x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [32, 1]>},
+      %arg1: tensor<64x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [32, 1]>}) ->
+                          (tensor<64x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [32, 1]>})
       attributes {tile_size = array<i32: 256>} {
     %add = add %arg0, %arg1 : tensor<64x32xf32>
     results %add : tensor<64x32xf32>
@@ -173,7 +173,7 @@ module {
 // ============================================================================
 // TEST 6: Transpose with explicit row-major output strides
 //   Inputs: (32,64):(1,32) -> transposed -> (64,32):(32,1).
-//   Output: has explicit nv_tensor_ir.stride = "(32,1)" (row-major).
+//   Output: has explicit nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [32, 1]> (row-major).
 // ============================================================================
 // CHECK-LABEL: entry @transpose_to_row_major
 //  CHECK-SAME: (%[[IN0:.+]]: tile<ptr<f32>>, %[[IN1:.+]]: tile<ptr<f32>>, %[[OUT:.+]]: tile<ptr<f32>>)
@@ -196,7 +196,7 @@ module {
   nv_tensor_ir.graph @transpose_to_row_major(
       %arg0: tensor<32x64xf32>,
       %arg1: tensor<32x64xf32>) ->
-                          (tensor<64x32xf32> {nv_tensor_ir.stride = "(32,1)"})
+                          (tensor<64x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [32, 1]>})
       attributes {tile_size = array<i32: 16, 16>} {
     %t0 = transpose %arg0 permutation = [1, 0] : tensor<32x64xf32> -> tensor<64x32xf32>
     %t1 = transpose %arg1 permutation = [1, 0] : tensor<32x64xf32> -> tensor<64x32xf32>
@@ -232,9 +232,9 @@ module {
 //       CHECK:   return
 module {
   nv_tensor_ir.graph @a_plus_transpose_b_row_major(
-      %arg0: tensor<64x32xf32> {nv_tensor_ir.stride = "(32,1)"},
-      %arg1: tensor<32x64xf32> {nv_tensor_ir.stride = "(64,1)"}) ->
-      (tensor<64x32xf32> {nv_tensor_ir.stride = "(32,1)"})
+      %arg0: tensor<64x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [32, 1]>},
+      %arg1: tensor<32x64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [64, 1]>}) ->
+      (tensor<64x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [32, 1]>})
       attributes {tile_size = array<i32: 16, 16>} {
     %t = transpose %arg1 permutation = [1, 0] : tensor<32x64xf32> -> tensor<64x32xf32>
     %add = add %arg0, %t : tensor<64x32xf32>

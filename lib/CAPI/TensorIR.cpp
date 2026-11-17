@@ -252,6 +252,16 @@ void mlirTensorIRRegisterAllDialects(MlirDialectRegistry registry) {
   mlir::nv_tensor_ir::registerDialects(*unwrap(registry));
 }
 
+bool mlirTensorIRAttributeIsAMemLayout(MlirAttribute attr) {
+  return llvm::isa<mlir::nv_tensor_ir::MemLayoutAttr>(unwrap(attr));
+}
+
+int64_t mlirTensorIRMemLayoutAttrGetAlignment(MlirAttribute attr) {
+  return llvm::cast<mlir::nv_tensor_ir::MemLayoutAttr>(unwrap(attr))
+      .getAlignment()
+      .value_or(0);
+}
+
 /// BytecodeVersion C API
 
 MlirTensorIRBytecodeVersion mlirTensorIRGetCurrentBytecodeVersion(void) {

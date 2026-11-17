@@ -21,10 +21,9 @@ def MaterializeDefaultStridesPass : Pass<"materialize-default-strides", "nv_tens
   let summary = "Attach row-major stride attributes to graph args/results that lack them";
   let description = [{
     Walks the GraphOp's argument and result attribute dictionaries. For each
-    tensor-typed argument or result that does not already carry a
-    `nv_tensor_ir.stride` attribute, computes a row-major stride from the
-    tensor's shape (`tcg::layout(shape, gen_row_major{}).stride()`) and
-    attaches it.
+    tensor-typed argument or result whose `nv_tensor_ir.mem_layout` has no
+    strides, computes the row-major strides of the tensor's shape and records
+    them in the layout, keeping any alignment.
 
     Running this pass at the front of every TensorIR backend pipeline makes
     the row-major default explicit in the IR. After this pass, downstream
@@ -174,7 +173,7 @@ def BufferizePass : Pass<"tir-bufferize", "mlir::ModuleOp"> {
   let description = [{
     Replaces each TensorIR graph with a void function whose tensor inputs and
     appended result destinations are strided memrefs carrying
-    `nv_tensor_ir.alignment` attributes. Restrict `bufferization.to_tensor` and
+    `nv_tensor_ir.mem_layout` alignments. Restrict `bufferization.to_tensor` and
     `bufferization.materialize_in_destination` operations bridge these buffers
     to the unchanged tensor computation. The pass emits no memory accesses,
     preserves tile-selection metadata, and performs no tiling or grid

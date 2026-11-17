@@ -266,8 +266,8 @@ nv_tensor_ir.graph @test_reduce_full(
 // CHECK:   yield %[[RES]] : tile<f32>
 // CHECK: store_view_tko weak %[[RESULT]]
 nv_tensor_ir.graph @reduce_add(
-    %arg0: tensor<64x16xf32> {nv_tensor_ir.stride = "(16,1)"}
-    ) -> (tensor<64x1xf32> {nv_tensor_ir.stride = "(1,1)"})
+    %arg0: tensor<64x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>}
+    ) -> (tensor<64x1xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1]>})
     attributes {tile_size = array<i32: 32>} {
   %out = reduce(%arg0) <dimensions = [1], reduction_mode = <add>> : tensor<64x16xf32> -> tensor<64x1xf32>
   results %out : tensor<64x1xf32>

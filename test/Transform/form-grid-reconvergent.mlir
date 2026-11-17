@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt %s --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides,tile-selection),tir-bufferize,func.func(tir-form-grid))' --split-input-file | FileCheck %s --implicit-check-not='layout =' --implicit-check-not='bufferization.'
+// RUN: tensor_ir-opt %s --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides,tile-selection),tir-bufferize,func.func(tir-form-grid))' --split-input-file | FileCheck %s --implicit-check-not='{{[^_]}}layout =' --implicit-check-not='bufferization.'
 
 // Reconvergent graphs request one value in several iteration-space layouts.
 // Grid formation materializes one tile per requested layout, shares tiles
@@ -16,8 +16,8 @@
 //       CHECK: %[[ADD:.*]] = nv_tensor_ir.add %[[NEG]], %[[NEG_T]]
 //       CHECK: nv_tensor_ir.store %[[ADD]]
 nv_tensor_ir.graph @transpose_diamond(
-    %a: tensor<8x8xf32> {nv_tensor_ir.stride = "(1,8)"})
-    -> (tensor<8x8xf32> {nv_tensor_ir.stride = "(1,8)"})
+    %a: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 8]>})
+    -> (tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 8]>})
     attributes {tile_size = array<i32: 8, 1>} {
   %neg = neg %a : tensor<8x8xf32>
   %transpose = transpose %neg permutation = [1, 0] : tensor<8x8xf32> -> tensor<8x8xf32>
@@ -37,8 +37,8 @@ nv_tensor_ir.graph @transpose_diamond(
 //       CHECK: %[[ADD:.*]] = nv_tensor_ir.add %[[NEG]], %[[NEG_T]]
 //       CHECK: nv_tensor_ir.store %[[ADD]]
 nv_tensor_ir.graph @transpose_diamond_whole_tile(
-    %a: tensor<8x8xf32> {nv_tensor_ir.stride = "(1,8)"})
-    -> (tensor<8x8xf32> {nv_tensor_ir.stride = "(1,8)"})
+    %a: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 8]>})
+    -> (tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 8]>})
     attributes {tile_size = array<i32: 8, 8>} {
   %neg = neg %a : tensor<8x8xf32>
   %transpose = transpose %neg permutation = [1, 0] : tensor<8x8xf32> -> tensor<8x8xf32>
@@ -56,8 +56,8 @@ nv_tensor_ir.graph @transpose_diamond_whole_tile(
 //       CHECK: %[[ADD:.*]] = nv_tensor_ir.add %[[LOAD]], %[[LOAD_T]]
 //       CHECK: nv_tensor_ir.store %[[ADD]]
 nv_tensor_ir.graph @transposed_load(
-    %a: tensor<8x8xf32> {nv_tensor_ir.stride = "(1,8)"})
-    -> (tensor<8x8xf32> {nv_tensor_ir.stride = "(1,8)"})
+    %a: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 8]>})
+    -> (tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 8]>})
     attributes {tile_size = array<i32: 8, 8>} {
   %transpose = transpose %a permutation = [1, 0] : tensor<8x8xf32> -> tensor<8x8xf32>
   %add = add %a, %transpose : tensor<8x8xf32>
@@ -105,8 +105,8 @@ nv_tensor_ir.graph @shared_producer_reduction(
 //       CHECK: %[[MUL:.*]] = nv_tensor_ir.mul %[[NEG]], %[[NEG]]
 //       CHECK: nv_tensor_ir.store %[[MUL]]
 nv_tensor_ir.graph @same_layout_multi_consumer(
-    %a: tensor<4x4xf32> {nv_tensor_ir.stride = "(1,4)"})
-    -> (tensor<4x4xf32> {nv_tensor_ir.stride = "(1,4)"})
+    %a: tensor<4x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 4]>})
+    -> (tensor<4x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 4]>})
     attributes {tile_size = array<i32: 4, 4>} {
   %neg = neg %a : tensor<4x4xf32>
   %mul = mul %neg, %neg : tensor<4x4xf32>
@@ -130,9 +130,9 @@ nv_tensor_ir.graph @same_layout_multi_consumer(
 //       CHECK: %[[SUB:.*]] = nv_tensor_ir.sub %[[ADD0]], %[[ADD1]]
 //       CHECK: nv_tensor_ir.store %[[SUB]]
 nv_tensor_ir.graph @slice_diamond(
-    %in0: tensor<8x8xf32> {nv_tensor_ir.stride = "(1,8)"},
-    %in1: tensor<8x8xf32> {nv_tensor_ir.stride = "(1,8)"})
-    -> (tensor<8x4xf32> {nv_tensor_ir.stride = "(1,8)"})
+    %in0: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 8]>},
+    %in1: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 8]>})
+    -> (tensor<8x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 8]>})
     attributes {tile_size = array<i32: 8, 4>} {
   %add = add %in0, %in1 : tensor<8x8xf32>
   %slice0 = slice %add starts = [0, 0] limits = [8, 4] strides = [1, 1] : tensor<8x8xf32> -> tensor<8x4xf32>
@@ -154,8 +154,8 @@ nv_tensor_ir.graph @slice_diamond(
 //       CHECK: %[[ADD_T:.*]] = nv_tensor_ir.add %[[TRANSPOSED]], %[[TRANSPOSED]]
 //       CHECK: scf.yield %[[ADD_T]]
 nv_tensor_ir.graph @concat_diamond_input(
-    %in: tensor<32x32xf32> {nv_tensor_ir.stride = "(1,32)"})
-    -> (tensor<32x64xf32> {nv_tensor_ir.stride = "(1,32)"})
+    %in: tensor<32x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>})
+    -> (tensor<32x64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>})
     attributes {tile_size = array<i32: 1, 1, 32>} {
   %add = add %in, %in : tensor<32x32xf32>
   %trans = transpose %add permutation = [1, 0] : tensor<32x32xf32> -> tensor<32x32xf32>
@@ -193,8 +193,8 @@ nv_tensor_ir.graph @concat_pruned_first_operand(
 //       CHECK: %[[ADD:.*]] = nv_tensor_ir.add %[[REDUCE]], %[[BROADCAST]]
 //       CHECK: nv_tensor_ir.store %[[ADD]]
 nv_tensor_ir.graph @reduce_diamond_output(
-    %in: tensor<32x32xf32> {nv_tensor_ir.stride = "(1,32)"})
-    -> (tensor<32x32xf32> {nv_tensor_ir.stride = "(1,32)"})
+    %in: tensor<32x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>})
+    -> (tensor<32x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>})
     attributes {tile_size = array<i32: 32, 1>} {
   %reduce = reduce(%in)<dimensions = [1], reduction_mode = <add>> : tensor<32x32xf32> -> tensor<32x1xf32>
   %bcast = broadcast %reduce : tensor<32x1xf32> -> tensor<32x32xf32>
@@ -214,8 +214,8 @@ nv_tensor_ir.graph @reduce_diamond_output(
 //       CHECK: %[[MATMUL:.*]] = nv_tensor_ir.matmul(%[[LHS]], %[[RHS]])
 //       CHECK: nv_tensor_ir.store %[[MATMUL]]
 nv_tensor_ir.graph @matmul_diamond_input(
-    %in: tensor<32x32xf32> {nv_tensor_ir.stride = "(1,32)"})
-    -> (tensor<32x32xf32> {nv_tensor_ir.stride = "(1,32)"})
+    %in: tensor<32x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>})
+    -> (tensor<32x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>})
     attributes {tile_size = array<i32: 32, 1>} {
   %add = add %in, %in : tensor<32x32xf32>
   %trans = transpose %add permutation = [1, 0] : tensor<32x32xf32> -> tensor<32x32xf32>

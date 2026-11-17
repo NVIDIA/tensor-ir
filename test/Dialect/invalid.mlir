@@ -73,9 +73,9 @@ nv_tensor_ir.graph @scalarArgNeedsSplatGraph(
 // -----
 nv_tensor_ir.graph @broadcastTestGraph1(
   // expected-note@below{{prior use here}}
-  %lhs: tensor<1x?xf32> {nv_tensor_ir.stride = "(?,1)"},
-  %rhs: tensor<3x?x?xf32> {nv_tensor_ir.stride = "(?,?,1)"}
-) -> (tensor<?x?x?xf32> {nv_tensor_ir.stride = "(?,?,1)"}) {
+  %lhs: tensor<1x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>},
+  %rhs: tensor<3x?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, ?, 1]>}
+) -> (tensor<?x?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, ?, 1]>}) {
   // expected-error @below {{use of value '%lhs' expects different type than prior uses: 'tensor<?x?x?xf32>' vs 'tensor<1x?xf32>'}}
   %res = add %lhs, %rhs : tensor<?x?x?xf32>
   results %res: tensor<?x?x?xf32>
@@ -83,10 +83,10 @@ nv_tensor_ir.graph @broadcastTestGraph1(
 
 // -----
 nv_tensor_ir.graph @broadcastTestGraph2(
-  %lhs: tensor<2x?x?xf32> {nv_tensor_ir.stride = "(?,?,1)"},
+  %lhs: tensor<2x?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, ?, 1]>},
   // expected-note@below{{prior use here}}
-  %rhs: tensor<3x?x?xf32> {nv_tensor_ir.stride = "(?,?,1)"}
-) -> (tensor<?x?x?xf32> {nv_tensor_ir.stride = "(?,?,1)"}) {
+  %rhs: tensor<3x?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, ?, 1]>}
+) -> (tensor<?x?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, ?, 1]>}) {
   // expected-error @below {{use of value '%rhs' expects different type than prior uses: 'tensor<2x?x?xf32>' vs 'tensor<3x?x?xf32>'}}
   %res = add %lhs, %rhs : tensor<2x?x?xf32>
   results %res: tensor<?x?x?xf32>
@@ -95,9 +95,9 @@ nv_tensor_ir.graph @broadcastTestGraph2(
 // -----
 // expected-error @below {{'nv_tensor_ir.graph' op expects the # of ResultTypes should match the # of return value type, but got 1 and 0}}
 nv_tensor_ir.graph @graphOpVerifyGraph(
-  %lhs: tensor<?x?x?xf32> {nv_tensor_ir.stride = "(?,?,1)"},
-  %rhs: tensor<?x?x?xf32> {nv_tensor_ir.stride = "(?,?,1)"}
-) -> (tensor<?x?x?xf16> {nv_tensor_ir.stride = "(?,?,1)"}) {
+  %lhs: tensor<?x?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, ?, 1]>},
+  %rhs: tensor<?x?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, ?, 1]>}
+) -> (tensor<?x?x?xf16> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, ?, 1]>}) {
   %res = add %lhs, %rhs : tensor<?x?x?xf32>
   results
 }
@@ -105,17 +105,17 @@ nv_tensor_ir.graph @graphOpVerifyGraph(
 // -----
 // expected-error @below {{'nv_tensor_ir.graph' op expects ResultTypes[0] should match return value type, but got 'tensor<?x?x?xf16>' and 'tensor<?x?x?xf32>'}}
 nv_tensor_ir.graph @graphOpVerifyGraph(
-  %lhs: tensor<?x?x?xf32> {nv_tensor_ir.stride = "(?,?,1)"},
-  %rhs: tensor<?x?x?xf32> {nv_tensor_ir.stride = "(?,?,1)"}
-) -> (tensor<?x?x?xf16> {nv_tensor_ir.stride = "(?,?,1)"}) {
+  %lhs: tensor<?x?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, ?, 1]>},
+  %rhs: tensor<?x?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, ?, 1]>}
+) -> (tensor<?x?x?xf16> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, ?, 1]>}) {
   %res = add %lhs, %rhs : tensor<?x?x?xf32>
   results %res: tensor<?x?x?xf32>
 }
 
 // -----
 nv_tensor_ir.graph @graphOpVerifyGraph(
-// expected-error @below {{duplicate key 'nv_tensor_ir.alignment' in dictionary attribute}}
-  %lhs: tensor<?x?x?xf32> {nv_tensor_ir.alignment = 1, nv_tensor_ir.alignment = 4},
+// expected-error @below {{duplicate key 'nv_tensor_ir.mem_layout' in dictionary attribute}}
+  %lhs: tensor<?x?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 1>, nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 4>},
   %rhs: tensor<?x?x?xf32>
 ) -> tensor<?x?x?xf32> {
   %res = add %lhs, %rhs : (tensor<?x?x?xf32>, tensor<?x?x?xf32>) -> tensor<?x?x?xf32>
@@ -137,19 +137,9 @@ nv_tensor_ir.graph @graphOpVerifyIterSpaceMapNotAffineMap(
 }
 
 // -----
-// expected-error @below {{'nv_tensor_ir.graph' op does not support TensorIR signature attribute `nv_tensor_ir.strides`}}
+// expected-error @below {{'nv_tensor_ir.graph' op does not support TensorIR signature attribute `nv_tensor_ir.alignment`}}
 nv_tensor_ir.graph @graphOpVerifyGraph(
-  %lhs: tensor<?x?x?xf32> {nv_tensor_ir.strides = "(?,?,x)"},
-  %rhs: tensor<?x?x?xf32>
-) -> tensor<?x?x?xf32> {
-  %res = add %lhs, %rhs : tensor<?x?x?xf32>
-  results %res: tensor<?x?x?xf32>
-}
-
-// -----
-// expected-error @below {{'nv_tensor_ir.graph' op expects alignment is `IntegerAttr`, but got "1"}}
-nv_tensor_ir.graph @graphOpVerifyGraphAlign(
-  %lhs: tensor<?x?x?xf32> {nv_tensor_ir.alignment = "1"},
+  %lhs: tensor<?x?x?xf32> {nv_tensor_ir.alignment = 16},
   %rhs: tensor<?x?x?xf32>
 ) -> tensor<?x?x?xf32> {
   %res = add %lhs, %rhs : tensor<?x?x?xf32>
@@ -158,64 +148,54 @@ nv_tensor_ir.graph @graphOpVerifyGraphAlign(
 
 // -----
 // expected-error@below{{expects alignment >= 1, but got -1}}
-nv_tensor_ir.graph @graphOpVerifyGraphAlign(%arg0: tensor<1x4xf32> {nv_tensor_ir.alignment = -1}) {
+nv_tensor_ir.graph @graphOpVerifyGraphAlign(%arg0: tensor<1x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = -1>}) {
   results
 }
 
 // -----
-// expected-error@below{{expects alignment attribute to be applied to tensor type, but got 'f32'}}
-nv_tensor_ir.graph @graphOpVerifyGraphAlign(%arg0: f32 {nv_tensor_ir.alignment = -1}) {
+// expected-error@below{{expects mem_layout attribute to be applied to tensor type, but got 'f32'}}
+nv_tensor_ir.graph @graphOpVerifyGraphAlign(%arg0: f32 {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 4>}) {
   results
 }
 
 // -----
-// expected-error@below{{expects stride attribute to be applied to tensor type, but got 'f32'}}
-nv_tensor_ir.graph @graphOpVerifyGraphStride(%arg0: f32 {nv_tensor_ir.stride = "(0,1,1)"}) {
+// expected-error@below{{expects mem_layout strides to be valid for corresponding shape 'tensor<1x4xf32>', but got #nv_tensor_ir.mem_layout<strides = [0, 1, 1], alignment = 16>}}
+nv_tensor_ir.graph @graphOpVerifyGraphStride(%arg0: tensor<1x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [0, 1, 1], alignment = 16>}) {
   results
 }
 
 // -----
-// expected-error@below{{expects stride is `StringAttr`, but got 1 : i64}}
-nv_tensor_ir.graph @graphOpVerifyGraphStrideType(
-  %arg0: tensor<1x4xf32> {nv_tensor_ir.stride = 1 : i64}
+// expected-error @below {{expects mem_layout is `#nv_tensor_ir.mem_layout`, but got "(?,?,1)"}}
+nv_tensor_ir.graph @graphOpVerifyGraphStrideString(
+  %lhs: tensor<?x?x?xf32> {nv_tensor_ir.mem_layout = "(?,?,1)"},
+  %rhs: tensor<?x?x?xf32>
+) -> tensor<?x?x?xf32> {
+  %res = add %lhs, %rhs : tensor<?x?x?xf32>
+  results %res: tensor<?x?x?xf32>
+}
+
+// -----
+// expected-error @below {{expects mem_layout strides to be valid for corresponding shape 'tensor<?x0x?xf32>', but got #nv_tensor_ir.mem_layout<strides = [?, ?, 1]>}}
+nv_tensor_ir.graph @graphOpVerifyGraphStrideZeroExtent(
+  %arg0: tensor<?x0x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, ?, 1]>}
 ) {
   results
 }
 
 // -----
-// expected-error@below{{expects stride is valid for corresponding shape, but got "(0,1,1)"}}
-nv_tensor_ir.graph @graphOpVerifyGraphStride(%arg0: tensor<1x4xf32> {nv_tensor_ir.alignment = 16, nv_tensor_ir.stride = "(0,1,1)"}) {
-  results
-}
-
-// -----
-// expected-error @below {{expects stride to be tcutegen::Stride, but got "(?,?,??)"}}
-nv_tensor_ir.graph @graphOpVerifyGraphStride(
-  %lhs: tensor<?x?x?xf32> {nv_tensor_ir.stride = "(?,?,??)"},
-  %rhs: tensor<?x?x?xf32>
-) -> tensor<?x?x?xf32> {
-  %res = add %lhs, %rhs : tensor<?x?x?xf32>
-  results %res: tensor<?x?x?xf32>
-}
-
-// -----
-// expected-error @below {{expects stride to be tcutegen::Stride, but got "(?,?,x)"}}
-nv_tensor_ir.graph @graphOpVerifyGraphStride(
-  %lhs: tensor<?x?x?xf32> {nv_tensor_ir.stride = "(?,?,x)"},
-  %rhs: tensor<?x?x?xf32>
-) -> tensor<?x?x?xf32> {
-  %res = add %lhs, %rhs : tensor<?x?x?xf32>
-  results %res: tensor<?x?x?xf32>
-}
-
-// -----
-// expected-error @below {{stride=0 is not allowed in graph input stride attribute}}
+// expected-error @below {{stride=0 is not allowed in graph input mem_layout}}
 nv_tensor_ir.graph @graphOpVerifyStrideZeroRejected(
-  %lhs: tensor<?x?x?xf32> {nv_tensor_ir.stride = "(0,?,1)"},
+  %lhs: tensor<?x?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [0, ?, 1]>},
   %rhs: tensor<?x?x?xf32>
 ) -> tensor<?x?x?xf32> {
   %res = add %lhs, %rhs : tensor<?x?x?xf32>
   results %res: tensor<?x?x?xf32>
+}
+
+// -----
+// expected-error @below {{expects mem_layout on a memref to carry no strides, but got #nv_tensor_ir.mem_layout<strides = [4, 1], alignment = 16>}}
+func.func @memrefMemLayoutStrides(%arg0: memref<4x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [4, 1], alignment = 16>}) {
+  return
 }
 
 // -----

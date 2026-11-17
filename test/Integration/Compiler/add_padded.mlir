@@ -6,9 +6,9 @@
 
 module {
   nv_tensor_ir.graph @add_op_padded(
-    %a: tensor<8x8xf32> {nv_tensor_ir.stride = "(16,1)"},
-    %b: tensor<8x8xf32> {nv_tensor_ir.stride = "(16,1)"}
-  ) -> (tensor<8x8xf32> {nv_tensor_ir.stride = "(16,1)"}) {
+    %a: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>},
+    %b: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>}
+  ) -> (tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>}) {
     %add = add %a, %b : tensor<8x8xf32>
     results %add : tensor<8x8xf32>
   }

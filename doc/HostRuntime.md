@@ -444,8 +444,8 @@ The criteria, in order:
    checked the same way. Strides of dimensions with extent `1` are not
    compared. A shape whose contiguous strides overflow `int64_t` is rejected.
 5. The tensor record has the compiled element type.
-6. When the argument carries `nv_tensor_ir.alignment` greater than 1, the data
-   pointer is a multiple of it. A null data pointer passes, so empty tensors
+6. When the `alignment` of the argument's `#nv_tensor_ir.mem_layout` is
+   greater than 1, the data pointer is a multiple of it. A null data pointer passes, so empty tensors
    may have null pointers.
 
 ### Device kernel parameters

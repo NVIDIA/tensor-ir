@@ -603,16 +603,10 @@ def _integer_overflow(overflow: str):
 
 
 def _tensor_attr(info: TensorInfo):
-    attrs = {
-        "nv_tensor_ir.stride": ir.StringAttr.get(
-            _stride_string(info.stride, info.stride_divisibility)
-        )
-    }
-    if info.alignment is not None:
-        attrs["nv_tensor_ir.alignment"] = ir.IntegerAttr.get(
-            ir.IntegerType.get_signless(64), info.alignment
-        )
-    return ir.DictAttr.get(attrs)
+    layout = _mem_layout_attr_text(
+        info.stride, info.stride_divisibility, info.alignment
+    )
+    return ir.DictAttr.get({"nv_tensor_ir.mem_layout": ir.Attribute.parse(layout)})
 
 
 def _value_info(
@@ -633,18 +627,24 @@ def _output_infos(
     return infos
 
 
-def _stride_string(
+def _mem_layout_attr_text(
     values: tuple[int | None, ...],
     divisibility: tuple[int | None, ...] | None = None,
+    alignment: int | None = None,
 ) -> str:
+    """Return the `#nv_tensor_ir.mem_layout` text for strides `values`, where
+    None is a dynamic stride with an optional divisor, and `alignment`."""
     elements = []
     for index, value in enumerate(values):
         if value is not None:
             elements.append(str(value))
             continue
         divisor = None if divisibility is None else divisibility[index]
-        elements.append("?" if divisor is None else f"?{{div={divisor}}}")
-    return f"({','.join(elements)})"
+        elements.append("?" if divisor in (None, 1) else f"?<div = {divisor}>")
+    fields = [f"strides = [{', '.join(elements)}]"]
+    if alignment is not None:
+        fields.append(f"alignment = {alignment}")
+    return f"#nv_tensor_ir.mem_layout<{', '.join(fields)}>"
 
 
 def _register_unary_op(op: TraceOpEnum, builder: OperationBuilder) -> None:

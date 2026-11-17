@@ -65,7 +65,7 @@ nv_tensor_ir.graph @missing_map(%a: tensor<8x8xf32>)
 // Having other descriptor attributes does not supply an iteration-space map.
 // expected-error @+1 {{Iteration space map not found for affine map codegen}}
 nv_tensor_ir.graph @missing_map_with_strides(
-    %a: tensor<8x8xf32> {nv_tensor_ir.stride = "(8, 1)"})
+    %a: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>})
     -> tensor<8x8xf32> {
   %r = abs %a {
       nv_tensor_ir.iter_space_map = affine_map<(d0, d1) -> (d0, d1)>}
