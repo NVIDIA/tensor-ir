@@ -1,7 +1,5 @@
 // RUN: tensor_ir-opt %s --split-input-file --verify-diagnostics
 
-// -----
-
 func.func @wrong_tile_rank(%view: memref<16x16xf32>, %index: index) {
   // expected-error @below {{expected view and tile to have the same rank}}
   %tile = nv_tensor_ir.load %view tile_indices [%index, %index], alignment 4

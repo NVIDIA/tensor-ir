@@ -1,5 +1,5 @@
 // REQUIRES: cuda-tile-translate
-// RUN: tensor_ir-opt %s --pass-pipeline='builtin.module(layout-propagation-pipeline{tile-size=64})' \
+// RUN: tensor_ir-opt %s --layout-propagation-pipeline='tile-size=64' \
 // RUN:   --mlir-print-debuginfo | FileCheck %s
 // RUN: tensor_ir-compiler %s --tile-size=64 --codegen-strategy=layout-propagation \
 // RUN:   --dump-tileir-bc=%t.layout.bc

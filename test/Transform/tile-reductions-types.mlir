@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt %s --pass-pipeline='builtin.module(func.func(tir-tile-reductions{reduction-tile-size=1}))' | FileCheck %s
+// RUN: tensor_ir-opt %s --tir-tile-reductions='reduction-tile-size=1' | FileCheck %s
 
 // The degenerate epilogue already has the reduction's exact result type.
 // CHECK-LABEL: func.func @exact_result(

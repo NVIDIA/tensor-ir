@@ -1,7 +1,7 @@
 // RUN: tensor_ir-opt %s --split-input-file \
-// RUN:   --pass-pipeline='builtin.module(func.func(tir-static-persistence{sm-count=2 occupancy=3}))' | FileCheck %s
+// RUN:   --tir-static-persistence='sm-count=2 occupancy=3' | FileCheck %s
 // RUN: tensor_ir-opt %s --split-input-file \
-// RUN:   --pass-pipeline='builtin.module(func.func(tir-tile-reductions))' | FileCheck %s --check-prefix=REDUCTIONS
+// RUN:   --tir-tile-reductions | FileCheck %s --check-prefix=REDUCTIONS
 
 // Occupancy scales the physical grid. All body operations move into the loop,
 // including uses of the tile ID nested in other regions.

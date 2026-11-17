@@ -2,8 +2,6 @@
 
 // Tests for multi-iteration space graphs with transitions.
 
-// -----
-
 // CHECK-LABEL: nv_tensor_ir.graph @broadcast_establishes_domain
 // CHECK-SAME: nv_tensor_ir.iter_space_dim_domains = #nv_tensor_ir<iter_space_dim_domains[undef, undef, undef]>
 // CHECK-SAME: nv_tensor_ir.iter_space_ids = array<i32: 0>

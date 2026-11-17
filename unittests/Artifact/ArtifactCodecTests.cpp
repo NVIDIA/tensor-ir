@@ -28,7 +28,7 @@ static Entrypoint makeEntry() {
 static TensorIRArtifact makeArtifact(std::string name = "kernel") {
   auto artifact = TensorIRArtifact::create(
       std::move(name), Cubin{{'c'}}, *SmTarget::fromString("sm_100a"),
-      {{"kernel", true}}, {makeEntry()}, makeHost(), "remarks");
+      {{"kernel", true, std::nullopt}}, {makeEntry()}, makeHost(), "remarks");
   EXPECT_TRUE(artifact.ok());
   return **artifact;
 }
@@ -59,7 +59,7 @@ TEST(ArtifactCodecTest, TileIRVersionAndStridesRoundTrip) {
       ASSERT_TRUE(tensor.ok());
       auto original = TensorIRArtifact::create(
           "tileir", TileIRBytecode{{'b'}, version},
-          *SmTarget::fromString("sm_100"), {{"kernel", false}},
+          *SmTarget::fromString("sm_100"), {{"kernel", false, std::nullopt}},
           {{"entry", {ArgDesc(*tensor)}}}, makeHost());
       ASSERT_TRUE(original.ok());
       auto bytes = serializeArtifact(**original);
@@ -74,7 +74,8 @@ TEST(ArtifactCodecTest, TileIRVersionAndStridesRoundTrip) {
 TEST(ArtifactCodecTest, IndependentEntrypointsAndKernels) {
   auto artifact = TensorIRArtifact::create(
       "multiple", Cubin{{'c'}}, *SmTarget::fromString("sm_100a"),
-      {{"first", true, std::array<int32_t, 3>{4, 2, 1}}, {"second", false}},
+      {{"first", true, std::array<int32_t, 3>{4, 2, 1}},
+       {"second", false, std::nullopt}},
       {makeEntry()}, makeHost());
   ASSERT_TRUE(artifact.ok());
   auto bytes = serializeArtifact(**artifact);
@@ -95,21 +96,26 @@ TEST(ArtifactCodecTest, RejectsInvalidArtifactContracts) {
         "module", Cubin{{'c'}}, *SmTarget::fromString("sm_100a"),
         std::move(kernels), std::move(entries), std::move(host));
   };
-  EXPECT_FALSE(create({}, {{"kernel", false}}, {makeEntry()}).ok());
-  EXPECT_FALSE(create(makeHost(), {}, {makeEntry()}).ok());
-  EXPECT_FALSE(create(makeHost(), {{"kernel", false}}, {}).ok());
   EXPECT_FALSE(
-      create(makeHost(), {{"kernel", false}, {"kernel", true}}, {makeEntry()})
+      create({}, {{"kernel", false, std::nullopt}}, {makeEntry()}).ok());
+  EXPECT_FALSE(create(makeHost(), {}, {makeEntry()}).ok());
+  EXPECT_FALSE(create(makeHost(), {{"kernel", false, std::nullopt}}, {}).ok());
+  EXPECT_FALSE(
+      create(makeHost(),
+             {{"kernel", false, std::nullopt}, {"kernel", true, std::nullopt}},
+             {makeEntry()})
           .ok());
   EXPECT_FALSE(create(makeHost(),
                       {{"kernel", false, std::array<int32_t, 3>{4, 0, 1}}},
                       {makeEntry()})
                    .ok());
-  EXPECT_FALSE(
-      create(makeHost(), {{"kernel", false}}, {makeEntry(), makeEntry()}).ok());
+  EXPECT_FALSE(create(makeHost(), {{"kernel", false, std::nullopt}},
+                      {makeEntry(), makeEntry()})
+                   .ok());
   auto entry = makeEntry();
   entry.name.clear();
-  EXPECT_FALSE(create(makeHost(), {{"kernel", false}}, {entry}).ok());
+  EXPECT_FALSE(
+      create(makeHost(), {{"kernel", false, std::nullopt}}, {entry}).ok());
 }
 
 TEST(ArtifactCodecTest, ReportsLowPrecisionStorageWidths) {
@@ -138,8 +144,8 @@ TEST(ArtifactCodecTest, RoundTripPreservesFP4AndE8M0ElementTypes) {
 
   auto artifactOr = TensorIRArtifact::create(
       "packed_kernel", Cubin{{'f', 'p', '4'}}, SmTarget::sm100a(),
-      {{"packed_func", false}}, {{"entry", {fp4Tensor, e8m0Scalar}}},
-      makeHost());
+      {{"packed_func", false, std::nullopt}},
+      {{"entry", {fp4Tensor, e8m0Scalar}}}, makeHost());
   ASSERT_TRUE(artifactOr.ok()) << artifactOr.status().message();
 
   auto bytesOr = tensor_ir::rt::serializeArtifact(**artifactOr);

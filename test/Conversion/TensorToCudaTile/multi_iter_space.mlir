@@ -2,8 +2,6 @@
 
 // Test codegen for graphs with multiple iteration spaces.
 
-// -----
-
 // CHECK-LABEL: entry @reduce_broadcast_transition
 // CHECK-SAME: %[[INPUT_PTR:.*]]: tile<ptr<f32>>, %[[BIAS_PTR:.*]]: tile<ptr<f32>>, %[[OUTPUT_PTR:.*]]: tile<ptr<f32>>
 

@@ -158,7 +158,7 @@ TEST_F(CompilerInvocationCAPITest, CompileRejectsNullModule) {
 TEST_F(CompilerInvocationCAPITest, ArtifactReturnsDeviceBytes) {
   auto source = tensor_ir::rt::TensorIRArtifact::create(
       "module", tensor_ir::rt::Cubin{{'c'}},
-      mlir::nv_tensor_ir::SmTarget::sm100a(), {{"kernel", false}},
+      mlir::nv_tensor_ir::SmTarget::sm100a(), {{"kernel", false, std::nullopt}},
       {{"entry", {}}},
       tensor_ir::rt::HostModule{{'h'}, "x86_64-unknown-linux-gnu"});
   ASSERT_TRUE(source.ok()) << source.status().message();

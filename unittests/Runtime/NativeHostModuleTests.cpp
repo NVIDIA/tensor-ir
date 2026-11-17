@@ -451,7 +451,7 @@ TEST(RuntimeExecutableTest, NativeEntrypointsDoNotIndexKernels) {
     std::vector<Kernel> kernels;
     std::vector<Entrypoint> entries;
     for (size_t i = 0; i < counts.first; ++i) {
-      kernels.push_back({"kernel_" + std::to_string(i), false});
+      kernels.push_back({"kernel_" + std::to_string(i), false, std::nullopt});
     }
     for (size_t i = 0; i < counts.second; ++i) {
       entries.push_back({"entry_" + std::to_string(i), {}});

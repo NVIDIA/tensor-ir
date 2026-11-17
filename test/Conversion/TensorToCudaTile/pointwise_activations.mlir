@@ -49,7 +49,7 @@ nv_tensor_ir.graph @sigmoid_f32(%arg0: tensor<32x64xf32>) -> (tensor<32x64xf32>)
 // CHECK: %[[ABS:.*]] = select %[[IS_NONNEG]], %[[ARG0]], %[[NEG]] : {{.*}}, [[TILE]]
 // CHECK: %[[MUL0:.*]] = mulf %[[C0]], %[[ABS]] : [[TILE]]
 // CHECK: %[[ADD0:.*]] = addf {{.*}}%[[MUL0]]{{.*}} : [[TILE]]
-// CHECK: %[[RECIP:.*]] = divf {{.*}}, %[[ADD0]] : [[TILE]]
+// CHECK: %[[RECIP:.*]] = divf %[[ONE]], %[[ADD0]] : [[TILE]]
 // CHECK: %[[MUL1:.*]] = mulf %[[C5]], %[[RECIP]] : [[TILE]]
 // CHECK: %[[ADD1:.*]] = addf %[[MUL1]], %[[C4]] : [[TILE]]
 // CHECK: %[[MUL2:.*]] = mulf %[[ADD1]], %[[RECIP]] : [[TILE]]

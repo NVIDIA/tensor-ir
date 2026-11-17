@@ -72,7 +72,7 @@ TEST(ArtifactMetadataTest, ConstructionRejectsEmptyBinaryAndNames) {
                   DeviceImage binary) {
     return TensorIRArtifact::create(
         std::move(kernel), std::move(binary), SmTarget::sm100a(),
-        {{std::move(function), false}}, {{"entry", {}}},
+        {{std::move(function), false, std::nullopt}}, {{"entry", {}}},
         HostModule{{'h'}, "x86_64-unknown-linux-gnu"});
   };
   auto emptyCubin = make("kernel", "function", Cubin{});
@@ -90,9 +90,10 @@ TEST(ArtifactMetadataTest, ConstructionRejectsEmptyBinaryAndNames) {
 
 TEST(ArtifactMetadataTest, ConstructionRejectsEmbeddedNullHostTriple) {
   HostModule host{{'h'}, std::string("x86_64\0-linux", 13)};
-  auto result = TensorIRArtifact::create(
-      "kernel", DeviceImage(Cubin{{'b'}}), SmTarget::sm100a(),
-      {{"function", false}}, {{"host_entry", {}}}, std::move(host));
+  auto result = TensorIRArtifact::create("kernel", DeviceImage(Cubin{{'b'}}),
+                                         SmTarget::sm100a(),
+                                         {{"function", false, std::nullopt}},
+                                         {{"host_entry", {}}}, std::move(host));
   EXPECT_EQ(result.status().code(), StatusCode::kInvalidArgument);
   EXPECT_EQ(result.status().message(),
             "TensorIRArtifact: invalid host module bytes or triple");

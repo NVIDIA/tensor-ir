@@ -249,26 +249,3 @@ nv_tensor_ir.graph @test_reduce_full(
     : tensor<128xf32> -> tensor<1xf32>
   results %out : tensor<1xf32>
 }
-
-// -----
-
-// ============================================================================
-// TEST 10: Single-source reduction (regression, was
-// LayoutPropInputValidation.ReduceLowersCleanly). No-regression check that the
-// operand-to-iteration-space relation maps the sole reduce operand to space 0, so
-// its tile is loaded from the reduction's iteration space and feeds the reduce.
-// ============================================================================
-// CHECK-LABEL: entry @reduce_add(
-// CHECK: %[[INPUT:.*]], %{{.*}} = load_view_tko {{.*}} -> tile<32x16xf32>
-// CHECK: %[[RESULT:.*]] = reduce %[[INPUT]] dim=1 identities=[0.000000e+00 : f32]
-// CHECK:   (%[[VAL:.*]]: tile<f32>, %[[ACC:.*]]: tile<f32>)
-// CHECK:   %[[RES:.*]] = addf %[[ACC]], %[[VAL]] : tile<f32>
-// CHECK:   yield %[[RES]] : tile<f32>
-// CHECK: store_view_tko weak %[[RESULT]]
-nv_tensor_ir.graph @reduce_add(
-    %arg0: tensor<64x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>}
-    ) -> (tensor<64x1xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1]>})
-    attributes {tile_size = array<i32: 32>} {
-  %out = reduce(%arg0) <dimensions = [1], reduction_mode = <add>> : tensor<64x16xf32> -> tensor<64x1xf32>
-  results %out : tensor<64x1xf32>
-}

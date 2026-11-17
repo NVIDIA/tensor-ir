@@ -1,8 +1,8 @@
 // RUN: tensor_ir-opt %s --split-input-file --mlir-print-local-scope \
-// RUN:   --pass-pipeline='builtin.module(convert-tensor-to-linalg)' \
+// RUN:   --convert-tensor-to-linalg \
 // RUN:   | FileCheck %s --implicit-check-not=nv_tensor_ir.
 // RUN: tensor_ir-opt %s --split-input-file \
-// RUN:   --pass-pipeline='builtin.module(convert-tensor-to-linalg,convert-tensor-to-linalg)' \
+// RUN:   --convert-tensor-to-linalg --convert-tensor-to-linalg \
 // RUN:   | tensor_ir-opt --split-input-file --mlir-print-local-scope \
 // RUN:   | FileCheck %s --implicit-check-not=nv_tensor_ir.
 // RUN: tensor_ir-opt %s --split-input-file --tir-linalg-pipeline | FileCheck %s --check-prefix=LLVM --implicit-check-not=arith.flush_denormals

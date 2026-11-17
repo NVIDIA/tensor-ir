@@ -204,9 +204,8 @@ nv_tensor_ir.graph @reshape_npow2(
 // -----
 
 //===----------------------------------------------------------------------===//
-// Fallback (1D, large): even the conservative path is exercised when
-// the generator track silently produces something - verify that the tile
-// is non-empty (one candidate, clamped to 128).
+// Fallback (1D, large): verify that the conservative path still produces a
+// non-empty candidate list.
 //===----------------------------------------------------------------------===//
 
 // DEFAULT-LABEL: nv_tensor_ir.graph @fallback_1d

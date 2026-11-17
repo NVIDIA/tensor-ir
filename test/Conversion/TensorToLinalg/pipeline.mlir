@@ -1,6 +1,6 @@
 // RUN: tensor_ir-opt %s --tir-linalg-pipeline='stop-after=linalg' \
 // RUN:   | FileCheck %s --check-prefix=LINALG
-// RUN: tensor_ir-opt %s --pass-pipeline='builtin.module(tir-linalg-pipeline{stop-after=linalg-opt})' \
+// RUN: tensor_ir-opt %s --tir-linalg-pipeline='stop-after=linalg-opt' \
 // RUN:   | FileCheck %s --check-prefix=OPT
 // RUN: tensor_ir-opt %s --tir-linalg-pipeline='stop-after=llvm' \
 // RUN:   | FileCheck %s --check-prefix=LLVM --implicit-check-not=linalg. --implicit-check-not=memref.

@@ -1,5 +1,5 @@
 // RUN: tensor_ir-opt %s --split-input-file --verify-diagnostics \
-// RUN:   --pass-pipeline='builtin.module(convert-tensor-to-linalg)'
+// RUN:   --convert-tensor-to-linalg
 
 nv_tensor_ir.graph @mixed_contraction_types(%a: tensor<2x3xf16>, %b: tensor<3x4xf32>) -> tensor<2x4xf32> {
   // expected-error@below {{failed to legalize operation 'nv_tensor_ir.contraction'}}

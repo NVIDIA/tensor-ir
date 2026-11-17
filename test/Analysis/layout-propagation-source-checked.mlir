@@ -72,7 +72,7 @@ nv_tensor_ir.graph @valid_dynamic_iota(%a: tensor<?x16xf32>) -> tensor<?x16xf32>
 
 // The same logical reshape is supported when its physical strides are static.
 nv_tensor_ir.graph @valid_dynamic_reshape(
-    %a: tensor<1x?xf32> {nv_tensor_ir.stride = "(1,1)"}) -> tensor<?xf32> {
+    %a: tensor<1x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1]>}) -> tensor<?xf32> {
   %n = dim %a dimension = 1 : tensor<1x?xf32>
   %r = reshape %a dynamic_dims(%n) : tensor<1x?xf32> -> tensor<?xf32>
   results %r : tensor<?xf32>

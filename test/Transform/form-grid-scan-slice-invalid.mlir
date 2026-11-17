@@ -194,8 +194,7 @@ nv_tensor_ir.graph @unit_reshape_axis_remap(%initial: tensor<8x8xf32>, %values: 
 
 // -----
 
-// Even a unit-only shifted profile is not a positional broadcast. Previously
-// matching the whole output profile up to unit dimensions accepted this case.
+// Even a unit-only shifted profile is not a positional broadcast.
 nv_tensor_ir.graph @shifted_broadcast_profile(%initial: tensor<2x8xf32>, %values: tensor<5x2xf32>)
     -> tensor<2x8xf32> attributes {tile_size = array<i32: 1, 8>} {
   %final = scan_slice(%initial, %values) <scan_dimensions = [0], output_dimensions = []>

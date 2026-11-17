@@ -240,12 +240,12 @@ nv_tensor_ir.graph @test_concat_transpose_col_major(
 // -----
 
 // ============================================================================
-// TEST 6: Self-referenced concat operand (regression, was LayoutPropInputValidation.
-// SelfReferencedConcatOperandLowersWithoutCrashing). The block argument %arg0 is
-// both a direct concat operand (first source) and the source of the two sliced
+// TEST 6: Self-referenced concat operand. The block argument %arg0 is both a
+// direct concat operand (first source) and the source of the two sliced
 // operands, so the operand-to-iteration-space relation must be keyed by operand
-// position. Data flow: source 0 (blocks < 20) loads the block argument directly;
-// the two later sources recompute from slices of the same block argument.
+// position. Data flow: source 0 (blocks < 20) loads the block argument
+// directly; the two later sources recompute from slices of the same block
+// argument.
 // ============================================================================
 // CHECK-LABEL: entry @fused_concatenate
 // CHECK-DAG:   %[[CPOS:.*]] = constant <f32: 5.900000e-01> : tile<1xf32>
@@ -293,13 +293,12 @@ nv_tensor_ir.graph @fused_concatenate(
 // -----
 
 // ============================================================================
-// TEST 7: Pruned concat operand (regression, was LayoutPropInputValidation.
-// PrunedConcatOperandLowersWithoutCrashing). A slice prunes the first source, so
-// the surviving sources carry argument index [1, 2] and the concat builds two
+// TEST 7: Pruned concat operand. A slice prunes the first source, so the
+// surviving sources carry argument index [1, 2] and the concat builds two
 // iteration spaces from three operands. The relation must map through the
 // argument index: the two kept operands (%in1, %in2) each load from their own
-// space, and the pruned %in0 feeds no space (only two if-branches, %in0 is never
-// viewed).
+// space, and the pruned %in0 feeds no space (only two if-branches, %in0 is
+// never viewed).
 // ============================================================================
 // CHECK-LABEL: entry @pruned_concatenate
 // CHECK-SAME:  (%[[IN1:.+]]: tile<ptr<f32>>, %[[IN2:.+]]: tile<ptr<f32>>, %[[OUT:.+]]: tile<ptr<f32>>)
@@ -341,13 +340,12 @@ nv_tensor_ir.graph @pruned_concatenate(
 // -----
 
 // ============================================================================
-// TEST 8: Self-referenced pruned concat operand (regression, was
-// LayoutPropInputValidation.SelfReferencedPrunedConcatOperandLowersWithoutCrashing).
-// A computed value %v feeds the concat twice; the slice prunes the first copy.
-// The pruned operand still carries %v's iteration-space id, so mapping by
-// argument index is required: the kept plain source %arg1 loads on its own space
-// and the surviving self-referenced operand recomputes %v (load %arg0 + 0.5),
-// while the pruned copy contributes no branch.
+// TEST 8: Self-referenced pruned concat operand. A computed value %v feeds the
+// concat twice; the slice prunes the first copy. The pruned operand still
+// carries %v's iteration-space id, so mapping by argument index is required:
+// the kept plain source %arg1 loads on its own space and the surviving
+// self-referenced operand recomputes %v (load %arg0 + 0.5), while the pruned
+// copy contributes no branch.
 // ============================================================================
 // CHECK-LABEL: entry @self_ref_pruned_concatenate
 // CHECK-SAME:  (%[[IN0:.+]]: tile<ptr<f32>>, %[[IN1:.+]]: tile<ptr<f32>>, %[[OUT:.+]]: tile<ptr<f32>>)

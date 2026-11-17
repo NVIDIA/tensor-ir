@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt %s --pass-pipeline='builtin.module(func.func(tir-form-grid))' --mlir-print-debuginfo --split-input-file | FileCheck %s
+// RUN: tensor_ir-opt %s --tir-form-grid --mlir-print-debuginfo --split-input-file | FileCheck %s
 
 // Sizes and strides are permuted together with the transposed input view. The
 // output store retains its source location.

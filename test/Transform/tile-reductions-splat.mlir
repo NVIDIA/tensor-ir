@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt %s --split-input-file --pass-pipeline='builtin.module(func.func(tir-tile-reductions{reduction-tile-size=128}))' | FileCheck %s
+// RUN: tensor_ir-opt %s --split-input-file --tir-tile-reductions='reduction-tile-size=128' | FileCheck %s
 
 // CHECK-LABEL: func.func @splat_reduction(
 // CHECK-SAME: %[[VALUE:[^:]+]]: f32

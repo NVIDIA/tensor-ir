@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt %s --split-input-file --pass-pipeline='builtin.module(func.func(tir-tile-reductions{reduction-tile-size=4}))' | FileCheck %s
+// RUN: tensor_ir-opt %s --split-input-file --tir-tile-reductions='reduction-tile-size=4' | FileCheck %s
 // RUN: tensor_ir-opt %s --split-input-file --pass-pipeline='builtin.module(func.func(canonicalize,tir-tile-reductions{reduction-tile-size=4}))' | FileCheck %s
 
 // A scalar constant captured by the combiner must become a tensor constant.

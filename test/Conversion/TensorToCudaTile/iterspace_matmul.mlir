@@ -290,13 +290,12 @@ nv_tensor_ir.graph @test_matmul_dimension_split(
 // -----
 
 // ============================================================================
-// TEST 9: Matmul with a block-argument LHS (regression, was
-// LayoutPropInputValidation.MatmulWithBlockArgLhsLowersCleanly). The matmul owns
-// two iteration spaces (LHS, RHS); the operand-to-iteration-space relation must
-// keep LHS on space 0 and RHS on space 1 so the block-argument LHS tile is loaded
-// from the LHS tensor. Data flow: the (M,K) tile comes from the [128,64] LHS
-// tensor and the (K,N) tile from the [64,128] RHS tensor, and they feed mmaf in
-// that operand order.
+// TEST 9: Matmul with a block-argument LHS. The matmul owns two iteration
+// spaces (LHS, RHS); the operand-to-iteration-space relation must keep LHS on
+// space 0 and RHS on space 1 so the block-argument LHS tile is loaded from the
+// LHS tensor. Data flow: the (M,K) tile comes from the [128,64] LHS tensor and
+// the (K,N) tile from the [64,128] RHS tensor, and they feed mmaf in that
+// operand order.
 // ============================================================================
 // CHECK-LABEL: entry @matmul_blockarg_lhs
 // CHECK-SAME: (%[[IN0:.*]]: tile<ptr<f32>>, %[[IN1:.*]]: tile<ptr<f32>>, %[[OUT:.*]]: tile<ptr<f32>>)
@@ -359,4 +358,43 @@ nv_tensor_ir.graph @test_matmul_two_dimensions_one_loop(
   %out = matmul(%lhs, %rhs)
     : (tensor<32x768xf32>, tensor<768x16xf32>) -> tensor<32x16xf32>
   results %out : tensor<32x16xf32>
+}
+
+// -----
+
+// ============================================================================
+// TEST 11: 2D matmul whose contracting dimension spans several tiles (one loop)
+// ============================================================================
+// CHECK-LABEL: entry @test_matmul_2d_large_one_loop(
+// CHECK: for %{{.*}} in
+// CHECK: mmaf {{.*}} : tile<32x128xf32>, tile<128x16xf32>, tile<32x16xf32>
+
+nv_tensor_ir.graph @test_matmul_2d_large_one_loop(
+    %arg0: tensor<64x1024xf32>,
+    %arg1: tensor<1024x48xf32>
+    ) -> (tensor<64x48xf32>)
+    attributes {tile_size = array<i32: 32, 16>} {
+  %out = matmul(%arg0, %arg1)
+    : (tensor<64x1024xf32>, tensor<1024x48xf32>) -> tensor<64x48xf32>
+  results %out : tensor<64x48xf32>
+}
+
+// -----
+
+// ============================================================================
+// TEST 12: Matmul whose LHS is masked by floating-point iotas
+// ============================================================================
+// CHECK-LABEL: entry @causal_mask(
+// CHECK: mmaf
+
+nv_tensor_ir.graph @causal_mask(%a: tensor<512x512xf32>, %b: tensor<512x48xf32>)
+    -> tensor<512x48xf32> attributes {tile_size = array<i32: 32, 16>} {
+  %rows = iota dimension = 0 : tensor<512x512xf32>
+  %cols = iota dimension = 1 : tensor<512x512xf32>
+  %mask = cmp %rows oge %cols : tensor<512x512xf32>
+  %zero = constant dense<0.0> : tensor<512x512xf32>
+  %causal = binary_select %mask, %a, %zero : tensor<512x512xf32>
+  %c = matmul(%causal, %b)
+      : (tensor<512x512xf32>, tensor<512x48xf32>) -> tensor<512x48xf32>
+  results %c : tensor<512x48xf32>
 }

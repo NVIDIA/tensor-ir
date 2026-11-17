@@ -1,7 +1,7 @@
-// RUN: tensor_ir-opt %s --split-input-file --pass-pipeline='builtin.module(func.func(tir-tile-reductions{reduction-tile-size=4}))' | FileCheck %s --check-prefixes=BASE,BASE4
-// RUN: tensor_ir-opt %s --split-input-file --pass-pipeline='builtin.module(func.func(tir-tile-reductions{reduction-tile-size=1}))' | FileCheck %s --check-prefixes=BASE,BASE1
-// RUN: tensor_ir-opt %s --split-input-file --pass-pipeline='builtin.module(func.func(tir-tile-reductions{reduction-tile-size=2}))' | FileCheck %s --check-prefixes=COMMON,TILE2
-// RUN: tensor_ir-opt %s --split-input-file --pass-pipeline='builtin.module(func.func(tir-tile-reductions{reduction-tile-size=4}))' | FileCheck %s --check-prefixes=CHECK,COMMON,TILE4
+// RUN: tensor_ir-opt %s --split-input-file --tir-tile-reductions='reduction-tile-size=4' | FileCheck %s --check-prefixes=BASE,BASE4
+// RUN: tensor_ir-opt %s --split-input-file --tir-tile-reductions='reduction-tile-size=1' | FileCheck %s --check-prefixes=BASE,BASE1
+// RUN: tensor_ir-opt %s --split-input-file --tir-tile-reductions='reduction-tile-size=2' | FileCheck %s --check-prefixes=COMMON,TILE2
+// RUN: tensor_ir-opt %s --split-input-file --tir-tile-reductions='reduction-tile-size=4' | FileCheck %s --check-prefixes=CHECK,COMMON,TILE4
 
 // BASE-LABEL: func.func @splat_producer(
 // BASE-SAME: %[[SCALAR:.*]]: f32

@@ -209,12 +209,10 @@ module {
 // -----
 
 // ============================================================================
-// TEST 9: A compile-time constant feeding a layout-changing op (reshape)
-// (regression, was LayoutPropInputValidation.ConstantFeedingLayoutChangingOpLowersCleanly).
-// The constant must receive a layout during layout propagation; before the fix it
-// reached the reshape with no layout data and lowering aborted with "missing
-// layout data". It must now lower cleanly: the constant is materialized as a tile
-// and stored (the trivial reshape folds away).
+// TEST 9: A compile-time constant feeding a layout-changing op (reshape).
+// The constant must receive a layout during layout propagation, so that the
+// reshape has layout data: the constant is materialized as a tile and stored
+// (the trivial reshape folds away).
 // ============================================================================
 // CHECK-LABEL: entry @constant_feeding_reshape
 //  CHECK-SAME: (%[[OUT_PTR:.+]]: tile<ptr<f32>>)
