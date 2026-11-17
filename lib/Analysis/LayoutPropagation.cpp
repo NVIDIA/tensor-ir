@@ -531,8 +531,12 @@ static LogicalResult processOperation(Operation *op, LayoutMap &layouts) {
       strides.append(i == static_cast<unsigned>(dim) ? 1 : 0);
     }
     tcg::Layout layout(getShapeRef(tensorTy), strides);
-    auto result = TensorSourceAttr::get(ctx, /*tensorId=*/-1, /*offset=*/0,
-                                        layout.toString(), {});
+    auto result = TensorSourceAttr::getChecked(
+        [&] { return iotaOp.emitOpError("cannot infer iota layout: "); }, ctx,
+        /*tensorId=*/-1, /*offset=*/0, StringRef(layout.toString()), {});
+    if (!result) {
+      return failure();
+    }
     setLayout(layouts, op, result);
     return success();
   }
@@ -760,7 +764,7 @@ maybeReshapeUnderlying(MatmulSourceAttr source) {
 /// updates the view), so the normalization could leave some layouts with
 /// incorrect shapes. Rebuild the layout to fix this.
 static FailureOr<LayoutSourceAttrInterface>
-rebuildLayoutFixReductions(LayoutSourceAttrInterface source) {
+rebuildLayoutFixReductions(LayoutSourceAttrInterface source, Location loc) {
   return llvm::TypeSwitch<LayoutSourceAttrInterface,
                           FailureOr<LayoutSourceAttrInterface>>(source)
       .Case<TensorSourceAttr>([&](auto attr) { return attr; })
@@ -769,7 +773,7 @@ rebuildLayoutFixReductions(LayoutSourceAttrInterface source) {
             SmallVector<LayoutSourceAttrInterface> sources;
             for (auto source : attr.getSources()) {
               MLIR_ASSIGN_OR_RETURN(auto res,
-                                    rebuildLayoutFixReductions(source));
+                                    rebuildLayoutFixReductions(source, loc));
               sources.push_back(res);
             }
             return static_cast<LayoutSourceAttrInterface>(
@@ -780,7 +784,7 @@ rebuildLayoutFixReductions(LayoutSourceAttrInterface source) {
             SmallVector<LayoutSourceAttrInterface> sources;
             for (auto source : attr.getSources()) {
               MLIR_ASSIGN_OR_RETURN(auto res,
-                                    rebuildLayoutFixReductions(source));
+                                    rebuildLayoutFixReductions(source, loc));
               sources.push_back(res);
             }
             return static_cast<LayoutSourceAttrInterface>(
@@ -790,24 +794,36 @@ rebuildLayoutFixReductions(LayoutSourceAttrInterface source) {
       .Case<ReductionSourceAttr>(
           [&](auto attr) -> FailureOr<LayoutSourceAttrInterface> {
             MLIR_ASSIGN_OR_RETURN(auto src, maybeReshapeUnderlying(attr));
-            MLIR_ASSIGN_OR_RETURN(auto res, rebuildLayoutFixReductions(src));
-            return static_cast<LayoutSourceAttrInterface>(
-                ReductionSourceAttr::get(attr.getContext(), attr.getView(),
-                                         res));
+            MLIR_ASSIGN_OR_RETURN(auto res,
+                                  rebuildLayoutFixReductions(src, loc));
+            auto rebuilt = ReductionSourceAttr::getChecked(
+                [&] { return emitError(loc); }, attr.getContext(),
+                attr.getView(), res);
+            if (!rebuilt) {
+              return failure();
+            }
+            return static_cast<LayoutSourceAttrInterface>(rebuilt);
           })
-      .Case<MatmulSourceAttr>([&](auto attr)
-                                  -> FailureOr<LayoutSourceAttrInterface> {
-        MLIR_ASSIGN_OR_RETURN(auto src, maybeReshapeUnderlying(attr));
-        MLIR_ASSIGN_OR_RETURN(auto lhs, rebuildLayoutFixReductions(src.first));
-        MLIR_ASSIGN_OR_RETURN(auto rhs, rebuildLayoutFixReductions(src.second));
-        return static_cast<LayoutSourceAttrInterface>(MatmulSourceAttr::get(
-            attr.getContext(), attr.getView(), attr.getB(), attr.getM(),
-            attr.getN(), attr.getK(), lhs, rhs));
-      })
+      .Case<MatmulSourceAttr>(
+          [&](auto attr) -> FailureOr<LayoutSourceAttrInterface> {
+            MLIR_ASSIGN_OR_RETURN(auto src, maybeReshapeUnderlying(attr));
+            MLIR_ASSIGN_OR_RETURN(auto lhs,
+                                  rebuildLayoutFixReductions(src.first, loc));
+            MLIR_ASSIGN_OR_RETURN(auto rhs,
+                                  rebuildLayoutFixReductions(src.second, loc));
+            auto rebuilt = MatmulSourceAttr::getChecked(
+                [&] { return emitError(loc); }, attr.getContext(),
+                attr.getView(), attr.getB(), attr.getM(), attr.getN(),
+                attr.getK(), lhs, rhs);
+            if (!rebuilt) {
+              return failure();
+            }
+            return static_cast<LayoutSourceAttrInterface>(rebuilt);
+          })
       .Case<ScanSliceSourceAttr>(
           [&](auto attr) -> FailureOr<LayoutSourceAttrInterface> {
-            MLIR_ASSIGN_OR_RETURN(auto carry,
-                                  rebuildLayoutFixReductions(attr.getCarry()));
+            MLIR_ASSIGN_OR_RETURN(
+                auto carry, rebuildLayoutFixReductions(attr.getCarry(), loc));
             return static_cast<LayoutSourceAttrInterface>(
                 ScanSliceSourceAttr::get(attr.getContext(), carry,
                                          attr.getOutputDimensions(),
@@ -855,7 +871,8 @@ normalizeSingleResult(const LayoutPropagationAnalysis &propagation) {
 
   // Rebuild the input layout to fix reductions.
   auto normalizedResult = rebuildLayoutFixReductions(
-      cast<CompositeSourceAttr>(normalizedSource).getSource(0));
+      cast<CompositeSourceAttr>(normalizedSource).getSource(0),
+      graphOp->getLoc());
   if (failed(normalizedResult)) {
     return graphOp->emitError("failed to reshape reduction layout");
   }
@@ -957,7 +974,8 @@ normalizeMultipleResults(const LayoutPropagationAnalysis &propagation) {
   resultViews.resize(graphResults.size());
   for (auto [index, graphResultIndex] : llvm::enumerate(activeIndices)) {
     MLIR_ASSIGN_OR_RETURN(
-        auto rebuilt, rebuildLayoutFixReductions(normalized.getSource(index)));
+        auto rebuilt, rebuildLayoutFixReductions(normalized.getSource(index),
+                                                 graphOp->getLoc()));
     resultLayouts[graphResultIndex] = rebuilt;
     auto view = dyn_cast<TensorSourceAttr>(
         normalized.getSource(activeResults.size() + index));

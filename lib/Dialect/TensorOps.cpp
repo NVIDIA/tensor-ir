@@ -1473,8 +1473,9 @@ ReduceOp::inferResultLayout(ArrayRef<LayoutSourceAttrInterface> inputLayouts) {
   SmallVector<int64_t> shape = inputLayouts[0].getShape();
   auto view =
       createReductionView(getDimensions(), shape, dropsReducedDimensions());
-  return ReductionSourceAttr::get(getContext(), view.toString(),
-                                  inputLayouts[0]);
+  return ReductionSourceAttr::getChecked(
+      [&] { return emitOpError("cannot infer reduction layout: "); },
+      getContext(), StringRef(view.toString()), inputLayouts[0]);
 }
 
 LayoutSourceAttrInterface ReduceUDOp::inferResultLayout(
@@ -1483,12 +1484,19 @@ LayoutSourceAttrInterface ReduceUDOp::inferResultLayout(
          "expects one input layout for each operand");
   LayoutSourceAttrInterface underlying = inputLayouts[0];
   if (inputLayouts.size() > 1) {
-    underlying = CompositeSourceAttr::get(getContext(), inputLayouts);
+    underlying = CompositeSourceAttr::getChecked(
+        [&] { return emitOpError("cannot infer reduction layout: "); },
+        getContext(), inputLayouts);
+    if (!underlying) {
+      return nullptr;
+    }
   }
   SmallVector<int64_t> shape = underlying.getShape();
   auto view =
       createReductionView(getDimensions(), shape, dropsReducedDimensions());
-  return ReductionSourceAttr::get(getContext(), view.toString(), underlying);
+  return ReductionSourceAttr::getChecked(
+      [&] { return emitOpError("cannot infer reduction layout: "); },
+      getContext(), StringRef(view.toString()), underlying);
 }
 
 void ConvertOp::build(OpBuilder &builder, OperationState &result, Value operand,
@@ -1999,8 +2007,9 @@ LayoutSourceAttrInterface ConcatenateOp::inferResultLayout(
     ArrayRef<LayoutSourceAttrInterface> inputLayouts) {
   assert(inputLayouts.size() == getInputs().size() &&
          "expects one input layout for each input");
-  return ConcatSourceAttr::get(getContext(), getDimension(), inputLayouts,
-                               /*argumentIndex=*/{});
+  return ConcatSourceAttr::getChecked(
+      [&] { return emitOpError("cannot infer concat layout: "); }, getContext(),
+      getDimension(), inputLayouts, /*argumentIndex=*/{});
 }
 
 LogicalResult ContractionOp::verify() {
@@ -2140,9 +2149,10 @@ MatmulOp::inferResultLayout(ArrayRef<LayoutSourceAttrInterface> inputLayouts) {
   SmallVector<int64_t> domainShape(shape);
   domainShape.push_back(getStaticLoopRanges().back());
   tcg::Layout view{tcg::Shape(domainShape)};
-  return MatmulSourceAttr::get(
-      getContext(), view.toString(), sizeB, shape[shape.size() - 2],
-      shape.back(), domainShape.back(), inputLayouts[0], inputLayouts[1]);
+  return MatmulSourceAttr::getChecked(
+      [&] { return emitOpError("cannot infer matmul layout: "); }, getContext(),
+      StringRef(view.toString()), sizeB, shape[shape.size() - 2], shape.back(),
+      domainShape.back(), inputLayouts[0], inputLayouts[1]);
 }
 
 /// Returns the element types that a staged matmul can use for its result, for

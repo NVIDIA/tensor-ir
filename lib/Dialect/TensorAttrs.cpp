@@ -7,6 +7,7 @@
 #include "tensor_ir/Support/TCutegen.h"
 
 #include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/Diagnostics.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/Support/Debug.h"
@@ -534,8 +535,12 @@ TensorSourceAttr::reshape(ArrayRef<int64_t> newShape) const {
     return nullptr;
   }
 
-  return TensorSourceAttr::get(getContext(), getTensorId(), getOffset(),
-                               result.toString(), getDynamicValueMapping());
+  // Layout searches may try another reshape after this one fails.
+  ScopedDiagnosticHandler handler(getContext(),
+                                  [](Diagnostic &) { return success(); });
+  return TensorSourceAttr::getChecked(
+      UnknownLoc::get(getContext()), getContext(), getTensorId(), getOffset(),
+      StringRef(result.toString()), getDynamicValueMapping());
 }
 
 LayoutSourceAttrInterface
