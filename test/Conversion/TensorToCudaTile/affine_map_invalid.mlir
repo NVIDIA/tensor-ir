@@ -237,7 +237,7 @@ nv_tensor_ir.graph @dynamic_persistence(%a: tensor<8x?xf32>)
 
 //--- fp4.mlir
 
-// expected-error @+1 {{scalar FP4 values cannot be represented as CUDA Tile tiles}}
+// expected-error @+1 {{CUDA Tile cannot represent rank-0 element type 'f4E2M1FN'}}
 nv_tensor_ir.graph @fp4_scalar_argument(%value: f4E2M1FN) -> tensor<2x2xf4E2M1FN> {
   %tile = splat %value : tensor<2x2xf4E2M1FN>
   results %tile : tensor<2x2xf4E2M1FN>
@@ -245,19 +245,21 @@ nv_tensor_ir.graph @fp4_scalar_argument(%value: f4E2M1FN) -> tensor<2x2xf4E2M1FN
 
 // -----
 
-nv_tensor_ir.graph @fp4_scalar_constant() -> tensor<2x2xf4E2M1FN> {
-  // expected-error @+1 {{scalar FP4 values cannot be represented as CUDA Tile tiles}}
+nv_tensor_ir.graph @fp4_scalar_constant() -> tensor<2x2xf32> {
+  // expected-error @+1 {{CUDA Tile cannot represent rank-0 element type 'f4E2M1FN'}}
   %value = constant 1.0 : f4E2M1FN
   %tile = splat %value : tensor<2x2xf4E2M1FN>
-  results %tile : tensor<2x2xf4E2M1FN>
+  %result = convert %tile : tensor<2x2xf4E2M1FN> -> tensor<2x2xf32>
+  results %result : tensor<2x2xf32>
 }
 
 // -----
 
-nv_tensor_ir.graph @fp4_single_element() -> tensor<1x1xf4E2M1FN> {
+nv_tensor_ir.graph @fp4_single_element() -> tensor<1x1xf32> {
   // expected-error @+1 {{F4E2M1FN tiles must have an even number of elements}}
   %tile = constant dense<1.0> : tensor<1x1xf4E2M1FN>
-  results %tile : tensor<1x1xf4E2M1FN>
+  %result = convert %tile : tensor<1x1xf4E2M1FN> -> tensor<1x1xf32>
+  results %result : tensor<1x1xf32>
 }
 
 //--- partition-shape.mlir

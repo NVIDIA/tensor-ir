@@ -6,6 +6,8 @@
 
 #include "tensor_ir/Conversion/TensorToCudaTile/TensorToCudaTileInternal.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
+
 #include "llvm/ADT/TypeSwitch.h"
 
 #include "cuda_tile/Dialect/CudaTile/IR/Ops.h"
@@ -93,17 +95,42 @@ Value buildErfApprox(OpBuilder &rewriter, Location loc, Value tile) {
 }
 namespace {
 
+static bool isCudaTileArithmeticElementType(Type type) {
+  return type.isInteger() || type.isF16() || type.isBF16() || type.isF32() ||
+         type.isF64();
+}
+
+/// Reject element types that CUDA Tile's base-float arithmetic cannot accept.
+static LogicalResult requireArithmeticElementType(Operation *op, Type type,
+                                                  StringRef opKind) {
+  if (isCudaTileArithmeticElementType(type)) {
+    return success();
+  }
+  return op->emitError()
+         << "CUDA Tile " << opKind << " does not support element type " << type
+         << "; use the operation's compute type or insert an explicit convert "
+            "to f16, bf16, f32, or f64";
+}
+
 /// Whether a `ConvertOp` describes a type conversion the lowering can emit.
-/// Mirrors the dispatch in `ConvertOpConversion::matchAndRewrite`: the only
-/// unsupported combination is a conversion to/from a non-float, non-integer
-/// element type.
+/// Mirrors the dispatch in `ConvertOpConversion::matchAndRewrite` and the
+/// CUDA Tile verifiers of the emitted ops: float-to-i1 lowers to `cmpf`, which
+/// only accepts base floats; conversion to f8E8M0FNU lowers to `ftof` with
+/// nearest-even rounding (rejected for f8E8M0FNU) or to `itof` (also rejected).
 bool isConvertSupported(ConvertOp op) {
   Type inputType = op.getInput().getType().getElementType();
   Type outputType = op.getType().getElementType();
+  // Identity conversions fold away without emitting a CUDA Tile conversion.
+  if (inputType == outputType) {
+    return true;
+  }
+  if (isa<Float8E8M0FNUType>(outputType)) {
+    return false;
+  }
   if (outputType.isInteger(1)) {
-    // Conversion to boolean is supported from i1, float, or integer inputs.
-    return inputType.isInteger(1) || inputType.isFloat() ||
-           inputType.isInteger();
+    // Conversion to boolean is supported from i1, base float, or integer
+    // inputs.
+    return inputType.isInteger(1) || isCudaTileArithmeticElementType(inputType);
   }
   // All other conversions require both sides to be float or integer.
   return (inputType.isFloat() || inputType.isInteger()) &&
@@ -117,6 +144,16 @@ bool isConvertSupported(ConvertOp op) {
 /// patterns enforce in both codegen strategies. Ops without an element-type
 /// restriction trivially succeed.
 LogicalResult validatePointwiseOpLowerable(Operation *op) {
+  if (isa<arith::AddFOp, arith::SubFOp, arith::MulFOp, arith::DivFOp,
+          arith::RemFOp, arith::MaximumFOp, arith::MinimumFOp, arith::NegFOp>(
+          op)) {
+    if (failed(requireArithmeticElementType(
+            op, getElementTypeOrSelf(op->getResult(0).getType()),
+            "reduction arithmetic"))) {
+      return failure();
+    }
+  }
+
   // Common predicate: result element type is float or integer.
   auto resultIsFloatOrInt = [](Operation *op) {
     auto elementType =
@@ -145,15 +182,62 @@ LogicalResult validatePointwiseOpLowerable(Operation *op) {
         return success();
       })
       .Case<CmpOp>([&](CmpOp typedOp) -> LogicalResult {
-        Type elementType = typedOp.getLhs().getType().getElementType();
+        Type elementType = getElementTypeOrSelf(typedOp.getLhs().getType());
         if (!elementType.isFloat() && !elementType.isInteger()) {
           return typedOp.emitError("unsupported element type");
+        }
+        if (elementType.isFloat()) {
+          return requireArithmeticElementType(typedOp, elementType,
+                                              "comparison");
+        }
+        return success();
+      })
+      .Case<arith::CmpFOp>([&](arith::CmpFOp typedOp) -> LogicalResult {
+        Type elementType = getElementTypeOrSelf(typedOp.getLhs().getType());
+        if (!elementType.isFloat() && !elementType.isInteger()) {
+          return typedOp.emitError("unsupported element type");
+        }
+        if (elementType.isFloat() && failed(requireArithmeticElementType(
+                                         typedOp, elementType, "comparison"))) {
+          return failure();
+        }
+        if (!isReductionBodyCmpFPredicateSupported(typedOp.getPredicate())) {
+          return typedOp.emitError("unsupported comparison predicate");
         }
         return success();
       })
       .Case<ConvertOp>([&](ConvertOp typedOp) -> LogicalResult {
         if (!isConvertSupported(typedOp)) {
           return typedOp.emitError("unsupported type conversion");
+        }
+        return success();
+      })
+      .Case<IotaOp>([&](IotaOp typedOp) -> LogicalResult {
+        // Float iota lowers through `itof`, which cannot produce f8E8M0FNU.
+        if (isa<Float8E8M0FNUType>(typedOp.getType().getElementType())) {
+          return typedOp.emitError("unsupported element type");
+        }
+        return success();
+      })
+      .Case<BinarySelectOp, arith::SelectOp>([&](auto typedOp)
+                                                 -> LogicalResult {
+        // CUDA Tile `select` cannot operate on sub-byte element types.
+        if (isa<Float4E2M1FNType>(getElementTypeOrSelf(typedOp.getType()))) {
+          return typedOp.emitError("unsupported element type");
+        }
+        return success();
+      })
+      .Case<MatmulOp>([&](MatmulOp typedOp) -> LogicalResult {
+        // Mirrors ExpandOps, which runs for both strategies.
+        if (!MatmulOp::deduceCudaTileStagedMatmulTypes(
+                typedOp.getA().getType().getElementType(),
+                typedOp.getB().getType().getElementType())) {
+          return typedOp.emitError("unsupported input element types");
+        }
+        // Unsupported result types are staged through ConvertOp, which cannot
+        // produce f8E8M0FNU.
+        if (isa<Float8E8M0FNUType>(typedOp.getType().getElementType())) {
+          return typedOp.emitError("unsupported result element type");
         }
         return success();
       })

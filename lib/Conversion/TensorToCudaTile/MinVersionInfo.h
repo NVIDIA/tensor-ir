@@ -7,9 +7,13 @@
 #include "mlir/Support/LogicalResult.h"
 
 #include "cuda_tile/Bytecode/Common/Version.h"
+#include <optional>
 
 namespace mlir {
 class ModuleOp;
+class Type;
+class Float8E4M3FNType;
+class Float8E5M2Type;
 class Float8E8M0FNUType;
 class Float4E2M1FNType;
 class Float8E5M3FNUType;
@@ -22,6 +26,11 @@ class FPowIOp;
 } // namespace mlir::cuda_tile
 
 namespace mlir::nv_tensor_ir {
+
+/// Returns the introduction version for a versioned CUDA Tile element type.
+/// Unversioned types return std::nullopt.
+std::optional<cuda_tile::BytecodeVersion>
+getMinCudaTileBytecodeVersion(Type type);
 
 /// Check the versioned attributes and element types emitted by TensorToCudaTile.
 /// Keep this explicit until CUDA Tile's minimum-version analyzer is reliable.
@@ -70,6 +79,18 @@ template <>
 inline cuda_tile::BytecodeVersion
 getMinCudaTileBytecodeVersion<ExpApproxRounding>() {
   return *cuda_tile::BytecodeVersion::fromVersion(13, 3);
+}
+
+template <>
+inline cuda_tile::BytecodeVersion
+getMinCudaTileBytecodeVersion<Float8E4M3FNType>() {
+  return *cuda_tile::BytecodeVersion::fromVersion(13, 1);
+}
+
+template <>
+inline cuda_tile::BytecodeVersion
+getMinCudaTileBytecodeVersion<Float8E5M2Type>() {
+  return *cuda_tile::BytecodeVersion::fromVersion(13, 1);
 }
 
 template <>

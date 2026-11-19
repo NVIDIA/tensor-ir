@@ -133,6 +133,9 @@ public:
     addConversion(
         [context](IndexType) -> Type { return scalarIndex(context); });
     addConversion([](FloatType type) -> Type {
+      if (isa<Float4E2M1FNType>(type)) {
+        return {};
+      }
       return cuda_tile::TileType::get(ArrayRef<int64_t>{}, type);
     });
     addConversion([context](IntegerType type) -> Type {
@@ -140,8 +143,18 @@ public:
                                       convertElementType(context, type));
     });
     addConversion([context](RankedTensorType type) -> Type {
-      return cuda_tile::TileType::get(
-          type.getShape(), convertElementType(context, type.getElementType()));
+      Type elementType = type.getElementType();
+      if (!type.hasStaticShape()) {
+        return {};
+      }
+      if (isa<Float4E2M1FNType>(elementType) &&
+          (type.getRank() == 0 || type.getNumElements() % 2 != 0 ||
+           llvm::any_of(type.getShape(),
+                        [](int64_t extent) { return extent <= 0; }))) {
+        return {};
+      }
+      return cuda_tile::TileType::get(type.getShape(),
+                                      convertElementType(context, elementType));
     });
     addConversion([context](MemRefType type, SmallVectorImpl<Type> &results)
                       -> std::optional<LogicalResult> {

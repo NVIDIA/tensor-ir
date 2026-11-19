@@ -3640,6 +3640,30 @@ validateAffineTileShapes(GraphOp graphOp,
   return success();
 }
 
+static LogicalResult
+initializeAffineMapConversionState(GraphOp graphOp,
+                                   TensorToCudaTileConversionState &state) {
+  state.clear();
+  auto argumentDescriptors = getTensorDescriptors(graphOp.getArgumentTypes(),
+                                                  graphOp.getAllArgAttrs());
+  if (failed(argumentDescriptors)) {
+    return graphOp.emitError(
+        "Failed to get tensor descriptors for input tensors");
+  }
+  auto resultDescriptors = getTensorDescriptors(graphOp.getResultTypes(),
+                                                graphOp.getAllResultAttrs());
+  if (failed(resultDescriptors)) {
+    return graphOp.emitError(
+        "Failed to get tensor descriptors for output tensors");
+  }
+  state.argumentDescriptors = std::move(*argumentDescriptors);
+  state.resultDescriptors = std::move(*resultDescriptors);
+  if (failed(computeKernelInfoAndTileSizes(graphOp, state))) {
+    return failure();
+  }
+  return validateAffineTileShapes(graphOp, state);
+}
+
 static LogicalResult emitAffineHost(cuda_tile::EntryOp entry,
                                     FunctionType signature,
                                     TensorToCudaTileConversionState &state) {
@@ -3738,23 +3762,7 @@ public:
   }
 
   LogicalResult start(GraphOp graphOp) override {
-    conversionState.clear();
-    auto argumentDescriptors = getTensorDescriptors(graphOp.getArgumentTypes(),
-                                                    graphOp.getAllArgAttrs());
-    if (failed(argumentDescriptors)) {
-      return graphOp.emitError(
-          "Failed to get tensor descriptors for input tensors");
-    }
-    auto resultDescriptors = getTensorDescriptors(graphOp.getResultTypes(),
-                                                  graphOp.getAllResultAttrs());
-    if (failed(resultDescriptors)) {
-      return graphOp.emitError(
-          "Failed to get tensor descriptors for output tensors");
-    }
-    conversionState.argumentDescriptors = std::move(*argumentDescriptors);
-    conversionState.resultDescriptors = std::move(*resultDescriptors);
-    if (failed(computeKernelInfoAndTileSizes(graphOp, conversionState)) ||
-        failed(validateAffineTileShapes(graphOp, conversionState))) {
+    if (failed(initializeAffineMapConversionState(graphOp, conversionState))) {
       return failure();
     }
 
@@ -3829,10 +3837,32 @@ private:
   }
 };
 
+static TensorToCudaTileConversionState
+createAffineMapConversionStateData(const CodegenOptions &codegenOptions,
+                                   const CudaTileOptions &cudaTileOptions) {
+  TensorToCudaTileConversionState state;
+  state.tileSize.assign(codegenOptions.tileSize.begin(),
+                        codegenOptions.tileSize.end());
+  state.numCTAs = codegenOptions.ctaCount;
+  state.occupancy = cudaTileOptions.occupancy;
+  state.numWarps = cudaTileOptions.warpCount;
+  state.smCount = cudaTileOptions.smCount;
+  state.persistence = cudaTileOptions.persistenceMode;
+  return state;
+}
+
 } // namespace
 
 namespace mlir::nv_tensor_ir {
 namespace tensor_to_cuda_tile {
+
+LogicalResult validateAffineMapTileShapes(GraphOp graphOp,
+                                          const CompilerInvocation &options) {
+  graphOp.getContext()->getOrLoadDialect<cuda_tile::CudaTileDialect>();
+  TensorToCudaTileConversionState state =
+      createAffineMapConversionStateData(options.codegen, options.cudaTile);
+  return initializeAffineMapConversionState(graphOp, state);
+}
 
 std::unique_ptr<AffineMapConversionState>
 createAffineMapConversionState(MLIRContext *context,
@@ -3843,14 +3873,8 @@ createAffineMapConversionState(MLIRContext *context,
       cudaTileOptions.bytecodeVersion);
   assert(targetBytecodeVersion.ok() && "expected validated bytecode version");
 
-  TensorToCudaTileConversionState state;
-  state.tileSize.assign(codegenOptions.tileSize.begin(),
-                        codegenOptions.tileSize.end());
-  state.numCTAs = codegenOptions.ctaCount;
-  state.occupancy = cudaTileOptions.occupancy;
-  state.numWarps = cudaTileOptions.warpCount;
-  state.smCount = cudaTileOptions.smCount;
-  state.persistence = cudaTileOptions.persistenceMode;
+  TensorToCudaTileConversionState state =
+      createAffineMapConversionStateData(codegenOptions, cudaTileOptions);
 
   bool enableExperimentalCudaTileOps = false;
   return std::make_unique<ConversionStateImpl>(context, std::move(state),

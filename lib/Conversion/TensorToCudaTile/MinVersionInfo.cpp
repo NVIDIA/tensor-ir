@@ -6,11 +6,23 @@
 #include "mlir/IR/AttrTypeSubElements.h"
 #include "mlir/IR/BuiltinOps.h"
 
+#include "llvm/ADT/TypeSwitch.h"
+
 #include "cuda_tile/Dialect/CudaTile/IR/Ops.h"
 #include <algorithm>
 
 using namespace mlir;
 using namespace mlir::nv_tensor_ir;
+
+std::optional<cuda_tile::BytecodeVersion>
+mlir::nv_tensor_ir::getMinCudaTileBytecodeVersion(Type type) {
+  return llvm::TypeSwitch<Type, std::optional<cuda_tile::BytecodeVersion>>(type)
+      .Case<Float8E4M3FNType, Float8E5M2Type, Float8E8M0FNUType,
+            Float4E2M1FNType, Float8E5M3FNUType>([](auto versionedType) {
+        return getMinCudaTileBytecodeVersion<decltype(versionedType)>();
+      })
+      .Default(std::nullopt);
+}
 
 LogicalResult
 mlir::nv_tensor_ir::validateBytecodeVersion(ModuleOp parentModule,
@@ -19,15 +31,8 @@ mlir::nv_tensor_ir::validateBytecodeVersion(ModuleOp parentModule,
     auto minimum = cuda_tile::BytecodeVersion::kMinSupportedVersion;
     AttrTypeWalker typeWalker;
     typeWalker.addWalk([&](Type type) {
-      if (isa<Float8E8M0FNUType>(type)) {
-        minimum = std::max(minimum,
-                           getMinCudaTileBytecodeVersion<Float8E8M0FNUType>());
-      } else if (isa<Float4E2M1FNType>(type)) {
-        minimum = std::max(minimum,
-                           getMinCudaTileBytecodeVersion<Float4E2M1FNType>());
-      } else if (isa<Float8E5M3FNUType>(type)) {
-        minimum = std::max(minimum,
-                           getMinCudaTileBytecodeVersion<Float8E5M3FNUType>());
+      if (std::optional typeMinimum = getMinCudaTileBytecodeVersion(type)) {
+        minimum = std::max(minimum, *typeMinimum);
       }
     });
     module.walk([&](Operation *op) {

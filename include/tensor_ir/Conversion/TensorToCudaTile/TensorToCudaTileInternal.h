@@ -13,6 +13,7 @@
 #include "tensor_ir/Conversion/TensorToCudaTile/TensorToCudaTile.h"
 #include "tensor_ir/Dialect/TensorIR.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/Transforms/DialectConversion.h"
 
@@ -63,6 +64,10 @@ LogicalResult lowerPointwiseOp(
     Operation *op, ArrayRef<Value> operands, cuda_tile::TileType resultType,
     ConversionPatternRewriter &rewriter, bool enableExperimentalCudaTileOps,
     cuda_tile::BytecodeVersion targetBytecodeVersion);
+
+/// Whether the staged reduction-body conversion can lower this floating-point
+/// comparison predicate.
+bool isReductionBodyCmpFPredicateSupported(arith::CmpFPredicate predicate);
 
 /// ----- Implemented in `PointwiseOps.cpp` ------------------------------------
 

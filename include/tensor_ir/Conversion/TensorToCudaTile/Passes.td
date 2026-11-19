@@ -8,6 +8,19 @@
 
 include "mlir/Pass/PassBase.td"
 
+def CudaTileTypePreflightPass
+    : Pass<"cuda-tile-type-preflight", "nv_tensor_ir::GraphOp"> {
+  let summary = "Validate source types before CUDA Tile graph analysis";
+  let options = [
+    Option<"kernelTarget", "kernel-target", "std::string",
+           /*default=*/"\"sm_100f\"",
+           "Target SM and portability contract used to validate CUDA Tile "
+           "dtypes.">,
+    Option<"targetBytecodeVersion", "target-bytecode-version", "std::string",
+           /*default=*/"\"default\"", "CUDA Tile bytecode target.">,
+  ];
+}
+
 def TensorToCudaTileConversionPass : Pass<"convert-tensor-to-cuda-tile", "mlir::ModuleOp"> {
   let summary = "Convert Tensor IR to Cuda Tile IR";
   let description = [{

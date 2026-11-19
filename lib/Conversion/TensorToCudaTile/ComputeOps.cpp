@@ -1536,6 +1536,10 @@ using SelectConversion =
 
 } // namespace
 
+bool isReductionBodyCmpFPredicateSupported(arith::CmpFPredicate predicate) {
+  return convertComparator(predicate).has_value();
+}
+
 LogicalResult lowerPointwiseOp(
     Operation *op, ArrayRef<Value> operands, cuda_tile::TileType resultType,
     ConversionPatternRewriter &rewriter, bool enableExperimentalCudaTileOps,

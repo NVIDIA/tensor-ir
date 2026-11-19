@@ -22,6 +22,12 @@ void buildGraphAnalysisPipeline(mlir::OpPassManager &pm,
                                 const CompilerInvocation &opts) {
   SmTarget target = *opts.getKernelSmTarget();
 
+  CudaTileTypePreflightPassOptions typeOptions;
+  typeOptions.kernelTarget = target.toString();
+  typeOptions.targetBytecodeVersion = opts.cudaTile.bytecodeVersion;
+  pm.addNestedPass<nv_tensor_ir::GraphOp>(
+      nv_tensor_ir::createCudaTileTypePreflightPass(typeOptions));
+
   pm.addNestedPass<nv_tensor_ir::GraphOp>(
       nv_tensor_ir::createMaterializeDefaultStridesPass());
   // Must follow MaterializeDefaultStrides: reads the explicit result strides.

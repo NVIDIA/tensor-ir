@@ -135,6 +135,18 @@ module {
 
 module {
   gpu.module @kernels {
+    // expected-error @+1 {{CUDA Tile packed 4-bit memory access does not support non-default memory spaces for element type 'f4E2M1FN' used by block argument #0}}
+    func.func @fp4_memory(
+        %input: memref<16xf4E2M1FN, #ptr.generic_space>) attributes {gpu.kernel} {
+      return
+    }
+  }
+}
+
+// -----
+
+module {
+  gpu.module @kernels {
     // expected-error @+1 {{logical memref strides must be non-negative or dynamic}}
     func.func @negative_stride(%arg: memref<4xf32, strided<[-1]>>) attributes {gpu.kernel} {
       return
@@ -213,7 +225,7 @@ module {
 
 module {
   gpu.module @kernels {
-    // expected-error @+1 {{scalar FP4 values cannot be represented as CUDA Tile tiles}}
+    // expected-error @+1 {{CUDA Tile cannot represent rank-0 element type 'f4E2M1FN'}}
     func.func @fp4_scalar_argument(%value: f4E2M1FN) attributes {gpu.kernel} {
       return
     }
@@ -225,7 +237,7 @@ module {
 module {
   gpu.module @kernels {
     func.func @fp4_single_element() attributes {gpu.kernel} {
-      // expected-error @+1 {{F4E2M1FN tiles must have an even number of elements}}
+      // expected-error @+1 {{CUDA Tile cannot represent odd-element type 'f4E2M1FN'}}
       %value = nv_tensor_ir.constant dense<1.0> : tensor<1xf4E2M1FN>
       return
     }
@@ -237,7 +249,7 @@ module {
 module {
   gpu.module @kernels {
     func.func @fp4_scalar_constant() attributes {gpu.kernel} {
-      // expected-error @+1 {{scalar FP4 values cannot be represented as CUDA Tile tiles}}
+      // expected-error @+1 {{CUDA Tile cannot represent rank-0 element type 'f4E2M1FN'}}
       %value = nv_tensor_ir.constant 1.0 : f4E2M1FN
       %tile = nv_tensor_ir.splat %value : tensor<8xf4E2M1FN>
       return
@@ -251,7 +263,7 @@ module {
   gpu.module @kernels {
     func.func @fp4_reduction_combine() attributes {gpu.kernel} {
       %input = nv_tensor_ir.constant dense<1.0> : tensor<2x4xf4E2M1FN>
-      // expected-error @+1 {{FP4 reductions require scalar combine values that CUDA Tile cannot represent}}
+      // expected-error @+1 {{CUDA Tile cannot represent rank-0 element type 'f4E2M1FN'}}
       %result = nv_tensor_ir.reduce_ud(%input)
           <dimensions = [1], identity = [0.0 : f4E2M1FN]>
           (%accumulator: f4E2M1FN, %value: f4E2M1FN) {
@@ -267,7 +279,7 @@ module {
 
 module {
   gpu.module @kernels {
-    // expected-error @+1 {{failed to verify 'elementType'}}
+    // expected-error @+1 {{CUDA Tile cannot represent element type 'f80'}}
     func.func @unsupported_scalar_type(%value: f80) attributes {gpu.kernel} {
       return
     }

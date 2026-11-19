@@ -5,12 +5,14 @@
 
 #include "tensor_ir/Artifact/TensorIRArtifact.h"
 #include "tensor_ir/Compiler/CudaTile/Pipelines.h"
+#include "tensor_ir/Conversion/TensorToCudaTile/TensorToCudaTile.h"
 #include "tensor_ir/Dialect/TensorIR.h"
 #include "tensor_ir/Runtime/HostRuntimeAbi.h"
 #include "tensor_ir/Support/Status.h"
 #include "tensor_ir/Transform/TranslateToArtifact.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/IR/Diagnostics.h"
 #include "mlir/Pass/PassManager.h"
 
 #include "llvm/ADT/SmallString.h"
@@ -209,9 +211,9 @@ static bool isSupportedTensorIrOp(Operation *op) {
              arith::SelectOp, arith::ConstantOp>(op);
 }
 
-/// Lightweight legality check that avoids running graph analysis or conversion
-/// so that `canCompile` remains cheap.
-static bool isSupportedGraph(GraphOp graphOp) {
+/// Source legality check shared by `canCompile` and compilation.
+static bool isSupportedGraph(GraphOp graphOp,
+                             const CompilerInvocation &options) {
   WalkResult walk = graphOp.walk([](Operation *op) {
     if (isa<DynamicDimsOpInterface>(op) &&
         failed(nv_tensor_ir::detail::verifyDynamicDimsOpInterface(op))) {
@@ -223,6 +225,9 @@ static bool isSupportedGraph(GraphOp graphOp) {
     return WalkResult::advance();
   });
   if (walk.wasInterrupted()) {
+    return false;
+  }
+  if (failed(tensor_to_cuda_tile::validateCudaTileTypes(graphOp, options))) {
     return false;
   }
 
@@ -238,9 +243,62 @@ static bool isSupportedGraph(GraphOp graphOp) {
   return true;
 }
 
-static bool hasSupportedGraphs(ModuleOp module) {
+static bool isFp4Type(Type type) {
+  if (auto shaped = dyn_cast<ShapedType>(type)) {
+    type = shaped.getElementType();
+  }
+  return isa<Float4E2M1FNType>(type);
+}
+
+static bool containsFp4(GraphOp graphOp) {
+  if (llvm::any_of(graphOp.getArgumentTypes(), isFp4Type) ||
+      llvm::any_of(graphOp.getResultTypes(), isFp4Type)) {
+    return true;
+  }
+  WalkResult result = graphOp.walk([&](Operation *op) {
+    if (llvm::any_of(op->getResultTypes(), isFp4Type)) {
+      return WalkResult::interrupt();
+    }
+    for (Region &region : op->getRegions()) {
+      for (Block &block : region) {
+        if (llvm::any_of(block.getArgumentTypes(), isFp4Type)) {
+          return WalkResult::interrupt();
+        }
+      }
+    }
+    return WalkResult::advance();
+  });
+  return result.wasInterrupted();
+}
+
+static bool hasSupportedGraphs(ModuleOp module,
+                               const CompilerInvocation &options) {
   auto graphs = module.getOps<GraphOp>();
-  return !graphs.empty() && llvm::all_of(graphs, isSupportedGraph);
+  if (graphs.empty() || !llvm::all_of(graphs, [&](GraphOp graph) {
+        return isSupportedGraph(graph, options);
+      })) {
+    return false;
+  }
+  if (options.cudaTile.codegenStrategy != CudaTileCodegenStrategy::AffineMap ||
+      llvm::none_of(graphs, containsFp4)) {
+    return true;
+  }
+
+  // AffineMap composes the option tile through discovered iteration-space maps,
+  // caps partition dimensions to static extents, and auto-selects when no
+  // option was supplied. Analyze a clone so capability queries validate those
+  // exact concrete shapes without mutating their input module.
+  OwningOpRef<ModuleOp> analyzed(module.clone());
+  PassManager pm(module.getContext());
+  buildGraphAnalysisPipeline(pm, options);
+  if (failed(pm.run(*analyzed))) {
+    return false;
+  }
+  return llvm::all_of(analyzed->getOps<GraphOp>(), [&](GraphOp graph) {
+    return !containsFp4(graph) ||
+           succeeded(tensor_to_cuda_tile::validateAffineMapTileShapes(graph,
+                                                                      options));
+  });
 }
 
 static std::string createUniqueReproducerDir(StringRef dir) {
@@ -320,13 +378,15 @@ namespace mlir::nv_tensor_ir::backend::cuda_tile {
 
 bool CudaTileCompiler::canCompile(ModuleOp module,
                                   const CompilerInvocation &options) const {
-  return options.validate().ok() && hasSupportedGraphs(module);
+  ScopedDiagnosticHandler silenceDiagnostics(
+      module.getContext(), [](Diagnostic &) { return success(); });
+  return options.validate().ok() && hasSupportedGraphs(module, options);
 }
 
 StatusOr<std::unique_ptr<::tensor_ir::rt::TensorIRArtifact>>
 CudaTileCompiler::compile(ModuleOp module, const CompilerInvocation &options) {
   TIR_RETURN_IF_ERROR(options.validate());
-  if (!hasSupportedGraphs(module)) {
+  if (!hasSupportedGraphs(module, options)) {
     return Status::CompilationError("Expected supported TensorIR graphs");
   }
 

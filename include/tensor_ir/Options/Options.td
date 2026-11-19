@@ -186,6 +186,7 @@ def CompilerInvocation
       ]>;
 
 def LayoutPropagationPipelineOptions : PipelineOptions<[
+    PipelineOption<DeviceTargetOptions, "kernelTarget", "\"sm_100f\"">,
     PipelineOption<CodegenOptions, "tileSize">,
     PipelineOption<CudaTileOptions, "bytecodeVersion">,
     PipelineOption<CudaTileOptions, "reductionTileSize">,

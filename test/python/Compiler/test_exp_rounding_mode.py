@@ -138,7 +138,7 @@ def test_pre_13_3_bytecode_policy(mode, capfd):
                 assert program.get_bytecode()
         else:
             with pytest.raises(
-                RuntimeError, match="CUDA Tile compilation pipeline failed"
+                RuntimeError, match="Expected supported TensorIR graphs"
             ):
                 runtime.compile(module, options=options)
             assert "requires CUDA Tile bytecode version 13.3" in capfd.readouterr().err

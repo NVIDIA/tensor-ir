@@ -32,6 +32,30 @@ module @copy_module {
 
 // -----
 
+module @retained_host_function_module {
+  func.func @host(%arg0: i128) {
+    return
+  }
+  llvm.func @llvm_host(%arg0: i128) {
+    llvm.return
+  }
+  gpu.module @kernels {
+    func.func @kernel() attributes {gpu.kernel} {
+      return
+    }
+  }
+}
+
+// CHECK-LABEL: module @retained_host_function_module
+// CHECK-LABEL: func.func @host(
+// CHECK-SAME:  %[[HOST_ARG:.+]]: i128)
+// CHECK-LABEL: llvm.func @llvm_host(
+// CHECK-SAME:  %[[LLVM_HOST_ARG:.+]]: i128)
+// CHECK-LABEL: cuda_tile.module @cuda_tile_retained_host_function_module
+// CHECK-LABEL: entry @kernel()
+
+// -----
+
 module @padding_values_module {
   gpu.module @kernels {
   func.func @padding_values(
@@ -165,6 +189,28 @@ module @f4_broadcast_view_module {
 // CHECK: %[[OUTPUT_VIEW:.*]] = make_tensor_view %[[OUTPUT_ALIGNED]], shape = [16, 1, 1], strides = [1, 2, 2]
 // CHECK: %[[OUTPUT_PARTITION:.*]] = make_partition_view %[[OUTPUT_VIEW]]
 // CHECK: store_view_tko weak %[[EXTRACTED]], %[[OUTPUT_PARTITION]]
+
+// -----
+
+// An odd FP4 tensor-view extent is legal when the concrete access tile is even
+// and does not include the unpaired final element.
+module @f4_odd_extent_view_module {
+  gpu.module @kernels {
+    func.func @f4_odd_extent_view(
+        %input: memref<15xf4E2M1FN>) attributes {gpu.kernel} {
+      %loaded = nv_tensor_ir.load %input tile_indices [0], alignment 1
+          : memref<15xf4E2M1FN> to tensor<2xf4E2M1FN>
+      return
+    }
+  }
+}
+
+// CHECK-LABEL: cuda_tile.module @cuda_tile_f4_odd_extent_view_module
+// CHECK: entry @f4_odd_extent_view
+// CHECK: %[[INPUT_VIEW:.*]] = make_tensor_view %{{.*}}, shape = [15], strides = [1]
+// CHECK: %[[INPUT_PARTITION:.*]] = make_partition_view %[[INPUT_VIEW]]
+// CHECK: load_view_tko weak %[[INPUT_PARTITION]]
+// CHECK-SAME: -> tile<2xf4E2M1FN>
 
 // -----
 
