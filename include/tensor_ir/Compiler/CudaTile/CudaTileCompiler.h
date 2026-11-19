@@ -38,6 +38,9 @@ public:
   StatusOr<std::unique_ptr<::tensor_ir::rt::TensorIRArtifact>>
   compile(mlir::ModuleOp module, const CompilerInvocation &options) override;
 
+  FailureOr<OwningOpRef<ModuleOp>>
+  lower(mlir::ModuleOp module, const CompilerInvocation &options) override;
+
   /// XLA integration contract: keep this lightweight and coordinate before
   /// changing the signature or semantics.
   bool canCompile(mlir::ModuleOp module,

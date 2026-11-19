@@ -256,8 +256,8 @@ TEST(NativeHostModuleTest, OneEntrypointDispatchesTwoKernelOrdinals) {
   mlir::PassManager pm(&context);
   pm.addPass(createOutlineKernelPass());
   pm.addPass(createTensorToCudaTileConversionPass());
-  CompilerInvocation options;
-  buildHostToLLVMPipeline(pm, options);
+  buildHostToLLVMPipeline(pm);
+  pm.addPass(createHostToObjectPass());
   ASSERT_TRUE(succeeded(pm.run(*module)));
   ModuleInfo info(*module);
   auto bytes = info.getNativeHostObject().tryGetAsArrayRef();

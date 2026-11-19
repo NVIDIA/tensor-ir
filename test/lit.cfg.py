@@ -201,6 +201,11 @@ if config.gpu_arch:
     config.available_features.add("cuda-gpu")
     config.available_features.add(f"cuda-sm{config.gpu_arch}")
 
+# CUDA Tile supports compute capability 8.0 and newer. Tests that launch
+# kernels through CUDA Tile gate on `cuda-tile-gpu`.
+if config.gpu_arch and int(config.gpu_arch) >= 80:
+    config.available_features.add("cuda-tile-gpu")
+
 config.environment.pop("TENSOR_IR_SKIP_RUNTIME_LAUNCH", None)
 
 if "TEST_GPU_ARCH" in os.environ:

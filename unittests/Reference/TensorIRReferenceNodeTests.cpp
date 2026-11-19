@@ -28,6 +28,7 @@ using namespace mlir::nv_tensor_ir::reference;
 using mlir::nv_tensor_ir::Comparator;
 using mlir::nv_tensor_ir::ReductionMode;
 using mlir::nv_tensor_ir::Status;
+using mlir::nv_tensor_ir::StatusOr;
 
 namespace {
 
@@ -805,13 +806,25 @@ TEST(SimplifiedTensorTest, FillsAndComparesEveryDataTypeWithExplicitStrides) {
       EXPECT_EQ(readValue(tensor, i), 1.0);
       writeValue(golden, i, 1.0);
     }
-    EXPECT_TRUE(tensor->checkRefAgainst(golden->hostPtr(), 0, 0));
+    StatusOr<TensorComparison> comparison =
+        tensor->compareAgainst(golden->hostPtr(), 0, 0);
+    ASSERT_TRUE(comparison.ok());
+    EXPECT_TRUE(comparison->matches());
     writeValue(golden, 5, 0.0);
-    EXPECT_FALSE(tensor->checkRefAgainst(golden->hostPtr(), 0, 0));
+    comparison = tensor->compareAgainst(golden->hostPtr(), 0, 0);
+    ASSERT_TRUE(comparison.ok());
+    EXPECT_EQ(comparison->numElements, 6);
+    EXPECT_EQ(comparison->numMismatches, 1);
+    ASSERT_EQ(comparison->firstMismatches.size(), 1u);
+    EXPECT_EQ(comparison->firstMismatches[0].index, 5);
+    EXPECT_EQ(comparison->firstMismatches[0].expected, 1.0);
+    EXPECT_EQ(comparison->firstMismatches[0].actual, 0.0);
     if (dtype != DataType::UINT8) {
       ASSERT_TRUE(tensor->fillRandom(0.0f, 1.0f, actualGenerator));
       ASSERT_TRUE(golden->fillRandom(0.0f, 1.0f, expectedGenerator));
-      EXPECT_TRUE(tensor->checkRefAgainst(golden->hostPtr(), 0, 0));
+      comparison = tensor->compareAgainst(golden->hostPtr(), 0, 0);
+      ASSERT_TRUE(comparison.ok());
+      EXPECT_TRUE(comparison->matches());
     }
   }
 }
@@ -840,12 +853,42 @@ TEST(SimplifiedTensorCheckRefTest,
   const uint32_t maxValue = std::numeric_limits<uint32_t>::max();
   reference->hostElement<uint32_t>(0) = maxValue;
   const std::vector<uint32_t> matchingResult = {maxValue};
-  EXPECT_TRUE(reference->checkRefAgainst(matchingResult.data(), /*rtol=*/1e-2,
-                                         /*atol=*/1e-2));
+  StatusOr<TensorComparison> comparison = reference->compareAgainst(
+      matchingResult.data(), /*rtol=*/1e-2, /*atol=*/1e-2);
+  ASSERT_TRUE(comparison.ok());
+  EXPECT_TRUE(comparison->matches());
 
   const std::vector<uint32_t> offByOneResult = {maxValue - 1};
-  EXPECT_FALSE(reference->checkRefAgainst(offByOneResult.data(), /*rtol=*/1e-2,
-                                          /*atol=*/1e-2));
+  comparison = reference->compareAgainst(offByOneResult.data(), /*rtol=*/1e-2,
+                                         /*atol=*/1e-2);
+  ASSERT_TRUE(comparison.ok());
+  EXPECT_EQ(comparison->numMismatches, 1);
+}
+
+TEST(SimplifiedTensorCheckRefTest,
+     MatchesEqualAndRejectsUnequalNonFiniteValues) {
+  auto reference = makeTensor("f32", {4}, DataType::FLOAT32);
+  ASSERT_NE(reference, nullptr);
+
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const std::vector<float> expected = {nan, inf, -inf, 1.0f};
+  for (int64_t i = 0; i < 4; ++i) {
+    reference->hostElement<float>(i) = expected[i];
+  }
+  StatusOr<TensorComparison> comparison =
+      reference->compareAgainst(expected.data(), /*rtol=*/1e-2, /*atol=*/1e-2);
+  ASSERT_TRUE(comparison.ok());
+  EXPECT_TRUE(comparison->matches());
+  EXPECT_EQ(comparison->maxAbsoluteError, 0.0);
+
+  const std::vector<float> swapped = {1.0f, -inf, inf, nan};
+  comparison = reference->compareAgainst(swapped.data(), /*rtol=*/1e-2,
+                                         /*atol=*/1e-2);
+  ASSERT_TRUE(comparison.ok());
+  EXPECT_EQ(comparison->numMismatches, 4);
+  EXPECT_EQ(comparison->maxAbsoluteError, inf);
+  EXPECT_EQ(comparison->maxRelativeError, inf);
 }
 
 TEST(SimplifiedTensorFillConstantTest, RejectsUnrepresentableUint32Values) {

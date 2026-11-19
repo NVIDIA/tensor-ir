@@ -29,7 +29,7 @@ void buildTensorIRTiledProgramFormationPipeline(mlir::OpPassManager &pm,
 
 /// Lower top-level outlined dispatch completely to LLVM dialect. Device kernel
 /// bodies remain untouched in GPU modules for subsequent device conversion.
-void buildHostToLLVMPipeline(OpPassManager &pm, const CompilerInvocation &opts);
+void buildHostToLLVMPipeline(OpPassManager &pm);
 
 /// Add TensorIR-to-CudaTile conversion and cleanup passes without analysis.
 /// With `auto-gdc-insertion=conservative` on SM90+, also add the PDL wait
@@ -37,12 +37,14 @@ void buildHostToLLVMPipeline(OpPassManager &pm, const CompilerInvocation &opts);
 void buildTensorToCudaTileConversionOnlyPipeline(
     mlir::OpPassManager &pm, const CompilerInvocation &opts);
 
-/// Add the complete TensorIR-to-CudaTile analysis and conversion pipeline.
-/// `opts` must be valid.
+/// Add the complete TensorIR-to-CudaTile analysis and conversion pipeline. The
+/// result holds the CUDA Tile device module and the host program in LLVM
+/// dialect. `opts` must be valid.
 void buildTensorToCudaTileConversionPipeline(mlir::OpPassManager &pm,
                                              const CompilerInvocation &opts);
 
-/// Lower TensorIR and serialize device code and launch metadata into module attributes.
+/// Lower TensorIR, translate the host program to a native object, and serialize
+/// device code and launch metadata into module attributes.
 void buildCudaTileCompilationPipeline(
     mlir::OpPassManager &pm, const CompilerInvocation &opts,
     TileIRAssemblerProvider assembler = TileIRAssemblerProvider::Automatic);

@@ -1,4 +1,5 @@
-// RUN: tensor_ir-compiler %s --dynamic-dims=16,8 --dynamic-strides=8 --tile-size=8x8 --verbose --launch --verify
+// RUN: tensor_ir-compiler %s --dynamic-dims=16,8 --dynamic-strides=8 \
+// RUN:   --tile-size=8x8 --run --verify
 
 // Fully dynamic shape: both dims unknown at compile time.
 // Tests that the OSS compiler correctly extracts KernelArgLayout with

@@ -108,27 +108,70 @@ user-writable directory. Add `<install-prefix>/python_packages` to
 
 ## Usage
 
-The compiler is compile-only by default: it does not build a reference graph or
-launch the kernel. `--launch` and `--verify` require an NVIDIA GPU compatible
-with the selected target architecture and a compatible driver; `--verify`
-launches the kernel and compares its results with the reference implementation.
+`tensor_ir-compiler` compiles a graph into a serialized TensorIR artifact, or
+with `--output-type=mlir` into lowered MLIR. With `--run`, it also launches the
+artifact once on the current CUDA device and can verify and benchmark it, which
+requires an NVIDIA GPU and a compatible driver. The tool reads the input from
+stdin when no input file is given, reports errors on stderr, and exits with a
+nonzero status on failure.
 
-### Compile MLIR to GPU Kernel
+It writes only the outputs it is asked for:
+
+- `-o <path>` writes the serialized TensorIR artifact when the tool succeeds.
+  Without `-o`, no artifact is written.
+- `--report=<path>` writes a JSON report. `compilation` describes the compiled
+  or loaded artifact, and `run` records any run, verification, and benchmark.
+
+Either path may be `-` for stdout, but only one output can use stdout,
+including `--remarks-output-file`, `--dump-ir`, and `--dump-tileir-bc`.
+
+### Print Lowered MLIR
 
 ```bash
 build/bin/tensor_ir-compiler \
-  test/Integration/Compiler/matmul_8x8x8.mlir \
-  --verbose --print-ir-after-all
+  test/Integration/Compiler/add_dynamic.mlir --tile-size=8x8 --output-type=mlir
 ```
 
-### Compile Dynamic-Shape MLIR
+`--output-type=mlir` runs the compiler pipeline configured by the compiler
+options and writes the result to `-o`, or to stdout without `-o`. The output
+holds the CUDA Tile device module and the host program in the LLVM dialect; the
+pipeline stops before the host object and device binary are emitted, so no
+assembler or GPU is needed. `--run`, `--artifact`, `--report`, `--remarks`,
+`--remarks-output-file`, `--dump-ir`, `--dump-tileir-bc`, and
+`--print-cuda-tile-ir` cannot be combined with it.
+
+### Split Input and Diagnostic Verification
+
+With `--split-input-file`, the tool splits the input at `// -----` lines and
+processes each chunk independently. With the default `--output-type=artifact`,
+each chunk is compiled, and run when `--run` is given; options that name one
+artifact or file for the whole input, such as `-o`, `--report`, `--artifact`,
+`--input-prefix`, and `--output-prefix`, cannot be combined with it. With
+`--output-type=mlir`, the outputs of the chunks are separated with the same
+marker. `--verify-diagnostics` checks the emitted diagnostics against
+`expected-error`, `expected-warning`, and similar comments in the input, as in
+`mlir-opt`, and works with either output type.
+
+### Compile MLIR to a TensorIR Artifact
+
+```bash
+build/bin/tensor_ir-compiler \
+  test/Integration/Compiler/add_dynamic.mlir --tile-size=8x8 \
+  --print-ir-after-all -o add_dynamic.tir
+```
+
+### Run and Verify on a GPU
 
 ```bash
 build/bin/tensor_ir-compiler \
   test/Integration/Compiler/add_dynamic.mlir \
   --dynamic-dims=16,8 --dynamic-strides=8 --tile-size=8x8 \
-  --verify
+  --run --verify --report=report.json
 ```
+
+A failed verification is reported as an error, and the report records the
+mismatch counts, the maximum errors, and the first mismatching elements of each
+output.
 
 `--dynamic-dims` and `--dynamic-strides` provide runtime values for `?`
 dimensions and strides by tensor dimension position, and the same values are
@@ -140,14 +183,13 @@ compiler tiling; it is not a runtime problem-size option.
 
 ### Command-Line Options
 
-The options below cover the common compile and run workflow. For the complete
-option list and defaults, run `build/bin/tensor_ir-compiler --help`.
+The options below cover the common workflows. For the complete option list and
+defaults, run `build/bin/tensor_ir-compiler --help`.
 
 **General:**
-- `--verbose` - Enable verbose output
-- `--dump-artifact=<path>` - Write compiled CUDA Tile device code to `<path>`
-  and metadata to `<path>.meta`. Artifacts without device code emit only
-  metadata, with `has_device_image=false`.
+- `--artifact=<path>` - Launch an artifact written by `-o` instead of compiling
+  the input, which still provides the graph signature and the reference
+  implementation; compiler options cannot be combined with it
 
 **Compilation:**
 - `--dump-ir=<path>` - Dump lowered CUDA Tile dialect MLIR
@@ -162,8 +204,9 @@ option list and defaults, run `build/bin/tensor_ir-compiler --help`.
 - `--host-os=<linux|windows>` - Host operating system for an explicit host
   architecture. Executable artifacts always include native host code.
 - `--kernel-target=<sm_XX[a|f]>` - Target GPU architecture (for example,
-  `sm_100`, `sm_100a`, or `sm_100f`); defaults to the SM100 family target
-  `sm_100f`
+  `sm_100`, `sm_100a`, or `sm_100f`); defaults to the family target of the
+  current device (its portable target before SM100) with `--run`, and to the
+  SM100 family target `sm_100f` otherwise
 - `--tile-size=<MxN>` or `<MxNxK>` - Tile sizes for kernel tiling
 - `--print-ir-after-all` - Print IR after each pass; ignored when
   `--print-ir-tree-dir` is set
@@ -179,17 +222,10 @@ replace command-line options before they are parsed. For example,
 `--dump-tileir-bc=/tmp/out.bc` when it is absent. This environment override is
 not consulted by the compiler libraries or APIs.
 
-**Execution:**
-- With no execution option, compile without building or running a reference graph
-- `--launch` - Execute the compiled kernel on GPU
-- `--verify` - Launch and verify results against the reference implementation
-- `--iterations=<N>` - Number of execution iterations for benchmarking
-- `--seed=<N>` - Random seed for test data
-- `--tolerance=<value>` - Numerical tolerance for verification
-
-**Dynamic shapes:**
-- `--dynamic-dims=<d0,d1,...>` - Runtime values for `?` dimensions
-- `--dynamic-strides=<s0,s1,...>` - Runtime values for `?` strides
+**Execution:** `--run` launches the kernel once on the current CUDA device.
+The options that configure the run, such as `--verify`, `--input-prefix`,
+`--output-prefix`, `--benchmark`, and `--report-tensors`, require `--run`;
+`--help` lists them under "TensorIR Compiler Tool Run Options".
 
 ### CUDA Tile Optimization Remarks
 
@@ -199,7 +235,7 @@ remarks from `tileiras` as LLVM remark YAML:
 
 ```bash
 build/bin/tensor_ir-compiler \
-  test/Integration/Compiler/matmul_8x8x8.mlir \
+  test/Integration/Compiler/add_dynamic.mlir --tile-size=8x8 \
   --remarks=all --remarks-output-file=remarks.yaml
 ```
 
@@ -223,8 +259,9 @@ For example:
   default of `none`.
 
 Remarks go to stderr by default. Use `--remarks-output-file=<path>` to write a
-file or `--remarks-output-file=-` for stdout. Setting a destination alone does
-not enable remarks. TensorIR forwards the backend YAML unchanged, including
+file or `--remarks-output-file=-` for stdout, unless another output already
+writes to stdout. Setting a destination alone does not enable
+remarks. TensorIR forwards the backend YAML unchanged, including
 backend diagnostic records; backend warnings and errors remain on stderr.
 
 Collecting remarks runs the assembler once, even for a TileIR artifact, and
@@ -293,7 +330,13 @@ module {
 ```
 
 More runnable MLIR examples are available under
-`test/Integration/Compiler/`.
+`test/Integration/Compiler/`. Most of these files hold several graphs separated
+by `// -----` lines, so run them with `--split-input-file`:
+
+```bash
+build/bin/tensor_ir-compiler \
+  test/Integration/Compiler/matmul.mlir --split-input-file --run --verify
+```
 
 ### Python Bindings
 

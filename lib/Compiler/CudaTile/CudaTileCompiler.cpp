@@ -211,7 +211,8 @@ static bool isSupportedTensorIrOp(Operation *op) {
              arith::SelectOp, arith::ConstantOp>(op);
 }
 
-/// Source legality check shared by `canCompile` and compilation.
+/// Source legality check shared by `canCompile` and compilation. Every reason
+/// for rejecting the graph is diagnosed.
 static bool isSupportedGraph(GraphOp graphOp,
                              const CompilerInvocation &options) {
   WalkResult walk = graphOp.walk([](Operation *op) {
@@ -220,6 +221,7 @@ static bool isSupportedGraph(GraphOp graphOp,
       return WalkResult::interrupt();
     }
     if (!isSupportedTensorIrOp(op)) {
+      op->emitOpError("is not supported by the CUDA Tile backend");
       return WalkResult::interrupt();
     }
     return WalkResult::advance();
@@ -271,10 +273,16 @@ static bool containsFp4(GraphOp graphOp) {
   return result.wasInterrupted();
 }
 
+/// Returns whether `module` has graphs and the backend supports all of them,
+/// and diagnoses the reason when it does not.
 static bool hasSupportedGraphs(ModuleOp module,
                                const CompilerInvocation &options) {
   auto graphs = module.getOps<GraphOp>();
-  if (graphs.empty() || !llvm::all_of(graphs, [&](GraphOp graph) {
+  if (graphs.empty()) {
+    emitError(module.getLoc()) << "expected an nv_tensor_ir.graph";
+    return false;
+  }
+  if (!llvm::all_of(graphs, [&](GraphOp graph) {
         return isSupportedGraph(graph, options);
       })) {
     return false;
@@ -374,13 +382,26 @@ static void configureDebugInstrumentation(ModuleOp module, PassManager &pm,
   }
 }
 
+/// Runs `pm` on `module` with the debug instrumentation requested by `debug`.
+static LogicalResult runPipeline(PassManager &pm, ModuleOp module,
+                                 const CompilerDebugOptions &debug) {
+  configureDebugInstrumentation(module, pm, debug);
+
+  return pm.run(module);
+}
+
 namespace mlir::nv_tensor_ir::backend::cuda_tile {
 
 bool CudaTileCompiler::canCompile(ModuleOp module,
                                   const CompilerInvocation &options) const {
-  ScopedDiagnosticHandler silenceDiagnostics(
+  if (!options.validate().ok()) {
+    return false;
+  }
+  // canCompile is a query, so the reasons for rejecting the module are not
+  // reported.
+  ScopedDiagnosticHandler discardDiagnostics(
       module.getContext(), [](Diagnostic &) { return success(); });
-  return options.validate().ok() && hasSupportedGraphs(module, options);
+  return hasSupportedGraphs(module, options);
 }
 
 StatusOr<std::unique_ptr<::tensor_ir::rt::TensorIRArtifact>>
@@ -393,12 +414,29 @@ CudaTileCompiler::compile(ModuleOp module, const CompilerInvocation &options) {
   OwningOpRef<ModuleOp> compiled(module.clone());
   PassManager pm(module.getContext());
   buildCudaTileCompilationPipeline(pm, options, assembler_);
-  configureDebugInstrumentation(*compiled, pm, options.debug);
-
-  if (failed(pm.run(*compiled))) {
+  if (failed(runPipeline(pm, *compiled, options.debug))) {
     return Status::CompilationError("CUDA Tile compilation pipeline failed");
   }
   return translateToTensorIRArtifact(*compiled);
+}
+
+FailureOr<OwningOpRef<ModuleOp>>
+CudaTileCompiler::lower(ModuleOp module, const CompilerInvocation &options) {
+  if (Status status = options.validate(); !status.ok()) {
+    emitError(module.getLoc()) << status.message();
+    return failure();
+  }
+  if (!hasSupportedGraphs(module, options)) {
+    return failure();
+  }
+
+  OwningOpRef<ModuleOp> lowered(module.clone());
+  PassManager pm(module.getContext());
+  buildTensorToCudaTileConversionPipeline(pm, options);
+  if (failed(runPipeline(pm, *lowered, options.debug))) {
+    return failure();
+  }
+  return lowered;
 }
 
 StatusOr<std::vector<::tensor_ir::TileCandidate>>

@@ -1,0 +1,88 @@
+// RUN: tensor_ir-compiler %s --split-input-file --run --verify
+
+module {
+  nv_tensor_ir.graph @broadcast_op_simple(
+    %input: tensor<1x3xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [3, 1]>}
+  ) -> (tensor<2x3xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [3, 1]>}) {
+    %broadcast = broadcast %input : tensor<1x3xf32> -> tensor<2x3xf32>
+    results %broadcast : tensor<2x3xf32>
+  }
+}
+
+// -----
+
+module {
+  nv_tensor_ir.graph @concatenate_op_simple(
+    %a: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>},
+    %b: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}
+  ) -> (tensor<8x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>}) {
+    %concat = concatenate %a, %b dimension = 1
+      : (tensor<8x8xf32>, tensor<8x8xf32>) -> tensor<8x16xf32>
+    results %concat : tensor<8x16xf32>
+  }
+}
+
+// -----
+
+module {
+  nv_tensor_ir.graph @iota_op_simple()
+      -> (tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}) {
+    %iota = nv_tensor_ir.iota dimension = 1 : tensor<8x8xf32>
+    results %iota : tensor<8x8xf32>
+  }
+}
+
+// -----
+
+module {
+  nv_tensor_ir.graph @reduce_add(
+    %input: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}
+  ) -> (tensor<8x1xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1]>}) {
+    %sum = reduce(%input)<
+      dimensions = [1], reduction_mode = <add>>
+      : tensor<8x8xf32> -> tensor<8x1xf32>
+    results %sum : tensor<8x1xf32>
+  }
+}
+
+// -----
+
+module {
+  nv_tensor_ir.graph @reshape_op_simple(
+    %input: tensor<4x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}
+  ) -> (tensor<8x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [4, 1]>}) {
+    %reshape = reshape %input : tensor<4x8xf32> -> tensor<8x4xf32>
+    results %reshape : tensor<8x4xf32>
+  }
+}
+
+// -----
+
+module {
+  nv_tensor_ir.graph @slice_simple(
+    %input: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}
+  ) -> (tensor<4x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [4, 1]>}) {
+    %slice = slice %input starts = [2, 1] limits = [6, 5] strides = [1, 1] : tensor<8x8xf32> -> tensor<4x4xf32>
+    results %slice : tensor<4x4xf32>
+  }
+}
+
+// -----
+
+module {
+  nv_tensor_ir.graph @transpose_op_simple(
+    %input: tensor<2x4x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 4, 1]>}
+  ) -> (tensor<4x2x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 4, 1]>}) {
+    %transpose = transpose %input permutation = [2, 0, 1] : tensor<2x4x4xf32> -> tensor<4x2x4xf32>
+    results %transpose : tensor<4x2x4xf32>
+  }
+}
+
+// -----
+
+// Without --tile-size, the compiler selects the tile size.
+nv_tensor_ir.graph @copy(
+  %input: tensor<4x32x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1024, 32, 1]>}
+) -> (tensor<4x32x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1024, 32, 1]>}) {
+  results %input : tensor<4x32x32xf32>
+}

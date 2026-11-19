@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt %s --layout-propagation-pipeline | FileCheck %s
+// RUN: tensor_ir-opt %s --layout-propagation-pipeline --tir-host-to-object | FileCheck %s
 
 // CHECK: nv_tensor_ir.host_entrypoints = [#nv_tensor_ir.entrypoint_metadata<name = "tensor_ir_host_entry_copy_v1", signature = (memref<8xf32, strided<[1]>>) -> memref<8xf32, strided<[1]>>>, #nv_tensor_ir.entrypoint_metadata<name = "tensor_ir_check_support_copy_v1", signature = (memref<8xf32, strided<[1]>>) -> memref<8xf32, strided<[1]>>>]
 // CHECK-SAME: nv_tensor_ir.host_object = dense_resource<

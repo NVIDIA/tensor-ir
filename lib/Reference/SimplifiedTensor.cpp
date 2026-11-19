@@ -6,13 +6,14 @@
 #include "tensor_ir/Reference/TensorMemory.h"
 
 #include "llvm/Support/ErrorHandling.h"
-#include "llvm/Support/Format.h"
+#include "llvm/Support/JSON.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include "ConstantUtils.h"
 #include "DataTypeDispatch.h"
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <cuda_bf16.h>
@@ -497,142 +498,55 @@ void SimplifiedTensor::print(llvm::raw_ostream &os) const {
   os << ", allocated: " << (isAllocated() ? "Yes" : "No") << ")\n";
 }
 
-static void printElem(llvm::raw_ostream &os, int8_t const *mem,
-                      size_t elementOffset, DataType type) {
+llvm::json::Value getJSONNumber(double value) {
+  if (std::isnan(value)) {
+    return "nan";
+  }
+  if (std::isinf(value)) {
+    return value > 0 ? "inf" : "-inf";
+  }
+  return value;
+}
+
+static llvm::json::Value getElementValue(const int8_t *mem,
+                                         int64_t storageIndex, DataType type) {
   if (type == DataType::F4E2M1FN) {
     constexpr std::array<float, 8> kPositiveValues = {0.0f, 0.5f, 1.0f, 1.5f,
                                                       2.0f, 3.0f, 4.0f, 6.0f};
     const auto *data = reinterpret_cast<const uint8_t *>(mem);
     const uint8_t encoded =
-        (data[elementOffset / 2] >> (4 * (elementOffset % 2))) & 0x0F;
+        (data[storageIndex / 2] >> (4 * (storageIndex % 2))) & 0x0F;
     float value = kPositiveValues[encoded & 0x7];
-    if ((encoded & 0x8) != 0) {
-      value = -value;
-    }
-    os << llvm::format("%.3f", value);
-    return;
+    return getJSONNumber((encoded & 0x8) != 0 ? -value : value);
   }
 
-  Status status = detail::dispatchDataType(type, [&](auto tag) {
+  // A data type without a host representation reads as null; the tensor data
+  // is informational and does not fail the caller.
+  llvm::json::Value result = nullptr;
+  (void)detail::dispatchDataType(type, [&](auto tag) {
     using T = typename decltype(tag)::Type;
-    T value = reinterpret_cast<const T *>(mem)[elementOffset];
+    T value = reinterpret_cast<const T *>(mem)[storageIndex];
     if constexpr (std::is_same_v<T, bool>) {
-      os << (value ? "true" : "false");
+      result = value;
     } else if constexpr (std::is_integral_v<T>) {
-      os << +value;
+      result = static_cast<int64_t>(value);
     } else if constexpr (std::is_same_v<T, double>) {
-      os << llvm::format("%.6f", value);
+      result = getJSONNumber(value);
     } else {
-      os << llvm::format("%.3f", static_cast<float>(value));
+      result = getJSONNumber(static_cast<float>(value));
     }
     return Status::Ok();
   });
-  if (!status.ok()) {
-    os << "Unknown data type";
-  }
+  return result;
 }
 
-void SimplifiedTensor::printData(llvm::raw_ostream &os,
-                                 const void *dataPtr) const {
-  os << name << ": ";
-  desc.print(os);
-  os << "\n";
-
-  if (!dataPtr || !isAllocated()) {
-    os << "  [No data - not allocated or null pointer]"
-       << "\n";
-    return;
+llvm::json::Array SimplifiedTensor::getDataAsJSON(const void *dataPtr) const {
+  llvm::json::Array values;
+  const auto *data = static_cast<const int8_t *>(dataPtr);
+  for (int64_t i = 0; i < desc.totalElements; ++i) {
+    values.push_back(getElementValue(data, getStorageIndex(i), desc.dtype));
   }
-
-  if (desc.totalElements == 0) {
-    os << "  [No data - zero elements]"
-       << "\n";
-    return;
-  }
-
-  int8_t const *data = static_cast<int8_t const *>(dataPtr);
-  const auto &dims = desc.dims;
-  const auto &strides = desc.strides;
-
-  // Limit maximum elements to print to avoid too much output
-  const int64_t maxPrintPerDim = 10;
-  const int64_t maxTotalPrint = 1000;
-
-  os << "  Data content (shape: [";
-  for (size_t i = 0; i < dims.size(); ++i) {
-    os << dims[i];
-    if (i < dims.size() - 1) {
-      os << ", ";
-    }
-  }
-  os << "]):"
-     << "\n";
-
-  if (dims.empty()) {
-    os << "  ";
-    printElem(os, data, /*elementOffset=*/0, desc.dtype);
-    os << "\n";
-    return;
-  }
-
-  // Recursive lambda function to print multi-dimensional array
-  std::function<void(int64_t, int64_t, const std::string &, int64_t &)>
-      printRecursive;
-  printRecursive = [&](int64_t dimIdx, int64_t offset,
-                       const std::string &indent, int64_t &printedCount) {
-    if (printedCount >= maxTotalPrint) {
-      os << indent << "..."
-         << "\n";
-      return;
-    }
-
-    if (dimIdx == static_cast<int64_t>(dims.size()) - 1) {
-      // Innermost dimension, print actual data
-      os << indent << "[";
-      int64_t numToPrint = std::min(dims[dimIdx], maxPrintPerDim);
-      bool truncated = dims[dimIdx] > maxPrintPerDim;
-
-      for (int64_t i = 0; i < numToPrint && printedCount < maxTotalPrint; ++i) {
-        int64_t elemOffset = offset + i * strides[dimIdx];
-        printElem(os, data, elemOffset, desc.dtype);
-        printedCount++;
-        if (i < numToPrint - 1 || (truncated && i == numToPrint - 1)) {
-          os << ", ";
-        }
-      }
-
-      if (truncated) {
-        os << "... (" << dims[dimIdx] << " total)";
-      }
-      os << "]";
-    } else {
-      // Outer dimension, recurse
-      os << indent << "["
-         << "\n";
-      int64_t numToPrint = std::min(dims[dimIdx], maxPrintPerDim);
-      bool truncated = dims[dimIdx] > maxPrintPerDim;
-
-      for (int64_t i = 0; i < numToPrint && printedCount < maxTotalPrint; ++i) {
-        int64_t newOffset = offset + i * strides[dimIdx];
-        printRecursive(dimIdx + 1, newOffset, indent + "  ", printedCount);
-        if (i < numToPrint - 1 || (truncated && i == numToPrint - 1)) {
-          os << ",";
-        }
-        os << "\n";
-      }
-
-      if (truncated) {
-        os << indent << "  ... (" << dims[dimIdx]
-           << " total along this dimension)"
-           << "\n";
-      }
-      os << indent << "]";
-    }
-  };
-
-  int64_t printedCount = 0;
-  printRecursive(0, 0, "  ", printedCount);
-  os << "\n";
+  return values;
 }
 
 /// Helper to convert values to double for comparison (internal)
@@ -657,97 +571,67 @@ static inline double toDoubleForCheck(const __nv_fp8_e5m2 &val) {
   return static_cast<double>(static_cast<float>(val));
 }
 
-/// Unified tensor comparison kernel for checkRef
 template <typename T>
-static bool checkRefKernel(const SimplifiedTensor &tensor, const void *ref_ptr,
-                           const void *test_ptr, int64_t numElements,
-                           double rtol, double atol,
-                           llvm::raw_ostream *diagnostics) {
-  const T *ref = static_cast<const T *>(ref_ptr);
-  const T *test = static_cast<const T *>(test_ptr);
-
-  bool all_equal = true;
-  int64_t numMismatches = 0;
-  const int64_t maxPrint = 30;
-
-  double maxSeenRtol = 0;
-  double maxSeenAtol = 0;
-
-  for (int64_t i = 0; i < numElements; ++i) {
+static TensorComparison
+compareElements(const SimplifiedTensor &tensor, const void *expectedData,
+                const void *actualData, double rtol, double atol) {
+  const T *expected = static_cast<const T *>(expectedData);
+  const T *actual = static_cast<const T *>(actualData);
+  TensorComparison comparison;
+  comparison.numElements = tensor.getTotalElements();
+  for (int64_t i = 0; i < comparison.numElements; ++i) {
     const int64_t storageIndex = tensor.getStorageIndex(i);
-    double refVal = toDoubleForCheck(ref[storageIndex]);
-    double testVal = toDoubleForCheck(test[storageIndex]);
-    double nowRtol = std::abs(refVal - testVal) / (std::abs(refVal) + 1e-8);
-    double nowAtol = std::abs(refVal - testVal);
-
-    maxSeenRtol = std::max(maxSeenRtol, nowRtol);
-    maxSeenAtol = std::max(maxSeenAtol, nowAtol);
+    double expectedValue = toDoubleForCheck(expected[storageIndex]);
+    double actualValue = toDoubleForCheck(actual[storageIndex]);
+    // Equal values, including equal infinities and two NaNs, have no error.
+    // Any other pair with a non-finite value has an infinite error.
+    double absoluteError = 0;
+    double relativeError = 0;
+    if (expectedValue != actualValue &&
+        !(std::isnan(expectedValue) && std::isnan(actualValue))) {
+      if (std::isfinite(expectedValue) && std::isfinite(actualValue)) {
+        absoluteError = std::abs(expectedValue - actualValue);
+        relativeError = absoluteError / (std::abs(expectedValue) + 1e-8);
+      } else {
+        absoluteError = std::numeric_limits<double>::infinity();
+        relativeError = std::numeric_limits<double>::infinity();
+      }
+    }
+    comparison.maxAbsoluteError =
+        std::max(comparison.maxAbsoluteError, absoluteError);
+    comparison.maxRelativeError =
+        std::max(comparison.maxRelativeError, relativeError);
 
     bool mismatch;
     if constexpr (std::is_integral_v<T>) {
-      mismatch = ref[storageIndex] != test[storageIndex];
+      mismatch = expected[storageIndex] != actual[storageIndex];
     } else {
-      mismatch = (nowRtol > rtol) && (nowAtol > atol);
+      mismatch = relativeError > rtol && absoluteError > atol;
     }
-
-    if (mismatch) {
-      all_equal = false;
-      numMismatches++;
-
-      if (diagnostics && numMismatches <= maxPrint) {
-        *diagnostics << "  Mismatch at index " << i << ": " << refVal << " vs "
-                     << testVal;
-        if constexpr (std::is_integral_v<T>) {
-          *diagnostics << " (exact comparison)\n";
-        } else {
-          *diagnostics << " (rtol=" << nowRtol << ", rtolThreshold=" << rtol
-                       << ", absDiff=" << nowAtol << ", absThreshold=" << atol
-                       << ")\n";
-        }
-      }
+    if (!mismatch) {
+      continue;
+    }
+    if (comparison.numMismatches++ < TensorComparison::kMaxRecordedMismatches) {
+      comparison.firstMismatches.push_back({i, expectedValue, actualValue});
     }
   }
-
-  if (diagnostics && numMismatches > 0) {
-    *diagnostics << "Total mismatches: " << numMismatches << " / "
-                 << numElements << " (" << (100.0 * numMismatches / numElements)
-                 << "%)";
-    if constexpr (!std::is_integral_v<T>) {
-      *diagnostics << " (maxSeenRtol=" << maxSeenRtol
-                   << ", maxSeenAtol=" << maxSeenAtol << ")";
-    }
-    *diagnostics << "\n";
-  }
-
-  return all_equal;
+  return comparison;
 }
 
-bool SimplifiedTensor::checkRefAgainst(const void *gpuResultHost, double rtol,
-                                       double atol,
-                                       llvm::raw_ostream *diagnostics) const {
-  // Check if both memory regions are available
-  if (!hostPtr() || !gpuResultHost) {
-    if (diagnostics) {
-      *diagnostics << "Tensor '" << name
-                   << "' has no reference or result data\n";
-    }
-    return false;
+StatusOr<TensorComparison> SimplifiedTensor::compareAgainst(const void *result,
+                                                            double rtol,
+                                                            double atol) const {
+  if (!hostPtr() || !result) {
+    return Status::InvalidArgument("tensor " + name +
+                                   " has no reference or result data");
   }
-
-  int64_t numElements = getTotalElements();
-
-  bool matches = false;
-  Status status = detail::dispatchDataType(desc.dtype, [&](auto tag) {
+  TensorComparison comparison;
+  TIR_RETURN_IF_ERROR(detail::dispatchDataType(desc.dtype, [&](auto tag) {
     using T = typename decltype(tag)::Type;
-    matches = checkRefKernel<T>(*this, hostPtr(), gpuResultHost, numElements,
-                                rtol, atol, diagnostics);
+    comparison = compareElements<T>(*this, hostPtr(), result, rtol, atol);
     return Status::Ok();
-  });
-  if (!status.ok() && diagnostics) {
-    *diagnostics << "Tensor '" << name << "' has unsupported data type "
-                 << getEnumName(desc.dtype) << "\n";
-  }
-  return matches;
+  }));
+  return comparison;
 }
 
 /// Factory functions

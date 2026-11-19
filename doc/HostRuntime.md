@@ -49,8 +49,8 @@ are in `lib/Compiler/CudaTile/Pipelines.cpp`.
 | Tile selection | `buildTileSelectionPipeline` | `tile-selection` (LayoutPropagation) |
 | Program formation | `buildTensorIRTiledProgramFormationPipeline` | `tir-bufferize`, `tir-form-grid`, `tir-tile-reductions`, `tir-static-persistence` (static persistence only), `outline-tensor-ir-kernel` (LayoutPropagation) |
 | Device conversion | `buildTensorToCudaTileConversionOnlyPipeline` | `convert-tensor-to-cuda-tile`, cleanup, `tir-cuda-tile-insert-gdc-wait` (conservative GDC insertion on SM90+) |
-| Host lowering | `buildHostToLLVMPipeline` | `canonicalize`, `convert-scf-to-cf`, `tir-host-abi-bridge`, `tir-host-to-llvm`, `canonicalize`, `cse`, `tir-host-to-object` |
-| Device serialization | `buildCudaTileCompilationPipeline` | `tir-cuda-tile-to-binary` |
+| Host lowering | `buildHostToLLVMPipeline` | `canonicalize`, `convert-scf-to-cf`, `tir-host-abi-bridge`, `tir-host-to-llvm`, `canonicalize`, `cse` |
+| Code emission | `buildCudaTileCompilationPipeline` | `tir-host-to-object`, `tir-cuda-tile-to-binary` |
 
 The backend compiler (`CudaTileCompiler::compile`) runs the pipeline on a
 clone of the input module and translates the result into a `TensorIRArtifact`.

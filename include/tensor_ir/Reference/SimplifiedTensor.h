@@ -8,6 +8,8 @@
 #include "tensor_ir/Support/Status.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/JSON.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <array>
@@ -81,6 +83,31 @@ struct TensorDesc {
 
 /// Utility functions
 size_t getDataTypeSize(DataType dtype);
+
+/// Return \p value as a JSON number, or as the string "nan", "inf", or "-inf"
+/// when it is not finite, which JSON numbers cannot represent.
+llvm::json::Value getJSONNumber(double value);
+
+/// Result of comparing a tensor's elements against expected values.
+struct TensorComparison {
+  struct Mismatch {
+    /// Row-major logical element index.
+    int64_t index;
+    double expected;
+    double actual;
+  };
+
+  /// Maximum number of mismatches recorded in firstMismatches.
+  static constexpr int64_t kMaxRecordedMismatches = 16;
+
+  int64_t numElements = 0;
+  int64_t numMismatches = 0;
+  double maxAbsoluteError = 0;
+  double maxRelativeError = 0;
+  llvm::SmallVector<Mismatch> firstMismatches;
+
+  bool matches() const { return numMismatches == 0; }
+};
 
 /// SimplifiedTensor - Tensor representation with metadata and memory
 /// management
@@ -173,9 +200,9 @@ public:
   /// Reuses the caller's generator so multi-tensor fills stay deterministic.
   bool fillRandom(float minVal, float maxVal, std::mt19937 &gen);
 
-  // === Data Printing ===
-  /// Print the elements of a host-accessible buffer laid out like this tensor.
-  void printData(llvm::raw_ostream &os, const void *dataPtr) const;
+  /// Return the elements of a host-accessible buffer laid out like this
+  /// tensor, in row-major logical order.
+  llvm::json::Array getDataAsJSON(const void *dataPtr) const;
 
   // === Property Access ===
   const std::string &getName() const { return name; }
@@ -189,12 +216,13 @@ public:
   /// Print tensor metadata.
   void print(llvm::raw_ostream &os) const;
 
-  /// Compare integer and boolean elements exactly, and floating-point elements
-  /// using \p rtol and \p atol. Mismatch details are written to
-  /// \p diagnostics when it is non-null.
-  bool checkRefAgainst(const void *gpuResultHost, double rtol = 1e-5,
-                       double atol = 1e-8,
-                       llvm::raw_ostream *diagnostics = nullptr) const;
+  /// Compare the elements of \p result, laid out like this tensor, against
+  /// this tensor's host data. Integer and boolean elements must be equal; a
+  /// floating-point element mismatches when both its relative error exceeds
+  /// \p rtol and its absolute error exceeds \p atol.
+  StatusOr<TensorComparison> compareAgainst(const void *result,
+                                            double rtol = 1e-5,
+                                            double atol = 1e-8) const;
 
 private:
   /// Tensor metadata

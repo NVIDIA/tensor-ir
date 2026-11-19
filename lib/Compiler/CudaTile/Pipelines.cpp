@@ -93,22 +93,13 @@ void buildTensorIRTiledProgramFormationPipeline(
   pm.addPass(nv_tensor_ir::createOutlineKernelPass(outliningOptions));
 }
 
-void buildHostToLLVMPipeline(OpPassManager &pm,
-                             const CompilerInvocation &opts) {
+void buildHostToLLVMPipeline(OpPassManager &pm) {
   pm.addNestedPass<func::FuncOp>(createCanonicalizerPass());
   pm.addNestedPass<func::FuncOp>(createSCFToControlFlowPass());
   pm.addPass(createHostAbiBridgePass());
   pm.addPass(createHostToLLVMPass());
   pm.addNestedPass<LLVM::LLVMFuncOp>(createCanonicalizerPass());
   pm.addNestedPass<LLVM::LLVMFuncOp>(createCSEPass());
-
-  {
-    HostToObjectPassOptions options{};
-    options.dropHostIR = true;
-    options.hostArch = opts.codegen.hostArch;
-    options.hostOS = opts.codegen.hostOS;
-    pm.addPass(createHostToObjectPass(options));
-  }
 }
 
 void buildTensorToCudaTileConversionOnlyPipeline(
@@ -150,13 +141,18 @@ void buildTensorToCudaTileConversionPipeline(mlir::OpPassManager &pm,
   buildTileSelectionPipeline(pm, opts);
   buildTensorIRTiledProgramFormationPipeline(pm, opts);
   buildTensorToCudaTileConversionOnlyPipeline(pm, opts);
-  buildHostToLLVMPipeline(pm, opts);
+  buildHostToLLVMPipeline(pm);
 }
 
 void buildCudaTileCompilationPipeline(mlir::OpPassManager &pm,
                                       const CompilerInvocation &opts,
                                       TileIRAssemblerProvider assembler) {
   buildTensorToCudaTileConversionPipeline(pm, opts);
+  HostToObjectPassOptions objectOptions;
+  objectOptions.dropHostIR = true;
+  objectOptions.hostArch = opts.codegen.hostArch;
+  objectOptions.hostOS = opts.codegen.hostOS;
+  pm.addPass(createHostToObjectPass(objectOptions));
   CudaTileToBinaryPassOptions binaryOptions;
   binaryOptions.kernelTarget = opts.deviceTarget.kernelTarget;
   binaryOptions.bytecodeVersion = opts.cudaTile.bytecodeVersion;

@@ -143,39 +143,6 @@ def CudaTileOptions : ComponentOptions<"CudaTile"> {
        CudaTileCodegenStrategyOpt, CudaTileArtifactKindOpt, PersistenceModeOpt];
 }
 
-def CompilerToolTestOptions : ComponentOptions<"CompilerToolTest"> {
-  let clCategory = "TensorIR Compiler Tool Test Options";
-  let options = [FlagOption<"launch", "launch",
-              "Launch compiled runtime kernel on GPU">,
-       FlagOption<"verify", "verify",
-              "Launch and verify results against reference">,
-       Option<"seed", "seed", "unsigned", "2024", "Random seed for test data">,
-       Option<"iterations", "iterations", "int", "1",
-              "Number of launch iterations">,
-       Option<"tolerance", "tolerance", "float", "1e-2",
-              "Tolerance for verification">,
-       StringOption<"inputPrefix", "input-prefix",
-              "Read raw input tensors from <prefix>.<input-index>">,
-       StringOption<"outputFile", "output-file",
-              "Write the first output tensor to a raw binary file">,
-       ShapeOption<
-           "dynamicDims", "dynamic-dims",
-           "Runtime extents of the dynamic '?' dimensions, by position">,
-       ShapeOption<"dynamicStrides", "dynamic-strides",
-                   "Runtime values of the dynamic '?' strides, by position">,
-  ];
-}
-
-def CompilerToolDebugOptions : ComponentOptions<"CompilerToolDebug"> {
-  let clCategory = "TensorIR Compiler Tool Debug Options";
-  let options = [FlagOption<"verbose", "verbose",
-                        "Enable verbose log output">,
-                 StringOption<"dumpArtifactPath", "dump-artifact",
-                        "Write compiled CudaTile device code to this path and "
-                        "metadata to <path>.meta">,
-  ];
-}
-
 def CompilerInvocation
     : CompilerInvocationOptions<[
         DeviceTargetOptions,

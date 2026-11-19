@@ -10,6 +10,8 @@
 #include "tensor_ir/Options/Options.h"
 
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/OwningOpRef.h"
+#include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/StringRef.h"
 
@@ -31,13 +33,23 @@ class ICompiler {
 public:
   virtual ~ICompiler() = default;
 
-  /// Compile to an owning artifact without creating runtime state.
+  /// Compile to an owning artifact without creating runtime state. Errors in
+  /// `module` are also reported as diagnostics through its context.
   virtual StatusOr<std::unique_ptr<::tensor_ir::rt::TensorIRArtifact>>
   compile(mlir::ModuleOp module, const CompilerInvocation &options) = 0;
 
   virtual StatusOr<std::unique_ptr<::tensor_ir::rt::TensorIRArtifact>>
   compile(llvm::StringRef source, const CompilerInvocation &options);
 
+  /// Run the lowering pipeline of `compile` on a clone of `module` and return
+  /// the lowered module, before host and device code are emitted. Errors are
+  /// reported as diagnostics through the context of `module`.
+  virtual FailureOr<OwningOpRef<ModuleOp>>
+  lower(mlir::ModuleOp module, const CompilerInvocation &options) = 0;
+
+  /// Return whether `compile` supports `module` and `options`, without
+  /// emitting diagnostics.
+  ///
   /// XLA integration contract: keep this lightweight and coordinate before
   /// changing the signature or semantics.
   virtual bool canCompile(mlir::ModuleOp module,

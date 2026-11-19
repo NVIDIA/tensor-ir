@@ -1,5 +1,6 @@
 # TensorIR Compiler Tool
-# Compiles TensorIR MLIR programs to executable GPU kernels
+# Compiles TensorIR graphs into serialized TensorIR artifacts, and optionally
+# launches and verifies them on a GPU
 
 add_mlir_tool(tensor_ir-compiler
   tensor_ir-compiler.cpp
@@ -20,10 +21,12 @@ endforeach()
 
 target_link_libraries(tensor_ir-compiler
   PRIVATE
+    NVTensorIR::Artifact
     NVTensorIR::Compiler
-    NVTensorIR::Runtime
-    NVTensorIR::Reference
     NVTensorIR::CompilerCLOptions
+    NVTensorIR::CudaApi
+    NVTensorIR::Reference
+    NVTensorIR::Runtime
     NVTensorIR::Support
 )
 
