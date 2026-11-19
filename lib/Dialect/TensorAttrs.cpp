@@ -603,25 +603,33 @@ void PolyExprAttr::print(AsmPrinter &printer) const {
 // TensorSourceAttr
 //===----------------------------------------------------------------------===//
 
-LogicalResult
-TensorSourceAttr::verify(::llvm::function_ref<InFlightDiagnostic()> emitError,
-                         int32_t tensorId, PolyExprAttr offset,
-                         llvm::StringRef layout,
-                         ArrayRef<int32_t> dynamicValueMapping) {
+/// Checks the TensorSourceAttr invariants on `layout` and
+/// `dynamicValueMapping`. Reports a violation through `emitError` unless it is
+/// null.
+static LogicalResult
+verifyTensorSource(llvm::function_ref<InFlightDiagnostic()> emitError,
+                   StringRef layout, ArrayRef<int32_t> dynamicValueMapping) {
+  auto fail = [&](const Twine &message) -> LogicalResult {
+    if (emitError) {
+      return emitError() << message;
+    }
+    return failure();
+  };
+
   auto cgLayout = tcg::from_string<tcg::Layout>(layout);
   if (!cgLayout.has_value()) {
-    return emitError() << "Invalid layout: " << layout;
+    return fail("Invalid layout: " + layout);
   }
 
   if (tcg::depth(*cgLayout) > 2) {
-    return emitError() << "Unsupported layout: " << layout;
+    return fail("Unsupported layout: " + layout);
   }
 
   size_t dynamicSizes = countDynamicSizes(*cgLayout);
   if (dynamicSizes != dynamicValueMapping.size()) {
-    return emitError() << "Layout has " << dynamicSizes
-                       << " dynamic size(s) but " << dynamicValueMapping.size()
-                       << " dynamic offset(s) provided";
+    return fail("Layout has " + Twine(dynamicSizes) + " dynamic size(s) but " +
+                Twine(dynamicValueMapping.size()) +
+                " dynamic offset(s) provided");
   }
 
   if (dynamicSizes > 0) {
@@ -633,12 +641,20 @@ TensorSourceAttr::verify(::llvm::function_ref<InFlightDiagnostic()> emitError,
     }
     bool isPermutation = llvm::all_of(mark, [](bool m) { return m; });
     if (!isPermutation) {
-      return emitError() << "Dynamic offsets must be in the range [0.."
-                         << dynamicSizes << ") and unique";
+      return fail("Dynamic offsets must be in the range [0.." +
+                  Twine(dynamicSizes) + ") and unique");
     }
   }
 
   return success();
+}
+
+LogicalResult
+TensorSourceAttr::verify(::llvm::function_ref<InFlightDiagnostic()> emitError,
+                         int32_t tensorId, PolyExprAttr offset,
+                         llvm::StringRef layout,
+                         ArrayRef<int32_t> dynamicValueMapping) {
+  return verifyTensorSource(emitError, layout, dynamicValueMapping);
 }
 
 PolyExpr TensorSourceAttr::getOffsetExpr(PolyExprContext &context) const {
@@ -687,12 +703,15 @@ TensorSourceAttr::reshape(ArrayRef<int64_t> newShape) const {
     return nullptr;
   }
 
-  // Layout searches may try another reshape after this one fails.
-  ScopedDiagnosticHandler handler(getContext(),
-                                  [](Diagnostic &) { return success(); });
-  return TensorSourceAttr::getChecked(
-      UnknownLoc::get(getContext()), getContext(), getTensorId(), getOffset(),
-      StringRef(result.toString()), getDynamicValueMapping());
+  // An invalid reshape is not an error: layout searches may try another
+  // reshape after this one fails.
+  std::string layout = result.toString();
+  if (failed(verifyTensorSource(/*emitError=*/nullptr, layout,
+                                getDynamicValueMapping()))) {
+    return nullptr;
+  }
+  return TensorSourceAttr::get(getContext(), getTensorId(), getOffset(), layout,
+                               getDynamicValueMapping());
 }
 
 LayoutSourceAttrInterface

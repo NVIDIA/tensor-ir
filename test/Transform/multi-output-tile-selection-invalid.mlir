@@ -98,6 +98,8 @@ nv_tensor_ir.graph @partitioned_projected_result(
   results %y, %sum : tensor<64x16xf32>, tensor<64x1xf32>
 }
 
+// -----
+
 // A tile smaller than the next power of two of a non-power-of-two projected
 // extent still partitions the dimension.
 // expected-error @+1 {{Selected tile [2, 512] partitions result-projected iteration-space dimension 1; expected tile size of at least 1024}}
