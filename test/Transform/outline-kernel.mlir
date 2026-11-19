@@ -399,6 +399,33 @@ module @metadata {
 //        OUTLINE:   func.func @second(
 //   OUTLINE-SAME:    nv_tensor_ir.kernel_metadata = #nv_tensor_ir.kernel_metadata<kernel_name = "second"
 
+// -----
+
+// Outlining preserves the sliced view and block-derived tile coordinates.
+// OUTLINE-LABEL: func.func @strided_slice_broadcast_dispatch(
+//       OUTLINE: gpu.launch_func @{{[^: ]+}}::@strided_slice_broadcast
+// OUTLINE-LABEL: func.func @strided_slice_broadcast(
+//  OUTLINE-SAME: %[[INPUT:[^:]+]]: memref<1x21xf32, strided<[0, 2]>>
+//  OUTLINE-SAME: %[[OUTPUT:[^:]+]]: memref<3x9xf32, strided<[9, 1]>>
+//       OUTLINE: %[[BLOCK:.*]] = gpu.block_id x
+//       OUTLINE: %[[COLUMNS:.*]] = arith.constant 3 : index
+//       OUTLINE: %[[COL:.*]] = arith.remui %[[BLOCK]], %[[COLUMNS]] : index
+//       OUTLINE: %[[ROW:.*]] = arith.divui %[[BLOCK]], %[[COLUMNS]] : index
+//       OUTLINE: %[[VIEW:.*]] = memref.reinterpret_cast %[[INPUT]] to offset: [6], sizes: [1, 9], strides: [{{[0-9]+}}, 4]
+//       OUTLINE: %[[LOAD:.*]] = nv_tensor_ir.load %[[VIEW]] tile_indices [0, %[[COL]]]
+//       OUTLINE: %[[WIDE:.*]] = nv_tensor_ir.broadcast %[[LOAD]]
+//       OUTLINE: %[[NEG:.*]] = nv_tensor_ir.neg %[[WIDE]]
+//       OUTLINE: nv_tensor_ir.store %[[NEG]], %[[OUTPUT]] tile_indices [%[[ROW]], %[[COL]]]
+nv_tensor_ir.graph @strided_slice_broadcast(
+    %input: tensor<1x21xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [0, 2]>})
+    -> tensor<3x9xf32> attributes {tile_size = array<i32: 2, 4>} {
+  %slice = slice %input starts = [0, 3] limits = [1, 21] strides = [1, 2]
+      : tensor<1x21xf32> -> tensor<1x9xf32>
+  %wide = broadcast %slice : tensor<1x9xf32> -> tensor<3x9xf32>
+  %result = neg %wide : tensor<3x9xf32>
+  results %result : tensor<3x9xf32>
+}
+
 //--- views.mlir
 // OUTLINE-LABEL: func.func @reshape_dispatch(
 //  OUTLINE-SAME:    %[[INPUT:[^:]+]]: memref<4x8xf32>, %[[OUTPUT:[^:]+]]: memref<32xf32>)

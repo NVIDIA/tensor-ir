@@ -87,6 +87,34 @@ nv_tensor_ir.graph @layout_chain(%input: tensor<1024xf32>)
 
 // -----
 
+// The slice selects input[0, 3+2*j]. With storage stride 2 its address is
+// 6+4*j; broadcasting repeats that row three times. A 2x4 output tile needs
+// ceil(3/2)*ceil(9/4)=6 blocks, including partial tiles on both axes.
+// The flattened block index maps to column = block % 3, row = block / 3.
+// CHECK-LABEL: func.func @strided_slice_broadcast_dispatch(
+//  CHECK-SAME: %[[INPUT:[^:]+]]: memref<1x21xf32, strided<[0, 2]>>
+//  CHECK-SAME: %[[OUTPUT:[^:]+]]: memref<3x9xf32, strided<[9, 1]>>
+//       CHECK: scf.forall (%[[BLOCK:.*]]) in (6)
+//       CHECK: %[[COLUMNS:.*]] = arith.constant 3 : index
+//       CHECK: %[[COL:.*]] = arith.remui %[[BLOCK]], %[[COLUMNS]] : index
+//       CHECK: %[[ROW:.*]] = arith.divui %[[BLOCK]], %[[COLUMNS]] : index
+//       CHECK: %[[VIEW:.*]] = memref.reinterpret_cast %[[INPUT]] to offset: [6], sizes: [1, 9], strides: [{{[0-9]+}}, 4]
+//       CHECK: %[[LOAD:.*]] = nv_tensor_ir.load %[[VIEW]] tile_indices [0, %[[COL]]], {{.*}}to tensor<1x4xf32>
+//       CHECK: %[[WIDE:.*]] = nv_tensor_ir.broadcast %[[LOAD]] : tensor<1x4xf32> -> tensor<2x4xf32>
+//       CHECK: %[[NEG:.*]] = nv_tensor_ir.neg %[[WIDE]] : tensor<2x4xf32>
+//       CHECK: nv_tensor_ir.store %[[NEG]], %[[OUTPUT]] tile_indices [%[[ROW]], %[[COL]]]
+nv_tensor_ir.graph @strided_slice_broadcast(
+    %input: tensor<1x21xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [0, 2]>})
+    -> tensor<3x9xf32> attributes {tile_size = array<i32: 2, 4>} {
+  %slice = slice %input starts = [0, 3] limits = [1, 21] strides = [1, 2]
+      : tensor<1x21xf32> -> tensor<1x9xf32>
+  %wide = broadcast %slice : tensor<1x9xf32> -> tensor<3x9xf32>
+  %result = neg %wide : tensor<3x9xf32>
+  results %result : tensor<3x9xf32>
+}
+
+// -----
+
 // CHECK-LABEL: func.func @multi_output_dispatch(
 //  CHECK-SAME: %[[INPUT:[^:]+]]: memref<64xf32>
 //  CHECK-SAME: %[[SUM_OUT:[^:]+]]: memref<64xf32>

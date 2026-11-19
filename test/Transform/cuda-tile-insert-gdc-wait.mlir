@@ -1,10 +1,16 @@
 // RUN: split-file %s %t
 // RUN: tensor_ir-opt %t/insertion.mlir --split-input-file \
 // RUN:   --pass-pipeline='builtin.module(cuda_tile.module(cuda_tile.entry(tir-cuda-tile-insert-gdc-wait)))' \
-// RUN:   | FileCheck %s
+// RUN:   | FileCheck %s --implicit-check-not=gdc_wait_tko
 // RUN: tensor_ir-opt %t/insertion.mlir --split-input-file \
 // RUN:   --pass-pipeline='builtin.module(cuda_tile.module(cuda_tile.entry(tir-cuda-tile-insert-gdc-wait{bytecode-version=13.4})))' \
-// RUN:   | FileCheck %s
+// RUN:   | FileCheck %s --implicit-check-not=gdc_wait_tko
+// RUN: tensor_ir-opt %t/insertion.mlir --split-input-file \
+// RUN:   --pass-pipeline='builtin.module(cuda_tile.module(cuda_tile.entry(tir-cuda-tile-insert-gdc-wait,tir-cuda-tile-insert-gdc-wait)))' \
+// RUN:   | FileCheck %s --implicit-check-not=gdc_wait_tko
+// RUN: tensor_ir-opt %t/insertion.mlir --split-input-file \
+// RUN:   --pass-pipeline='builtin.module(cuda_tile.module(cuda_tile.entry(tir-cuda-tile-insert-gdc-wait{bytecode-version=13.4},tir-cuda-tile-insert-gdc-wait{bytecode-version=13.4})))' \
+// RUN:   | FileCheck %s --implicit-check-not=gdc_wait_tko
 // RUN: tensor_ir-opt %t/old-bytecode.mlir --split-input-file --verify-diagnostics \
 // RUN:   --pass-pipeline='builtin.module(cuda_tile.module(cuda_tile.entry(tir-cuda-tile-insert-gdc-wait{bytecode-version=13.3})))' \
 // RUN:   -o /dev/null
@@ -29,6 +35,27 @@ cuda_tile.module @token_threading {
     // CHECK:     store_ptr_tko weak %[[PTR]], %[[VAL]] token=%[[JOIN]]
     %stok = store_ptr_tko weak %ptr, %val token=%ltok
         : tile<ptr<f32>>, tile<f32> -> token
+    return
+  }
+}
+
+// -----
+
+// CAS reads and writes global memory, so it must wait for the predecessor grid.
+// Preserve both that wait and the second CAS's dependency on the first. Running
+// insertion twice must leave the same single wait and dependency chain.
+// CHECK-LABEL: cuda_tile.module @atomic_cas_dependencies
+cuda_tile.module @atomic_cas_dependencies {
+  // CHECK: entry @kernel(%[[PTR:[^:]+]]: tile<ptr<i32>>, %[[EXPECTED:[^:]+]]: tile<i32>, %[[REPLACEMENT:[^:]+]]: tile<i32>)
+  entry @kernel(%ptr: tile<ptr<i32>>, %expected: tile<i32>, %replacement: tile<i32>) {
+    // CHECK:     %[[WAIT:.*]] = gdc_wait_tko -> token
+    // CHECK:     %[[OLD:.*]], %[[FIRST:.*]] = atomic_cas_tko relaxed device %[[PTR]], %[[EXPECTED]], %[[REPLACEMENT]] token=%[[WAIT]]
+    %old, %first = atomic_cas_tko relaxed device %ptr, %expected, %replacement
+        : tile<ptr<i32>>, tile<i32> -> tile<i32>, token
+    // CHECK:     %[[JOIN:.*]] = join_tokens %[[WAIT]], %[[FIRST]] : token
+    // CHECK:     atomic_cas_tko relaxed device %[[PTR]], %[[OLD]], %[[REPLACEMENT]] token=%[[JOIN]]
+    %next, %second = atomic_cas_tko relaxed device %ptr, %old, %replacement token=%first
+        : tile<ptr<i32>>, tile<i32> -> tile<i32>, token
     return
   }
 }

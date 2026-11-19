@@ -143,6 +143,169 @@ nv_tensor_ir.graph @tail_avg(%input: tensor<64x500xf32>)
 
 // -----
 
+// A 129-element contraction leaves one valid element in the second 128-element
+// chunk; padding must preserve the reduction identity.
+// Widening preserves -infinity. Padding max with zero would corrupt a row
+// containing only negative values.
+// CHECK-LABEL: func.func @max_converted_tail_dispatch(
+//  CHECK-SAME: %[[INPUT:[^:]+]]: memref<5x129xf16, strided<[129, 1]>>
+//  CHECK-SAME: %[[OUTPUT:[^:]+]]: memref<5x1xf32, strided<[1, 1]>>
+//       CHECK: %[[INIT:.*]] = nv_tensor_ir.constant dense<0xFF800000> : tensor<4x128xf32>
+//       CHECK: %[[LOOP:.*]] = scf.for %[[K:[^ ]+]] = {{.*}} iter_args(%[[ACC:.*]] = %[[INIT]])
+//       CHECK: %[[LOAD:.*]] = nv_tensor_ir.load %[[INPUT]] tile_indices [%{{.*}}, %[[K]]], {{.*}}padding <neg_inf>
+//  CHECK-SAME: to tensor<4x128xf16>
+//       CHECK: %[[CONVERT:.*]] = nv_tensor_ir.convert %[[LOAD]] : tensor<4x128xf16> -> tensor<4x128xf32>
+//       CHECK: %[[MAX:.*]] = nv_tensor_ir.max %[[ACC]], %[[CONVERT]]
+//       CHECK: scf.yield %[[MAX]]
+//       CHECK: %[[RESULT:.*]] = nv_tensor_ir.reduce(%[[LOOP]]) <dimensions = [1], reduction_mode = <max>>
+//       CHECK: %[[FLAT:.*]] = nv_tensor_ir.reshape %[[RESULT]]
+//       CHECK: %[[OUTPUT_VIEW:.*]] = memref.reinterpret_cast %[[OUTPUT]]
+//       CHECK: nv_tensor_ir.store %[[FLAT]], %[[OUTPUT_VIEW]]
+nv_tensor_ir.graph @max_converted_tail(%input: tensor<5x129xf16>)
+    -> tensor<5x1xf32> attributes {tile_size = array<i32: 4>} {
+  %converted = convert %input : tensor<5x129xf16> -> tensor<5x129xf32>
+  %result = reduce(%converted) <dimensions = [1], reduction_mode = <max>>
+      : tensor<5x129xf32> -> tensor<5x1xf32>
+  results %result : tensor<5x1xf32>
+}
+
+// -----
+
+// Narrowing +infinity to f16 also preserves the min identity.
+// CHECK-LABEL: func.func @min_narrowed_tail_dispatch(
+//  CHECK-SAME: %[[INPUT:[^:]+]]: memref<5x129xf32, strided<[129, 1]>>
+//  CHECK-SAME: %[[OUTPUT:[^:]+]]: memref<5x1xf16, strided<[1, 1]>>
+//       CHECK: %[[INIT:.*]] = nv_tensor_ir.constant dense<0x7C00> : tensor<4x128xf16>
+//       CHECK: %[[LOOP:.*]] = scf.for %[[K:[^ ]+]] = {{.*}} iter_args(%[[ACC:.*]] = %[[INIT]])
+//       CHECK: %[[LOAD:.*]] = nv_tensor_ir.load %[[INPUT]] tile_indices [%{{.*}}, %[[K]]], {{.*}}padding <pos_inf>
+//  CHECK-SAME: to tensor<4x128xf32>
+//       CHECK: %[[CONVERT:.*]] = nv_tensor_ir.convert %[[LOAD]] : tensor<4x128xf32> -> tensor<4x128xf16>
+//       CHECK: %[[MIN:.*]] = nv_tensor_ir.min %[[ACC]], %[[CONVERT]]
+//       CHECK: scf.yield %[[MIN]]
+//       CHECK: %[[RESULT:.*]] = nv_tensor_ir.reduce(%[[LOOP]]) <dimensions = [1], reduction_mode = <min>>
+//       CHECK: %[[FLAT:.*]] = nv_tensor_ir.reshape %[[RESULT]]
+//       CHECK: %[[OUTPUT_VIEW:.*]] = memref.reinterpret_cast %[[OUTPUT]]
+//       CHECK: nv_tensor_ir.store %[[FLAT]], %[[OUTPUT_VIEW]]
+nv_tensor_ir.graph @min_narrowed_tail(%input: tensor<5x129xf32>)
+    -> tensor<5x1xf16> attributes {tile_size = array<i32: 4>} {
+  %converted = convert %input : tensor<5x129xf32> -> tensor<5x129xf16>
+  %result = reduce(%converted) <dimensions = [1], reduction_mode = <min>>
+      : tensor<5x129xf16> -> tensor<5x1xf16>
+  results %result : tensor<5x1xf16>
+}
+
+// -----
+
+// Integers cannot represent -infinity. Mask after conversion, using the
+// logical coordinate 128*K + lane < 129, before accumulating a floating-point max.
+// CHECK-LABEL: func.func @integer_convert_max_tail_dispatch(
+//  CHECK-SAME: %[[INPUT:[^:]+]]: memref<5x129xsi32, strided<[129, 1]>>
+//  CHECK-SAME: %[[OUTPUT:[^:]+]]: memref<5x1xf32, strided<[1, 1]>>
+//       CHECK: %[[INIT:.*]] = nv_tensor_ir.constant dense<0xFF800000> : tensor<4x128xf32>
+//       CHECK: %[[LOOP:.*]] = scf.for %[[K:[^ ]+]] = {{.*}} iter_args(%[[ACC:.*]] = %[[INIT]])
+//       CHECK: %[[TILE_SIZE:.*]] = arith.constant 128 : index
+//       CHECK: %[[OFFSET:.*]] = arith.muli %[[K]], %[[TILE_SIZE]] : index
+//       CHECK: %[[INDEX:.*]] = arith.index_cast %[[OFFSET]] : index to i32
+//       CHECK: %[[UNSIGNED:.*]] = builtin.unrealized_conversion_cast %[[INDEX]] : i32 to ui32
+//       CHECK: %[[BASE:.*]] = nv_tensor_ir.splat %[[UNSIGNED]] : tensor<128xui32>
+//       CHECK: %[[LANE:.*]] = nv_tensor_ir.iota dimension = 0 : tensor<128xui32>
+//       CHECK: %[[COORD:.*]] = nv_tensor_ir.add %[[BASE]], %[[LANE]]
+//       CHECK: %[[BOUND:.*]] = nv_tensor_ir.constant dense<129> : tensor<128xui32>
+//       CHECK: %[[VALID:.*]] = nv_tensor_ir.cmp %[[COORD]] lt %[[BOUND]]
+//       CHECK: %[[ROW_MASK:.*]] = nv_tensor_ir.reshape %[[VALID]] : tensor<128xi1> -> tensor<1x128xi1>
+//       CHECK: %[[LOAD:.*]] = nv_tensor_ir.load %[[INPUT]] tile_indices [%{{.*}}, %[[K]]], {{.*}}to tensor<4x128xsi32>
+//       CHECK: %[[CONVERT:.*]] = nv_tensor_ir.convert %[[LOAD]] : tensor<4x128xsi32> -> tensor<4x128xf32>
+//       CHECK: %[[MASK:.*]] = nv_tensor_ir.broadcast %[[ROW_MASK]] : tensor<1x128xi1> -> tensor<4x128xi1>
+//       CHECK: %[[NEUTRAL:.*]] = nv_tensor_ir.constant dense<0xFF800000> : tensor<4x128xf32>
+//       CHECK: %[[MASKED:.*]] = nv_tensor_ir.binary_select %[[MASK]], %[[CONVERT]], %[[NEUTRAL]]
+//       CHECK: %[[MAX:.*]] = nv_tensor_ir.max %[[ACC]], %[[MASKED]]
+//       CHECK: scf.yield %[[MAX]]
+//       CHECK: %[[RESULT:.*]] = nv_tensor_ir.reduce(%[[LOOP]]) <dimensions = [1], reduction_mode = <max>>
+//       CHECK: %[[FLAT:.*]] = nv_tensor_ir.reshape %[[RESULT]]
+//       CHECK: %[[OUTPUT_VIEW:.*]] = memref.reinterpret_cast %[[OUTPUT]]
+//       CHECK: nv_tensor_ir.store %[[FLAT]], %[[OUTPUT_VIEW]]
+nv_tensor_ir.graph @integer_convert_max_tail(%input: tensor<5x129xsi32>)
+    -> tensor<5x1xf32> attributes {tile_size = array<i32: 4>} {
+  %converted = convert %input : tensor<5x129xsi32> -> tensor<5x129xf32>
+  %result = reduce(%converted) <dimensions = [1], reduction_mode = <max>>
+      : tensor<5x129xf32> -> tensor<5x1xf32>
+  results %result : tensor<5x1xf32>
+}
+
+// -----
+
+// Transposing a broadcast makes that broadcast axis contracting. Every
+// source value is repeated exactly 129 times, not the padded extent of 256.
+// The singleton load stays at coordinate zero while the mask advances with K.
+// CHECK-LABEL: func.func @transposed_broadcast_tail_dispatch(
+//  CHECK-SAME: %[[INPUT:[^:]+]]: memref<1x5xf32, strided<[5, 1]>>
+//  CHECK-SAME: %[[OUTPUT:[^:]+]]: memref<5x1xf32, strided<[1, 1]>>
+//       CHECK: %[[INPUT_VIEW:.*]] = memref.reinterpret_cast %[[INPUT]]
+//       CHECK: %[[LOOP:.*]] = scf.for %[[K:[^ ]+]] = {{.*}} iter_args(%[[ACC:.*]] = %{{.*}})
+//       CHECK: %[[BOUND:.*]] = nv_tensor_ir.constant dense<129> : tensor<128xui32>
+//       CHECK: %[[VALID:.*]] = nv_tensor_ir.cmp %{{.*}} lt %[[BOUND]]
+//       CHECK: %[[ROW_MASK:.*]] = nv_tensor_ir.reshape %[[VALID]] : tensor<128xi1> -> tensor<1x128xi1>
+//       CHECK: %[[LOAD:.*]] = nv_tensor_ir.load %[[INPUT_VIEW]] tile_indices [%{{.*}}, 0], {{.*}}to tensor<4x1xf32>
+//       CHECK: %[[WIDE:.*]] = nv_tensor_ir.broadcast %[[LOAD]] : tensor<4x1xf32> -> tensor<4x128xf32>
+//       CHECK: %[[MASK:.*]] = nv_tensor_ir.broadcast %[[ROW_MASK]] : tensor<1x128xi1> -> tensor<4x128xi1>
+//       CHECK: %[[ZERO:.*]] = nv_tensor_ir.constant dense<0.000000e+00> : tensor<4x128xf32>
+//       CHECK: %[[MASKED:.*]] = nv_tensor_ir.binary_select %[[MASK]], %[[WIDE]], %[[ZERO]]
+//       CHECK: %[[SUM:.*]] = nv_tensor_ir.add %[[ACC]], %[[MASKED]]
+//       CHECK: scf.yield %[[SUM]]
+//       CHECK: %[[RESULT:.*]] = nv_tensor_ir.reduce(%[[LOOP]]) <dimensions = [1], reduction_mode = <add>>
+//       CHECK: %[[FLAT:.*]] = nv_tensor_ir.reshape %[[RESULT]]
+//       CHECK: %[[OUTPUT_VIEW:.*]] = memref.reinterpret_cast %[[OUTPUT]]
+//       CHECK: nv_tensor_ir.store %[[FLAT]], %[[OUTPUT_VIEW]]
+nv_tensor_ir.graph @transposed_broadcast_tail(%input: tensor<1x5xf32>)
+    -> tensor<5x1xf32> attributes {tile_size = array<i32: 4>} {
+  %wide = broadcast %input : tensor<1x5xf32> -> tensor<129x5xf32>
+  %transposed = transpose %wide permutation = [1, 0]
+      : tensor<129x5xf32> -> tensor<5x129xf32>
+  %result = reduce(%transposed) <dimensions = [1], reduction_mode = <add>>
+      : tensor<5x129xf32> -> tensor<5x1xf32>
+  results %result : tensor<5x1xf32>
+}
+
+// -----
+
+// Conversion preserves a zero-padded LHS. On the transposed RHS exp(0)=1,
+// so zero padding must be applied after exp and before the matrix product.
+// CHECK-LABEL: func.func @matmul_convert_exp_tail_dispatch(
+//  CHECK-SAME: %[[LHS:[^:]+]]: memref<5x129xf16, strided<[129, 1]>>
+//  CHECK-SAME: %[[RHS:[^:]+]]: memref<7x129xf16, strided<[129, 1]>>
+//  CHECK-SAME: %[[OUTPUT:[^:]+]]: memref<5x7xf32, strided<[7, 1]>>
+//       CHECK: %[[RHS_VIEW:.*]] = memref.reinterpret_cast %[[RHS]]
+//       CHECK: %[[LOOP:.*]] = scf.for %[[K:[^ ]+]] = {{.*}} iter_args(%[[ACC:.*]] = %{{.*}})
+//       CHECK: %[[BOUND:.*]] = nv_tensor_ir.constant dense<129> : tensor<128xui32>
+//       CHECK: %[[VALID:.*]] = nv_tensor_ir.cmp %{{.*}} lt %[[BOUND]]
+//       CHECK: %[[COL_MASK:.*]] = nv_tensor_ir.reshape %[[VALID]] : tensor<128xi1> -> tensor<128x1xi1>
+//       CHECK: %[[LLOAD:.*]] = nv_tensor_ir.load %[[LHS]] tile_indices [%{{.*}}, %[[K]]], {{.*}}padding <zero>
+//  CHECK-SAME: to tensor<4x128xf16>
+//       CHECK: %[[LEFT:.*]] = nv_tensor_ir.convert %[[LLOAD]] : tensor<4x128xf16> -> tensor<4x128xf32>
+//       CHECK: %[[RLOAD:.*]] = nv_tensor_ir.load %[[RHS_VIEW]] tile_indices [%[[K]], %{{.*}}], {{.*}}to tensor<128x4xf16>
+//       CHECK: %[[RIGHT:.*]] = nv_tensor_ir.convert %[[RLOAD]] : tensor<128x4xf16> -> tensor<128x4xf32>
+//       CHECK: %[[EXP:.*]] = nv_tensor_ir.exp %[[RIGHT]]
+//       CHECK: %[[MASK:.*]] = nv_tensor_ir.broadcast %[[COL_MASK]] : tensor<128x1xi1> -> tensor<128x4xi1>
+//       CHECK: %[[ZERO:.*]] = nv_tensor_ir.constant dense<0.000000e+00> : tensor<128x4xf32>
+//       CHECK: %[[MASKED:.*]] = nv_tensor_ir.binary_select %[[MASK]], %[[EXP]], %[[ZERO]]
+//       CHECK: %[[PRODUCT:.*]] = nv_tensor_ir.matmul(%[[LEFT]], %[[MASKED]]) accum(%[[ACC]] : tensor<4x4xf32>)
+//       CHECK: scf.yield %[[PRODUCT]]
+//       CHECK: nv_tensor_ir.store %[[LOOP]], %[[OUTPUT]]
+nv_tensor_ir.graph @matmul_convert_exp_tail(
+    %lhs: tensor<5x129xf16>, %rhs: tensor<7x129xf16>)
+    -> tensor<5x7xf32> attributes {tile_size = array<i32: 4, 4>} {
+  %left = convert %lhs : tensor<5x129xf16> -> tensor<5x129xf32>
+  %right = convert %rhs : tensor<7x129xf16> -> tensor<7x129xf32>
+  %exp = exp %right : tensor<7x129xf32>
+  %transposed = transpose %exp permutation = [1, 0]
+      : tensor<7x129xf32> -> tensor<129x7xf32>
+  %result = matmul(%left, %transposed)
+      : (tensor<5x129xf32>, tensor<129x7xf32>) -> tensor<5x7xf32>
+  results %result : tensor<5x7xf32>
+}
+
+// -----
+
 // Grid formation reuses %shared for the reduction through a transpose. Strip
 // mining clones the transposed producers with the contracting coordinate on
 // the producers' own contracting dimension.
