@@ -43,8 +43,8 @@
 ///   • Tile rank does not match iteration space rank → error with both shapes.
 ///   • Tile dimension is not power-of-2 or exceeds shape → error.
 
+#include "tensor_ir/Analysis/GpuArchitecture.h"
 #include "tensor_ir/Analysis/LayoutPropagation.h"
-#include "tensor_ir/Analysis/TileAnalyzer.h"
 #include "tensor_ir/Analysis/TileCandidateGenerator.h"
 #include "tensor_ir/Dialect/TensorIR.h"
 #include "tensor_ir/Dialect/TensorIRAttrs.h"

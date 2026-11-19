@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt -discover-iteration-space-info -convert-tensor-to-cuda-tile -split-input-file %s | FileCheck %s
+// RUN: tensor_ir-opt -tir-expand-ops -discover-iteration-space-info -convert-tensor-to-cuda-tile -split-input-file %s | FileCheck %s
 
 // Test ReduceOp with add mode (sum reduction)
 
@@ -8,7 +8,7 @@ module {
 // CHECK-SAME:      optimization_hints=<default = {
 // CHECK-SAME:      num_cta_in_cga = 1, num_worker_warps_per_cta = 4, occupancy = 1}> {
 // CHECK:             %[[TVIEW:.*]] = make_tensor_view %[[ARG0]], shape = [16, 32, 64], strides = [2048, 64, 1] : tensor_view<16x32x64xf32, strides=[2048,64,1]>
-// CHECK:             %[[TVIEW_0:.*]] = make_tensor_view %[[ARG1]], shape = [16, 1, 64], strides = [64, 64, 1] : tensor_view<16x1x64xf32, strides=[64,64,1]>
+// CHECK:             %[[TVIEW_0:.*]] = make_tensor_view %[[ARG1]], shape = [16, 64], strides = [64, 1] : tensor_view<16x64xf32, strides=[64,1]>
 // CHECK:             %[[BLOCK_X:.*]], %[[BLOCK_Y:.*]], %[[BLOCK_Z:.*]] = get_tile_block_id : tile<i32>
 // CHECK:             %[[PVIEW:.*]] = make_partition_view %[[TVIEW]] : partition_view<tile=(8x32x64), tensor_view<16x32x64xf32, strides=[2048,64,1]>>
 // CHECK:             %[[IDX_SPACE:.*]]:3 = get_index_space_shape %[[PVIEW]] : partition_view<tile=(8x32x64), tensor_view<16x32x64xf32, strides=[2048,64,1]>> -> tile<i32>
@@ -25,13 +25,13 @@ module {
 // CHECK:               yield %[[ADD]] : tile<f32>
 // CHECK:             }
 // CHECK:             %[[RESHAPE:.*]] = reshape %[[REDUCE]] : tile<8x64xf32> -> tile<8x1x64xf32>
-// CHECK:             %[[PVIEW_2:.*]] = make_partition_view %[[TVIEW_0]] : partition_view<tile=(8x1x64), tensor_view<16x1x64xf32, strides=[64,64,1]>>
+// CHECK:             %[[PVIEW_2:.*]] = make_partition_view %[[TVIEW_0]] : partition_view<tile=(8x64), tensor_view<16x64xf32, strides=[64,1]>>
 // CHECK:             %[[OUT_COORD_2:.*]] = remi %[[BLOCK_X]], %[[IDX_SPACE]]#2 unsigned : tile<i32>
 // CHECK:             %[[OUT_TMP_0:.*]] = divi %[[BLOCK_X]], %[[IDX_SPACE]]#2 unsigned : tile<i32>
 // CHECK:             %[[OUT_COORD_1:.*]] = remi %[[OUT_TMP_0]], %[[IDX_SPACE]]#1 unsigned : tile<i32>
 // CHECK:             %[[OUT_TMP_1:.*]] = divi %[[OUT_TMP_0]], %[[IDX_SPACE]]#1 unsigned : tile<i32>
 // CHECK:             %[[OUT_COORD_0:.*]] = remi %[[OUT_TMP_1]], %[[IDX_SPACE]]#0 unsigned : tile<i32>
-// CHECK:             %[[STORE_TOKEN:.*]] = store_view_tko weak %[[RESHAPE]], %[[PVIEW_2]]{{\[}}%[[OUT_COORD_0]], %[[OUT_COORD_1]], %[[OUT_COORD_2]]] : tile<8x1x64xf32>, partition_view<tile=(8x1x64), tensor_view<16x1x64xf32, strides=[64,64,1]>>, tile<i32> -> token
+// CHECK:             %[[STORE_TOKEN:.*]] = store_view_tko weak %[[REDUCE]], %[[PVIEW_2]]{{\[}}%[[OUT_COORD_0]], %[[OUT_COORD_2]]] : tile<8x64xf32>, partition_view<tile=(8x64), tensor_view<16x64xf32, strides=[64,1]>>, tile<i32> -> token
 // CHECK:             return
 // CHECK:           }
 // CHECK:         }
@@ -75,7 +75,7 @@ module {
 // CHECK-SAME:      optimization_hints=<default = {
 // CHECK-SAME:      num_cta_in_cga = 1, num_worker_warps_per_cta = 4, occupancy = 1}> {
 // CHECK:             %[[TVIEW:.*]] = make_tensor_view %[[ARG0]], shape = [8, 32, 128], strides = [1, 8, 256] : tensor_view<8x32x128xf32, strides=[1,8,256]>
-// CHECK:             %[[TVIEW_0:.*]] = make_tensor_view %[[ARG1]], shape = [8, 1, 128], strides = [1, 1, 8] : tensor_view<8x1x128xf32, strides=[1,1,8]>
+// CHECK:             %[[TVIEW_0:.*]] = make_tensor_view %[[ARG1]], shape = [8, 128], strides = [1, 8] : tensor_view<8x128xf32, strides=[1,8]>
 // CHECK:             %[[BLOCK_X:.*]], %[[BLOCK_Y:.*]], %[[BLOCK_Z:.*]] = get_tile_block_id : tile<i32>
 // CHECK:             %[[PVIEW:.*]] = make_partition_view %[[TVIEW]] : partition_view<tile=(8x32x64), tensor_view<8x32x128xf32, strides=[1,8,256]>>
 // CHECK:             %[[IDX_SPACE:.*]]:3 = get_index_space_shape %[[PVIEW]] : partition_view<tile=(8x32x64), tensor_view<8x32x128xf32, strides=[1,8,256]>> -> tile<i32>
@@ -92,13 +92,13 @@ module {
 // CHECK:               yield %[[MUL]] : tile<f32>
 // CHECK:             }
 // CHECK:             %[[RESHAPE:.*]] = reshape %[[REDUCE]] : tile<8x64xf32> -> tile<8x1x64xf32>
-// CHECK:             %[[PVIEW_2:.*]] = make_partition_view %[[TVIEW_0]] : partition_view<tile=(8x1x64), tensor_view<8x1x128xf32, strides=[1,1,8]>>
+// CHECK:             %[[PVIEW_2:.*]] = make_partition_view %[[TVIEW_0]] : partition_view<tile=(8x64), tensor_view<8x128xf32, strides=[1,8]>>
 // CHECK:             %[[OUT_COORD_2:.*]] = remi %[[BLOCK_X]], %[[IDX_SPACE]]#2 unsigned : tile<i32>
 // CHECK:             %[[OUT_TMP_0:.*]] = divi %[[BLOCK_X]], %[[IDX_SPACE]]#2 unsigned : tile<i32>
 // CHECK:             %[[OUT_COORD_1:.*]] = remi %[[OUT_TMP_0]], %[[IDX_SPACE]]#1 unsigned : tile<i32>
 // CHECK:             %[[OUT_TMP_1:.*]] = divi %[[OUT_TMP_0]], %[[IDX_SPACE]]#1 unsigned : tile<i32>
 // CHECK:             %[[OUT_COORD_0:.*]] = remi %[[OUT_TMP_1]], %[[IDX_SPACE]]#0 unsigned : tile<i32>
-// CHECK:             %[[STORE_TOKEN:.*]] = store_view_tko weak %[[RESHAPE]], %[[PVIEW_2]]{{\[}}%[[OUT_COORD_0]], %[[OUT_COORD_1]], %[[OUT_COORD_2]]] : tile<8x1x64xf32>, partition_view<tile=(8x1x64), tensor_view<8x1x128xf32, strides=[1,1,8]>>, tile<i32> -> token
+// CHECK:             %[[STORE_TOKEN:.*]] = store_view_tko weak %[[REDUCE]], %[[PVIEW_2]]{{\[}}%[[OUT_COORD_0]], %[[OUT_COORD_2]]] : tile<8x64xf32>, partition_view<tile=(8x64), tensor_view<8x128xf32, strides=[1,8]>>, tile<i32> -> token
 // CHECK:             return
 // CHECK:           }
 // CHECK:         }
@@ -119,7 +119,7 @@ module {
 // CHECK-SAME:      optimization_hints=<default = {
 // CHECK-SAME:      num_cta_in_cga = 1, num_worker_warps_per_cta = 4, occupancy = 1}> {
 // CHECK:             %[[TVIEW:.*]] = make_tensor_view %[[ARG0]], shape = [8, 32, 128], strides = [1, 8, 256] : tensor_view<8x32x128xf32, strides=[1,8,256]>
-// CHECK:             %[[TVIEW_0:.*]] = make_tensor_view %[[ARG1]], shape = [8, 1, 128], strides = [1, 1, 8] : tensor_view<8x1x128xf32, strides=[1,1,8]>
+// CHECK:             %[[TVIEW_0:.*]] = make_tensor_view %[[ARG1]], shape = [8, 128], strides = [1, 8] : tensor_view<8x128xf32, strides=[1,8]>
 // CHECK:             %[[BLOCK_X:.*]], %[[BLOCK_Y:.*]], %[[BLOCK_Z:.*]] = get_tile_block_id : tile<i32>
 // CHECK:             %[[PVIEW:.*]] = make_partition_view %[[TVIEW]] : partition_view<tile=(8x32x64), tensor_view<8x32x128xf32, strides=[1,8,256]>>
 // CHECK:             %[[IDX_SPACE:.*]]:3 = get_index_space_shape %[[PVIEW]] : partition_view<tile=(8x32x64), tensor_view<8x32x128xf32, strides=[1,8,256]>> -> tile<i32>
@@ -135,16 +135,17 @@ module {
 // CHECK:               %[[ADD:.*]] = addf %[[REDUCE_LHS]], %[[REDUCE_RHS]]  : tile<f32>
 // CHECK:               yield %[[ADD]] : tile<f32>
 // CHECK:             }
-// CHECK:             %[[DIVISOR:.*]] = constant <f32: 3.200000e+01> : tile<8x64xf32>
-// CHECK:             %[[AVG:.*]] = divf %[[REDUCE]], %[[DIVISOR]]  : tile<8x64xf32>
-// CHECK:             %[[RESHAPE:.*]] = reshape %[[AVG]] : tile<8x64xf32> -> tile<8x1x64xf32>
-// CHECK:             %[[PVIEW_2:.*]] = make_partition_view %[[TVIEW_0]] : partition_view<tile=(8x1x64), tensor_view<8x1x128xf32, strides=[1,1,8]>>
+// CHECK:             %[[RESHAPE:.*]] = reshape %[[REDUCE]] : tile<8x64xf32> -> tile<8x1x64xf32>
+// CHECK:             %[[DIVISOR:.*]] = constant <f32: 3.200000e+01> : tile<8x1x64xf32>
+// CHECK:             %[[AVG:.*]] = divf %[[RESHAPE]], %[[DIVISOR]] rounding<full> : tile<8x1x64xf32>
+// CHECK:             %[[PVIEW_2:.*]] = make_partition_view %[[TVIEW_0]] : partition_view<tile=(8x64), tensor_view<8x128xf32, strides=[1,8]>>
 // CHECK:             %[[OUT_COORD_2:.*]] = remi %[[BLOCK_X]], %[[IDX_SPACE]]#2 unsigned : tile<i32>
 // CHECK:             %[[OUT_TMP_0:.*]] = divi %[[BLOCK_X]], %[[IDX_SPACE]]#2 unsigned : tile<i32>
 // CHECK:             %[[OUT_COORD_1:.*]] = remi %[[OUT_TMP_0]], %[[IDX_SPACE]]#1 unsigned : tile<i32>
 // CHECK:             %[[OUT_TMP_1:.*]] = divi %[[OUT_TMP_0]], %[[IDX_SPACE]]#1 unsigned : tile<i32>
 // CHECK:             %[[OUT_COORD_0:.*]] = remi %[[OUT_TMP_1]], %[[IDX_SPACE]]#0 unsigned : tile<i32>
-// CHECK:             %[[STORE_TOKEN:.*]] = store_view_tko weak %[[RESHAPE]], %[[PVIEW_2]]{{\[}}%[[OUT_COORD_0]], %[[OUT_COORD_1]], %[[OUT_COORD_2]]] : tile<8x1x64xf32>, partition_view<tile=(8x1x64), tensor_view<8x1x128xf32, strides=[1,1,8]>>, tile<i32> -> token
+// CHECK:             %[[AVG_ROWS:.*]] = reshape %[[AVG]] : tile<8x1x64xf32> -> tile<8x64xf32>
+// CHECK:             %[[STORE_TOKEN:.*]] = store_view_tko weak %[[AVG_ROWS]], %[[PVIEW_2]]{{\[}}%[[OUT_COORD_0]], %[[OUT_COORD_2]]] : tile<8x64xf32>, partition_view<tile=(8x64), tensor_view<8x128xf32, strides=[1,8]>>, tile<i32> -> token
 // CHECK:             return
 // CHECK:           }
 // CHECK:         }
@@ -165,7 +166,7 @@ module {
 // CHECK-SAME:      optimization_hints=<default = {
 // CHECK-SAME:      num_cta_in_cga = 1, num_worker_warps_per_cta = 4, occupancy = 1}> {
 // CHECK:             %[[TVIEW:.*]] = make_tensor_view %[[ARG0]], shape = [8, 32, 128], strides = [1, 8, 256] : tensor_view<8x32x128xf32, strides=[1,8,256]>
-// CHECK:             %[[TVIEW_0:.*]] = make_tensor_view %[[ARG1]], shape = [8, 1, 128], strides = [1, 1, 8] : tensor_view<8x1x128xf32, strides=[1,1,8]>
+// CHECK:             %[[TVIEW_0:.*]] = make_tensor_view %[[ARG1]], shape = [8, 128], strides = [1, 8] : tensor_view<8x128xf32, strides=[1,8]>
 // CHECK:             %[[BLOCK_X:.*]], %[[BLOCK_Y:.*]], %[[BLOCK_Z:.*]] = get_tile_block_id : tile<i32>
 // CHECK:             %[[PVIEW:.*]] = make_partition_view %[[TVIEW]] : partition_view<tile=(8x32x64), tensor_view<8x32x128xf32, strides=[1,8,256]>>
 // CHECK:             %[[IDX_SPACE:.*]]:3 = get_index_space_shape %[[PVIEW]] : partition_view<tile=(8x32x64), tensor_view<8x32x128xf32, strides=[1,8,256]>> -> tile<i32>
@@ -182,13 +183,13 @@ module {
 // CHECK:               yield %[[MIN]] : tile<f32>
 // CHECK:             }
 // CHECK:             %[[RESHAPE:.*]] = reshape %[[REDUCE]] : tile<8x64xf32> -> tile<8x1x64xf32>
-// CHECK:             %[[PVIEW_2:.*]] = make_partition_view %[[TVIEW_0]] : partition_view<tile=(8x1x64), tensor_view<8x1x128xf32, strides=[1,1,8]>>
+// CHECK:             %[[PVIEW_2:.*]] = make_partition_view %[[TVIEW_0]] : partition_view<tile=(8x64), tensor_view<8x128xf32, strides=[1,8]>>
 // CHECK:             %[[OUT_COORD_2:.*]] = remi %[[BLOCK_X]], %[[IDX_SPACE]]#2 unsigned : tile<i32>
 // CHECK:             %[[OUT_TMP_0:.*]] = divi %[[BLOCK_X]], %[[IDX_SPACE]]#2 unsigned : tile<i32>
 // CHECK:             %[[OUT_COORD_1:.*]] = remi %[[OUT_TMP_0]], %[[IDX_SPACE]]#1 unsigned : tile<i32>
 // CHECK:             %[[OUT_TMP_1:.*]] = divi %[[OUT_TMP_0]], %[[IDX_SPACE]]#1 unsigned : tile<i32>
 // CHECK:             %[[OUT_COORD_0:.*]] = remi %[[OUT_TMP_1]], %[[IDX_SPACE]]#0 unsigned : tile<i32>
-// CHECK:             %[[STORE_TOKEN:.*]] = store_view_tko weak %[[RESHAPE]], %[[PVIEW_2]]{{\[}}%[[OUT_COORD_0]], %[[OUT_COORD_1]], %[[OUT_COORD_2]]] : tile<8x1x64xf32>, partition_view<tile=(8x1x64), tensor_view<8x1x128xf32, strides=[1,1,8]>>, tile<i32> -> token
+// CHECK:             %[[STORE_TOKEN:.*]] = store_view_tko weak %[[REDUCE]], %[[PVIEW_2]]{{\[}}%[[OUT_COORD_0]], %[[OUT_COORD_2]]] : tile<8x64xf32>, partition_view<tile=(8x64), tensor_view<8x128xf32, strides=[1,8]>>, tile<i32> -> token
 // CHECK:             return
 // CHECK:           }
 // CHECK:         }
@@ -209,7 +210,7 @@ module {
 // CHECK-SAME:      optimization_hints=<default = {
 // CHECK-SAME:      num_cta_in_cga = 1, num_worker_warps_per_cta = 4, occupancy = 1}> {
 // CHECK:             %[[TVIEW:.*]] = make_tensor_view %[[ARG0]], shape = [8, 32, 128], strides = [1, 8, 256] : tensor_view<8x32x128xf32, strides=[1,8,256]>
-// CHECK:             %[[TVIEW_0:.*]] = make_tensor_view %[[ARG1]], shape = [8, 1, 128], strides = [1, 1, 8] : tensor_view<8x1x128xf32, strides=[1,1,8]>
+// CHECK:             %[[TVIEW_0:.*]] = make_tensor_view %[[ARG1]], shape = [8, 128], strides = [1, 8] : tensor_view<8x128xf32, strides=[1,8]>
 // CHECK:             %[[BLOCK_X:.*]], %[[BLOCK_Y:.*]], %[[BLOCK_Z:.*]] = get_tile_block_id : tile<i32>
 // CHECK:             %[[PVIEW:.*]] = make_partition_view %[[TVIEW]] : partition_view<tile=(8x32x64), tensor_view<8x32x128xf32, strides=[1,8,256]>>
 // CHECK:             %[[IDX_SPACE:.*]]:3 = get_index_space_shape %[[PVIEW]] : partition_view<tile=(8x32x64), tensor_view<8x32x128xf32, strides=[1,8,256]>> -> tile<i32>
@@ -226,13 +227,13 @@ module {
 // CHECK:               yield %[[MAX]] : tile<f32>
 // CHECK:             }
 // CHECK:             %[[RESHAPE:.*]] = reshape %[[REDUCE]] : tile<8x64xf32> -> tile<8x1x64xf32>
-// CHECK:             %[[PVIEW_2:.*]] = make_partition_view %[[TVIEW_0]] : partition_view<tile=(8x1x64), tensor_view<8x1x128xf32, strides=[1,1,8]>>
+// CHECK:             %[[PVIEW_2:.*]] = make_partition_view %[[TVIEW_0]] : partition_view<tile=(8x64), tensor_view<8x128xf32, strides=[1,8]>>
 // CHECK:             %[[OUT_COORD_2:.*]] = remi %[[BLOCK_X]], %[[IDX_SPACE]]#2 unsigned : tile<i32>
 // CHECK:             %[[OUT_TMP_0:.*]] = divi %[[BLOCK_X]], %[[IDX_SPACE]]#2 unsigned : tile<i32>
 // CHECK:             %[[OUT_COORD_1:.*]] = remi %[[OUT_TMP_0]], %[[IDX_SPACE]]#1 unsigned : tile<i32>
 // CHECK:             %[[OUT_TMP_1:.*]] = divi %[[OUT_TMP_0]], %[[IDX_SPACE]]#1 unsigned : tile<i32>
 // CHECK:             %[[OUT_COORD_0:.*]] = remi %[[OUT_TMP_1]], %[[IDX_SPACE]]#0 unsigned : tile<i32>
-// CHECK:             %[[STORE_TOKEN:.*]] = store_view_tko weak %[[RESHAPE]], %[[PVIEW_2]]{{\[}}%[[OUT_COORD_0]], %[[OUT_COORD_1]], %[[OUT_COORD_2]]] : tile<8x1x64xf32>, partition_view<tile=(8x1x64), tensor_view<8x1x128xf32, strides=[1,1,8]>>, tile<i32> -> token
+// CHECK:             %[[STORE_TOKEN:.*]] = store_view_tko weak %[[REDUCE]], %[[PVIEW_2]]{{\[}}%[[OUT_COORD_0]], %[[OUT_COORD_2]]] : tile<8x64xf32>, partition_view<tile=(8x64), tensor_view<8x128xf32, strides=[1,8]>>, tile<i32> -> token
 // CHECK:             return
 // CHECK:           }
 // CHECK:         }
@@ -253,7 +254,7 @@ module {
 // CHECK-SAME:      optimization_hints=<default = {
 // CHECK-SAME:      num_cta_in_cga = 1, num_worker_warps_per_cta = 4, occupancy = 1}> {
 // CHECK:             %[[TVIEW:.*]] = make_tensor_view %[[ARG0]], shape = [16, 32, 64], strides = [2048, 64, 1] : tensor_view<16x32x64xf32, strides=[2048,64,1]>
-// CHECK:             %[[TVIEW_0:.*]] = make_tensor_view %[[ARG1]], shape = [16, 1, 64], strides = [64, 64, 1] : tensor_view<16x1x64xf32, strides=[64,64,1]>
+// CHECK:             %[[TVIEW_0:.*]] = make_tensor_view %[[ARG1]], shape = [16, 64], strides = [64, 1] : tensor_view<16x64xf32, strides=[64,1]>
 // CHECK:             %[[BLOCK_X:.*]], %[[BLOCK_Y:.*]], %[[BLOCK_Z:.*]] = get_tile_block_id : tile<i32>
 // CHECK:             %[[PVIEW:.*]] = make_partition_view %[[TVIEW]] : partition_view<tile=(8x32x64), tensor_view<16x32x64xf32, strides=[2048,64,1]>>
 // CHECK:             %[[IDX_SPACE:.*]]:3 = get_index_space_shape %[[PVIEW]] : partition_view<tile=(8x32x64), tensor_view<16x32x64xf32, strides=[2048,64,1]>> -> tile<i32>
@@ -265,19 +266,19 @@ module {
 // CHECK:             %[[COORD_0:.*]] = remi %[[TMP_1]], %[[IDX_SPACE]]#0 unsigned : tile<i32>
 // CHECK:             %[[TILE:.*]], %[[RESULT_TOKEN:.*]] = load_view_tko weak %[[PVIEW_1]]{{\[}}%[[COORD_0]], %[[COORD_1]], %[[COORD_2]]] : partition_view<tile=(8x32x64), tensor_view<16x32x64xf32, strides=[2048,64,1]>>, tile<i32> -> tile<8x32x64xf32>, token
 // CHECK:             %[[ABS:.*]] = absf %[[TILE]] : tile<8x32x64xf32>
-// CHECK:             %[[REDUCE:.*]] = reduce %[[ABS]] dim=1 identities=[0.000000e+00 : f32] : tile<8x32x64xf32> -> tile<8x64xf32>
+// CHECK:             %[[REDUCE:.*]] = reduce %[[ABS]] dim=1 identities=[0xFF800000 : f32] : tile<8x32x64xf32> -> tile<8x64xf32>
 // CHECK:             (%[[REDUCE_LHS:.*]]: tile<f32>, %[[REDUCE_RHS:.*]]: tile<f32>) {
 // CHECK:               %[[MAX:.*]] = maxf %[[REDUCE_LHS]], %[[REDUCE_RHS]] propagate_nan : tile<f32>
 // CHECK:               yield %[[MAX]] : tile<f32>
 // CHECK:             }
 // CHECK:             %[[RESHAPE:.*]] = reshape %[[REDUCE]] : tile<8x64xf32> -> tile<8x1x64xf32>
-// CHECK:             %[[PVIEW_2:.*]] = make_partition_view %[[TVIEW_0]] : partition_view<tile=(8x1x64), tensor_view<16x1x64xf32, strides=[64,64,1]>>
+// CHECK:             %[[PVIEW_2:.*]] = make_partition_view %[[TVIEW_0]] : partition_view<tile=(8x64), tensor_view<16x64xf32, strides=[64,1]>>
 // CHECK:             %[[OUT_COORD_2:.*]] = remi %[[BLOCK_X]], %[[IDX_SPACE]]#2 unsigned : tile<i32>
 // CHECK:             %[[OUT_TMP_0:.*]] = divi %[[BLOCK_X]], %[[IDX_SPACE]]#2 unsigned : tile<i32>
 // CHECK:             %[[OUT_COORD_1:.*]] = remi %[[OUT_TMP_0]], %[[IDX_SPACE]]#1 unsigned : tile<i32>
 // CHECK:             %[[OUT_TMP_1:.*]] = divi %[[OUT_TMP_0]], %[[IDX_SPACE]]#1 unsigned : tile<i32>
 // CHECK:             %[[OUT_COORD_0:.*]] = remi %[[OUT_TMP_1]], %[[IDX_SPACE]]#0 unsigned : tile<i32>
-// CHECK:             %[[STORE_TOKEN:.*]] = store_view_tko weak %[[RESHAPE]], %[[PVIEW_2]]{{\[}}%[[OUT_COORD_0]], %[[OUT_COORD_1]], %[[OUT_COORD_2]]] : tile<8x1x64xf32>, partition_view<tile=(8x1x64), tensor_view<16x1x64xf32, strides=[64,64,1]>>, tile<i32> -> token
+// CHECK:             %[[STORE_TOKEN:.*]] = store_view_tko weak %[[REDUCE]], %[[PVIEW_2]]{{\[}}%[[OUT_COORD_0]], %[[OUT_COORD_2]]] : tile<8x64xf32>, partition_view<tile=(8x64), tensor_view<16x64xf32, strides=[64,1]>>, tile<i32> -> token
 // CHECK:             return
 // CHECK:           }
 // CHECK:         }
@@ -298,7 +299,7 @@ module {
 // CHECK-SAME:      optimization_hints=<default = {
 // CHECK-SAME:      num_cta_in_cga = 1, num_worker_warps_per_cta = 4, occupancy = 1}> {
 // CHECK:             %[[TVIEW:.*]] = make_tensor_view %[[ARG0]], shape = [8, 32, 128], strides = [1, 8, 256] : tensor_view<8x32x128xf32, strides=[1,8,256]>
-// CHECK:             %[[TVIEW_0:.*]] = make_tensor_view %[[ARG1]], shape = [8, 1, 128], strides = [1, 1, 8] : tensor_view<8x1x128xf32, strides=[1,1,8]>
+// CHECK:             %[[TVIEW_0:.*]] = make_tensor_view %[[ARG1]], shape = [8, 128], strides = [1, 8] : tensor_view<8x128xf32, strides=[1,8]>
 // CHECK:             %[[BLOCK_X:.*]], %[[BLOCK_Y:.*]], %[[BLOCK_Z:.*]] = get_tile_block_id : tile<i32>
 // CHECK:             %[[PVIEW:.*]] = make_partition_view %[[TVIEW]] : partition_view<tile=(8x32x64), tensor_view<8x32x128xf32, strides=[1,8,256]>>
 // CHECK:             %[[IDX_SPACE:.*]]:3 = get_index_space_shape %[[PVIEW]] : partition_view<tile=(8x32x64), tensor_view<8x32x128xf32, strides=[1,8,256]>> -> tile<i32>
@@ -316,13 +317,13 @@ module {
 // CHECK:               yield %[[ADD]] : tile<f32>
 // CHECK:             }
 // CHECK:             %[[RESHAPE:.*]] = reshape %[[REDUCE]] : tile<8x64xf32> -> tile<8x1x64xf32>
-// CHECK:             %[[PVIEW_2:.*]] = make_partition_view %[[TVIEW_0]] : partition_view<tile=(8x1x64), tensor_view<8x1x128xf32, strides=[1,1,8]>>
+// CHECK:             %[[PVIEW_2:.*]] = make_partition_view %[[TVIEW_0]] : partition_view<tile=(8x64), tensor_view<8x128xf32, strides=[1,8]>>
 // CHECK:             %[[OUT_COORD_2:.*]] = remi %[[BLOCK_X]], %[[IDX_SPACE]]#2 unsigned : tile<i32>
 // CHECK:             %[[OUT_TMP_0:.*]] = divi %[[BLOCK_X]], %[[IDX_SPACE]]#2 unsigned : tile<i32>
 // CHECK:             %[[OUT_COORD_1:.*]] = remi %[[OUT_TMP_0]], %[[IDX_SPACE]]#1 unsigned : tile<i32>
 // CHECK:             %[[OUT_TMP_1:.*]] = divi %[[OUT_TMP_0]], %[[IDX_SPACE]]#1 unsigned : tile<i32>
 // CHECK:             %[[OUT_COORD_0:.*]] = remi %[[OUT_TMP_1]], %[[IDX_SPACE]]#0 unsigned : tile<i32>
-// CHECK:             %[[STORE_TOKEN:.*]] = store_view_tko weak %[[RESHAPE]], %[[PVIEW_2]]{{\[}}%[[OUT_COORD_0]], %[[OUT_COORD_1]], %[[OUT_COORD_2]]] : tile<8x1x64xf32>, partition_view<tile=(8x1x64), tensor_view<8x1x128xf32, strides=[1,1,8]>>, tile<i32> -> token
+// CHECK:             %[[STORE_TOKEN:.*]] = store_view_tko weak %[[REDUCE]], %[[PVIEW_2]]{{\[}}%[[OUT_COORD_0]], %[[OUT_COORD_2]]] : tile<8x64xf32>, partition_view<tile=(8x64), tensor_view<8x128xf32, strides=[1,8]>>, tile<i32> -> token
 // CHECK:             return
 // CHECK:           }
 // CHECK:         }
@@ -343,7 +344,7 @@ module {
 // CHECK-SAME:      optimization_hints=<default = {
 // CHECK-SAME:      num_cta_in_cga = 1, num_worker_warps_per_cta = 4, occupancy = 1}> {
 // CHECK:             %[[TVIEW:.*]] = make_tensor_view %[[ARG0]], shape = [8, 32, 128], strides = [1, 8, 256] : tensor_view<8x32x128xf32, strides=[1,8,256]>
-// CHECK:             %[[TVIEW_0:.*]] = make_tensor_view %[[ARG1]], shape = [8, 1, 128], strides = [1, 1, 8] : tensor_view<8x1x128xf32, strides=[1,1,8]>
+// CHECK:             %[[TVIEW_0:.*]] = make_tensor_view %[[ARG1]], shape = [8, 128], strides = [1, 8] : tensor_view<8x128xf32, strides=[1,8]>
 // CHECK:             %[[BLOCK_X:.*]], %[[BLOCK_Y:.*]], %[[BLOCK_Z:.*]] = get_tile_block_id : tile<i32>
 // CHECK:             %[[PVIEW:.*]] = make_partition_view %[[TVIEW]] : partition_view<tile=(8x32x64), tensor_view<8x32x128xf32, strides=[1,8,256]>>
 // CHECK:             %[[IDX_SPACE:.*]]:3 = get_index_space_shape %[[PVIEW]] : partition_view<tile=(8x32x64), tensor_view<8x32x128xf32, strides=[1,8,256]>> -> tile<i32>
@@ -360,15 +361,16 @@ module {
 // CHECK:               %[[ADD:.*]] = addf %[[REDUCE_LHS]], %[[REDUCE_RHS]]  : tile<f32>
 // CHECK:               yield %[[ADD]] : tile<f32>
 // CHECK:             }
-// CHECK:             %[[SQRT:.*]] = sqrt %[[REDUCE]]  : tile<8x64xf32>
-// CHECK:             %[[RESHAPE:.*]] = reshape %[[SQRT]] : tile<8x64xf32> -> tile<8x1x64xf32>
-// CHECK:             %[[PVIEW_2:.*]] = make_partition_view %[[TVIEW_0]] : partition_view<tile=(8x1x64), tensor_view<8x1x128xf32, strides=[1,1,8]>>
+// CHECK:             %[[RESHAPE:.*]] = reshape %[[REDUCE]] : tile<8x64xf32> -> tile<8x1x64xf32>
+// CHECK:             %[[SQRT:.*]] = sqrt %[[RESHAPE]]  : tile<8x1x64xf32>
+// CHECK:             %[[PVIEW_2:.*]] = make_partition_view %[[TVIEW_0]] : partition_view<tile=(8x64), tensor_view<8x128xf32, strides=[1,8]>>
 // CHECK:             %[[OUT_COORD_2:.*]] = remi %[[BLOCK_X]], %[[IDX_SPACE]]#2 unsigned : tile<i32>
 // CHECK:             %[[OUT_TMP_0:.*]] = divi %[[BLOCK_X]], %[[IDX_SPACE]]#2 unsigned : tile<i32>
 // CHECK:             %[[OUT_COORD_1:.*]] = remi %[[OUT_TMP_0]], %[[IDX_SPACE]]#1 unsigned : tile<i32>
 // CHECK:             %[[OUT_TMP_1:.*]] = divi %[[OUT_TMP_0]], %[[IDX_SPACE]]#1 unsigned : tile<i32>
 // CHECK:             %[[OUT_COORD_0:.*]] = remi %[[OUT_TMP_1]], %[[IDX_SPACE]]#0 unsigned : tile<i32>
-// CHECK:             %[[STORE_TOKEN:.*]] = store_view_tko weak %[[RESHAPE]], %[[PVIEW_2]]{{\[}}%[[OUT_COORD_0]], %[[OUT_COORD_1]], %[[OUT_COORD_2]]] : tile<8x1x64xf32>, partition_view<tile=(8x1x64), tensor_view<8x1x128xf32, strides=[1,1,8]>>, tile<i32> -> token
+// CHECK:             %[[SQRT_ROWS:.*]] = reshape %[[SQRT]] : tile<8x1x64xf32> -> tile<8x64xf32>
+// CHECK:             %[[STORE_TOKEN:.*]] = store_view_tko weak %[[SQRT_ROWS]], %[[PVIEW_2]]{{\[}}%[[OUT_COORD_0]], %[[OUT_COORD_2]]] : tile<8x64xf32>, partition_view<tile=(8x64), tensor_view<8x128xf32, strides=[1,8]>>, tile<i32> -> token
 // CHECK:             return
 // CHECK:           }
 // CHECK:         }
@@ -389,7 +391,7 @@ module {
 // CHECK-SAME:      optimization_hints=<default = {
 // CHECK-SAME:      num_cta_in_cga = 1, num_worker_warps_per_cta = 4, occupancy = 1}> {
 // CHECK:             %[[TVIEW:.*]] = make_tensor_view %[[ARG0]], shape = [8, 32, 128], strides = [1, 8, 256] : tensor_view<8x32x128xf32, strides=[1,8,256]>
-// CHECK:             %[[TVIEW_0:.*]] = make_tensor_view %[[ARG1]], shape = [8, 1, 128], strides = [1, 1, 8] : tensor_view<8x1x128xf32, strides=[1,1,8]>
+// CHECK:             %[[TVIEW_0:.*]] = make_tensor_view %[[ARG1]], shape = [8, 128], strides = [1, 8] : tensor_view<8x128xf32, strides=[1,8]>
 // CHECK:             %[[BLOCK_X:.*]], %[[BLOCK_Y:.*]], %[[BLOCK_Z:.*]] = get_tile_block_id : tile<i32>
 // CHECK:             %[[PVIEW:.*]] = make_partition_view %[[TVIEW]] : partition_view<tile=(8x32x64), tensor_view<8x32x128xf32, strides=[1,8,256]>>
 // CHECK:             %[[IDX_SPACE:.*]]:3 = get_index_space_shape %[[PVIEW]] : partition_view<tile=(8x32x64), tensor_view<8x32x128xf32, strides=[1,8,256]>> -> tile<i32>
@@ -410,13 +412,13 @@ module {
 // CHECK:               yield %[[MUL]] : tile<f32>
 // CHECK:             }
 // CHECK:             %[[RESHAPE:.*]] = reshape %[[REDUCE]] : tile<8x64xf32> -> tile<8x1x64xf32>
-// CHECK:             %[[PVIEW_2:.*]] = make_partition_view %[[TVIEW_0]] : partition_view<tile=(8x1x64), tensor_view<8x1x128xf32, strides=[1,1,8]>>
+// CHECK:             %[[PVIEW_2:.*]] = make_partition_view %[[TVIEW_0]] : partition_view<tile=(8x64), tensor_view<8x128xf32, strides=[1,8]>>
 // CHECK:             %[[OUT_COORD_2:.*]] = remi %[[BLOCK_X]], %[[IDX_SPACE]]#2 unsigned : tile<i32>
 // CHECK:             %[[OUT_TMP_0:.*]] = divi %[[BLOCK_X]], %[[IDX_SPACE]]#2 unsigned : tile<i32>
 // CHECK:             %[[OUT_COORD_1:.*]] = remi %[[OUT_TMP_0]], %[[IDX_SPACE]]#1 unsigned : tile<i32>
 // CHECK:             %[[OUT_TMP_1:.*]] = divi %[[OUT_TMP_0]], %[[IDX_SPACE]]#1 unsigned : tile<i32>
 // CHECK:             %[[OUT_COORD_0:.*]] = remi %[[OUT_TMP_1]], %[[IDX_SPACE]]#0 unsigned : tile<i32>
-// CHECK:             %[[STORE_TOKEN:.*]] = store_view_tko weak %[[RESHAPE]], %[[PVIEW_2]]{{\[}}%[[OUT_COORD_0]], %[[OUT_COORD_1]], %[[OUT_COORD_2]]] : tile<8x1x64xf32>, partition_view<tile=(8x1x64), tensor_view<8x1x128xf32, strides=[1,1,8]>>, tile<i32> -> token
+// CHECK:             %[[STORE_TOKEN:.*]] = store_view_tko weak %[[REDUCE]], %[[PVIEW_2]]{{\[}}%[[OUT_COORD_0]], %[[OUT_COORD_2]]] : tile<8x64xf32>, partition_view<tile=(8x64), tensor_view<8x128xf32, strides=[1,8]>>, tile<i32> -> token
 // CHECK:             return
 // CHECK:           }
 // CHECK:         }

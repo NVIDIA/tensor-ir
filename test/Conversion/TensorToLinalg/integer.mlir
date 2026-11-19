@@ -425,29 +425,6 @@ nv_tensor_ir.graph @reduce_max_si32(%a: tensor<2x3xsi32>) -> tensor<2x1xsi32> {
 
 // -----
 
-// CHECK-LABEL: func.func @reduce_avg_si32(
-// CHECK-SAME: %[[A:[^:]+]]: tensor<2x3xi32>
-nv_tensor_ir.graph @reduce_avg_si32(%a: tensor<2x3xsi32>) -> tensor<2x1xsi32> {
-  %r = reduce(%a)<dimensions = [1], reduction_mode = <avg>> : tensor<2x3xsi32> -> tensor<2x1xsi32>
-  results %r : tensor<2x1xsi32>
-}
-// CHECK: %[[ID:.*]] = arith.constant 0 : i32
-// CHECK: %[[INIT:.*]] = linalg.fill ins(%[[ID]] : i32)
-// CHECK: %[[R:.*]] = linalg.generic
-// CHECK-SAME: ins(%[[A]] : tensor<2x3xi32>) outs(%[[INIT]] : tensor<2x1xi32>)
-// CHECK: ^bb0(%[[IN:[^:]+]]: i32, %[[ACC:[^:]+]]: i32):
-// CHECK: %[[SCALAR:.*]] = arith.addi %[[ACC]], %[[IN]] : i32
-// CHECK: linalg.yield %[[SCALAR]] : i32
-// CHECK: %[[COUNT:.*]] = arith.index_cast
-// CHECK: %[[POST:.*]] = linalg.generic
-// CHECK-SAME: ins(%[[R]] : tensor<2x1xi32>)
-// CHECK: ^bb0(%[[REDUCED:[^:]+]]: i32, %{{[^:]+}}: i32):
-// CHECK: %[[AVG:.*]] = arith.divsi %[[REDUCED]], %[[COUNT]] : i32
-// CHECK: linalg.yield %[[AVG]] : i32
-// CHECK: return %[[POST]] : tensor<2x1xi32>
-
-// -----
-
 // CHECK-LABEL: func.func @integer_destinations_si32(
 // CHECK-SAME: %[[N:.*]]: index, %[[V:.*]]: i32
 nv_tensor_ir.graph @integer_destinations_si32(%n: index, %v: si32) -> (tensor<?xsi32>, tensor<?xsi32>) {
@@ -517,29 +494,6 @@ nv_tensor_ir.graph @reduce_max_ui32(%a: tensor<2x3xui32>) -> tensor<2x1xui32> {
 // CHECK: %[[SCALAR:.*]] = arith.maxui %[[ACC]], %[[IN]] : i32
 // CHECK: linalg.yield %[[SCALAR]] : i32
 // CHECK: return %[[R]] : tensor<2x1xi32>
-
-// -----
-
-// CHECK-LABEL: func.func @reduce_avg_ui32(
-// CHECK-SAME: %[[A:[^:]+]]: tensor<2x3xi32>
-nv_tensor_ir.graph @reduce_avg_ui32(%a: tensor<2x3xui32>) -> tensor<2x1xui32> {
-  %r = reduce(%a)<dimensions = [1], reduction_mode = <avg>> : tensor<2x3xui32> -> tensor<2x1xui32>
-  results %r : tensor<2x1xui32>
-}
-// CHECK: %[[ID:.*]] = arith.constant 0 : i32
-// CHECK: %[[INIT:.*]] = linalg.fill ins(%[[ID]] : i32)
-// CHECK: %[[R:.*]] = linalg.generic
-// CHECK-SAME: ins(%[[A]] : tensor<2x3xi32>) outs(%[[INIT]] : tensor<2x1xi32>)
-// CHECK: ^bb0(%[[IN:[^:]+]]: i32, %[[ACC:[^:]+]]: i32):
-// CHECK: %[[SCALAR:.*]] = arith.addi %[[ACC]], %[[IN]] : i32
-// CHECK: linalg.yield %[[SCALAR]] : i32
-// CHECK: %[[COUNT:.*]] = arith.index_cast
-// CHECK: %[[POST:.*]] = linalg.generic
-// CHECK-SAME: ins(%[[R]] : tensor<2x1xi32>)
-// CHECK: ^bb0(%[[REDUCED:[^:]+]]: i32, %{{[^:]+}}: i32):
-// CHECK: %[[AVG:.*]] = arith.divui %[[REDUCED]], %[[COUNT]] : i32
-// CHECK: linalg.yield %[[AVG]] : i32
-// CHECK: return %[[POST]] : tensor<2x1xi32>
 
 // -----
 

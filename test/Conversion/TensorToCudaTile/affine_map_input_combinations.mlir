@@ -100,26 +100,27 @@ nv_tensor_ir.graph @output_rank(
 
 // -----
 
-// A size-one peer needs clamping when the defining input extent is dynamic.
-// The peer load must use a coordinate reduced by its own index-space extent,
-// then broadcast the loaded tile into the dynamic input's tile shape.
+// A size-one peer of a dynamic input omits its unit dimension from the view,
+// so its load takes only the column coordinate and needs no clamping against
+// the dynamic row extent. The loaded row is reshaped and then broadcast into
+// the dynamic input's tile shape.
 // EXPLICIT-LABEL: entry @dynamic_broadcast_peer
 // EXPLICIT-SAME: (%[[IN:[^:]+]]: tile<ptr<f32>>, %{{[^:]+}}: tile<i32>,
 // EXPLICIT-SAME: %[[PEER:[^:]+]]: tile<ptr<f32>>, %[[OUT:[^:]+]]: tile<ptr<f32>>,
 // EXPLICIT: %[[VIEW:.+]] = make_tensor_view %[[IN]],
-// EXPLICIT: %[[PEER_VIEW:.+]] = make_tensor_view %[[PEER]], shape = [1, 8]
+// EXPLICIT: %[[PEER_VIEW:.+]] = make_tensor_view %[[PEER]], shape = [8], strides = [1]
 // EXPLICIT: %[[OUT_VIEW:.+]] = make_tensor_view %[[OUT]],
 // EXPLICIT: %[[GRID_PART:.+]] = make_partition_view %[[VIEW]]
 // EXPLICIT: %[[GRID:.+]]:2 = get_index_space_shape %[[GRID_PART]]
 // EXPLICIT: %[[IN_PART:.+]] = make_partition_view %[[VIEW]]
 // EXPLICIT: %[[LOADED:.+]], %{{.+}} = load_view_tko weak %[[IN_PART]]
 // EXPLICIT: %[[PEER_PART:.+]] = make_partition_view %[[PEER_VIEW]]
-// EXPLICIT: %[[ROW:.+]] = remi %{{.+}}, %[[GRID]]#0 unsigned
-// EXPLICIT: %[[PEER_COUNTS:.+]]:2 = get_index_space_shape %[[PEER_PART]]
-// EXPLICIT: %[[CLAMPED:.+]] = remi %[[ROW]], %[[PEER_COUNTS]]#0 unsigned
-// EXPLICIT: %[[PEER_TILE:.+]], %{{.+}} = load_view_tko weak %[[PEER_PART]][%[[CLAMPED]],
-// EXPLICIT-SAME: -> tile<1x2xf32>, token
-// EXPLICIT: %[[BROADCAST:.+]] = broadcast %[[PEER_TILE]]
+// EXPLICIT: %[[COL:.+]] = remi %{{.+}}, %[[GRID]]#1 unsigned
+// EXPLICIT-NOT: get_index_space_shape %[[PEER_PART]]
+// EXPLICIT: %[[PEER_TILE:.+]], %{{.+}} = load_view_tko weak %[[PEER_PART]][%[[COL]]]
+// EXPLICIT-SAME: -> tile<2xf32>, token
+// EXPLICIT: %[[PEER_ROW:.+]] = reshape %[[PEER_TILE]] : tile<2xf32> -> tile<1x2xf32>
+// EXPLICIT: %[[BROADCAST:.+]] = broadcast %[[PEER_ROW]]
 // EXPLICIT-SAME: : tile<1x2xf32> -> tile<2x2xf32>
 // EXPLICIT: %[[SUM:.+]] = addf %[[LOADED]], %[[BROADCAST]]
 // EXPLICIT: %[[OUT_PART:.+]] = make_partition_view %[[OUT_VIEW]]

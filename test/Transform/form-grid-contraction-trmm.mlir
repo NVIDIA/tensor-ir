@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt %s --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides,tile-selection),tir-bufferize,func.func(tir-form-grid,tir-tile-reductions{reduction-tile-size=128}))' --split-input-file | FileCheck %s
+// RUN: tensor_ir-opt %s --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides,tile-selection),tir-bufferize,func.func(tir-form-grid{reduction-tile-size=128}))' --split-input-file | FileCheck %s
 // RUN: tensor_ir-opt %s --layout-propagation-pipeline --split-input-file | FileCheck %s --check-prefix=LOWERED
 
 // M tiles have 32 rows and K tiles have 128 columns. The row origin,
@@ -26,8 +26,13 @@ nv_tensor_ir.graph @upper(%a: tensor<512x512xf32>, %b: tensor<512x48xf32>)
 
 // Partial M and K tails must keep the entire tile touching the diagonal.
 // CHECK-LABEL: func.func @lower_dispatch
+// CHECK: scf.forall (%[[BID:.*]]) in (51)
+// CHECK: %[[M_TILE:.*]] = arith.divui %[[BID]],
 // CHECK: nv_tensor_ir.constant dense<0.000000e+00>
-// CHECK: %[[ROWEND:.*]] = arith.addi
+// CHECK: %[[ROWS:.*]] = arith.constant 32 : index
+// CHECK: %[[ORIGIN:.*]] = arith.muli %[[M_TILE]], %[[ROWS]]
+// CHECK: %[[OFFSET:.*]] = arith.addi %{{.*}}, %[[ORIGIN]]
+// CHECK: %[[ROWEND:.*]] = arith.addi %[[OFFSET]],
 // CHECK: %[[LAST:.*]] = arith.ceildivui %[[ROWEND]],
 // CHECK: %[[END:.*]] = arith.minui %[[LAST]],
 // CHECK: scf.for {{.*}} to %[[END]]

@@ -135,6 +135,18 @@ Value createConstant(OpBuilder &rewriter, Location loc, ShapedType type,
   return cuda_tile::ConstantOp::create(rewriter, loc, type, denseAttr);
 }
 
+Value createReshape(OpBuilder &builder, Location loc, Value tile,
+                    cuda_tile::TileType type) {
+  if (tile.getType() == type) {
+    return tile;
+  }
+  if (auto previous = tile.getDefiningOp<cuda_tile::ReshapeOp>();
+      previous && previous.getSource().getType() == type) {
+    return previous.getSource();
+  }
+  return cuda_tile::ReshapeOp::create(builder, loc, type, tile);
+}
+
 /// Get signedness enum value for the given TensorIR integer type.
 /// Treat signless boolean type (i1) as unsigned.
 cuda_tile::Signedness getSignedness(Type type) {
@@ -196,10 +208,6 @@ Attribute ReductionEmissionHelper::getIdentity(OpBuilder &rewriter) {
 
   switch (mode) {
   case ReductionMode::add:
-  case ReductionMode::amax:
-  case ReductionMode::avg:
-  case ReductionMode::norm1:
-  case ReductionMode::norm2:
     // Use zero identity value.
     if (elementType.isFloat()) {
       return rewriter.getFloatAttr(elementType, 0.0);
@@ -208,7 +216,6 @@ Attribute ReductionEmissionHelper::getIdentity(OpBuilder &rewriter) {
     }
 
   case ReductionMode::mul:
-  case ReductionMode::mul_no_zeros:
     // Use unit identity value for multiplication.
     if (elementType.isFloat()) {
       return rewriter.getFloatAttr(elementType, 1.0);
@@ -247,59 +254,6 @@ Attribute ReductionEmissionHelper::getIdentity(OpBuilder &rewriter) {
   }
 }
 
-/// Build the prologue for a reduction operation.
-Value ReductionEmissionHelper::buildPrologue(OpBuilder &rewriter,
-                                             Value inputTile) {
-  Location loc = inputTile.getLoc();
-
-  switch (mode) {
-  case ReductionMode::amax:
-  case ReductionMode::norm1:
-    // Calculate absolute value.
-    if (elementType.isFloat()) {
-      return cuda_tile::AbsFOp::create(rewriter, loc, inputTile);
-    } else if (elementType.isSignedInteger()) {
-      return cuda_tile::AbsIOp::create(rewriter, loc, inputTile);
-    } else {
-      return inputTile;
-    }
-
-  case ReductionMode::norm2:
-    // Calculate square value for L2 norm.
-    if (elementType.isFloat()) {
-      return cuda_tile::MulFOp::create(rewriter, loc, inputTile, inputTile,
-                                       cuda_tile::RoundingMode::NEAREST_EVEN);
-    } else {
-      return cuda_tile::MulIOp::create(rewriter, loc, inputTile, inputTile);
-    }
-
-  case ReductionMode::mul_no_zeros:
-    // If the value is zero, replace it with one.
-    if (elementType.isFloat()) {
-      auto inputType = cast<ShapedType>(inputTile.getType());
-      Value zero = createConstant(rewriter, loc, inputType, 0.0);
-      Value one = createConstant(rewriter, loc, inputType, 1.0);
-
-      auto isZero = cuda_tile::CmpFOp::create(
-          rewriter, loc, cuda_tile::ComparisonPredicate::EQUAL,
-          cuda_tile::ComparisonOrdering::ORDERED, inputTile, zero);
-      return cuda_tile::SelectOp::create(rewriter, loc, isZero, one, inputTile);
-    } else {
-      auto inputType = cast<ShapedType>(inputTile.getType());
-      Value zero = createConstant(rewriter, loc, inputType, int64_t{0});
-      Value one = createConstant(rewriter, loc, inputType, int64_t{1});
-
-      auto isZero = cuda_tile::CmpIOp::create(
-          rewriter, loc, cuda_tile::ComparisonPredicate::EQUAL, inputTile, zero,
-          getSignedness(elementType));
-      return cuda_tile::SelectOp::create(rewriter, loc, isZero, one, inputTile);
-    }
-
-  default:
-    return inputTile;
-  }
-}
-
 /// Accumulate values for a reduction operation.
 Value ReductionEmissionHelper::buildReduction(OpBuilder &rewriter,
                                               Value accumulator, Value tile) {
@@ -307,9 +261,6 @@ Value ReductionEmissionHelper::buildReduction(OpBuilder &rewriter,
 
   switch (mode) {
   case ReductionMode::add:
-  case ReductionMode::avg:
-  case ReductionMode::norm1:
-  case ReductionMode::norm2:
     // Apply addition.
     if (elementType.isFloat()) {
       return cuda_tile::AddFOp::create(rewriter, loc, accumulator, tile,
@@ -319,7 +270,6 @@ Value ReductionEmissionHelper::buildReduction(OpBuilder &rewriter,
     }
 
   case ReductionMode::mul:
-  case ReductionMode::mul_no_zeros:
     // Apply multiplication.
     if (elementType.isFloat()) {
       return cuda_tile::MulFOp::create(rewriter, loc, accumulator, tile,
@@ -329,7 +279,6 @@ Value ReductionEmissionHelper::buildReduction(OpBuilder &rewriter,
     }
 
   case ReductionMode::max:
-  case ReductionMode::amax:
     // Calculate maximum.
     if (elementType.isFloat()) {
       return cuda_tile::MaxFOp::create(rewriter, loc, accumulator, tile,
@@ -351,53 +300,6 @@ Value ReductionEmissionHelper::buildReduction(OpBuilder &rewriter,
 
   default:
     return nullptr;
-  }
-}
-
-/// Build the epilogue for a reduction operation.
-Value ReductionEmissionHelper::buildEpilogue(OpBuilder &rewriter,
-                                             Value outputTile,
-                                             int64_t reductionSize) {
-  Location loc = outputTile.getLoc();
-
-  switch (mode) {
-  case ReductionMode::norm2:
-    // Apply square root for L2 norm.
-    if (elementType.isFloat()) {
-      return cuda_tile::SqrtOp::create(rewriter, loc, outputTile,
-                                       cuda_tile::RoundingMode::NEAREST_EVEN);
-    } else {
-      return nullptr;
-    }
-
-  case ReductionMode::avg:
-    // Divide by reduction size for average.
-    if (elementType.isFloat()) {
-      auto outputType = cast<ShapedType>(outputTile.getType());
-      auto divisor =
-          createConstant(rewriter, loc, outputType, double(reductionSize));
-      return cuda_tile::DivFOp::create(rewriter, loc, outputTile, divisor,
-                                       cuda_tile::RoundingMode::NEAREST_EVEN);
-    } else {
-      auto outputType = cast<ShapedType>(outputTile.getType());
-
-      // If the reduction size constant doesn't fit in the element type, the
-      // result of the division is always zero (accumulator likely overflows).
-      unsigned bitWidth = elementType.getIntOrFloatBitWidth();
-      APInt maxIntValue = elementType.isSignedInteger()
-                              ? APInt::getSignedMaxValue(bitWidth) + 1
-                              : APInt::getMaxValue(bitWidth);
-      if (uint64_t(reductionSize) > maxIntValue.getZExtValue()) {
-        return createConstant(rewriter, loc, outputType, int64_t{0});
-      }
-
-      auto divisor = createConstant(rewriter, loc, outputType, reductionSize);
-      return cuda_tile::DivIOp::create(rewriter, loc, outputTile, divisor,
-                                       getSignedness(elementType));
-    }
-
-  default:
-    return outputTile;
   }
 }
 

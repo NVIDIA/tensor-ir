@@ -4,77 +4,14 @@
 #ifndef TENSOR_IR_ANALYSIS_TILEANALYZER_H
 #define TENSOR_IR_ANALYSIS_TILEANALYZER_H
 
+#include "tensor_ir/Analysis/GpuArchitecture.h"
 #include "tensor_ir/Dialect/TensorIR.h"
-#include "tensor_ir/Utils/ComputeCapability.h"
 #include "tensor_ir/Utils/Utils.h"
 
 #include <optional>
 #include <string>
 
-namespace mlir {
-namespace nv_tensor_ir {
-
-/// Basic GPU parameters needed for tiling decisions
-class GpuArchitecture {
-public:
-  /// Default warp size for NVIDIA GPUs
-  static constexpr DimSize kDefaultWarpSize = 32;
-  /// Default L1 cache line size in bytes
-  static constexpr DimSize kDefaultL1CacheLineSize = 128;
-  /// Default compute capability used for architecture-aware heuristics
-  static constexpr ComputeCapability kDefaultComputeCapability =
-      ComputeCapability::Sm100;
-
-  GpuArchitecture()
-      : warpSize(kDefaultWarpSize), l1CacheLineSize(kDefaultL1CacheLineSize),
-        computeCapability(kDefaultComputeCapability),
-        numSMs(defaultSmsForComputeCapability(kDefaultComputeCapability)) {}
-
-  /// \param compute_capability Compute capability, e.g. Sm90/Sm100/Sm120
-  /// \param num_sms Runtime SM count. 0 = use per-architecture fallback.
-  GpuArchitecture(
-      DimSize warp_size, DimSize cache_line,
-      ComputeCapability compute_capability = kDefaultComputeCapability,
-      int64_t num_sms = 0)
-      : warpSize(warp_size), l1CacheLineSize(cache_line),
-        computeCapability(compute_capability),
-        numSMs(num_sms > 0
-                   ? num_sms
-                   : defaultSmsForComputeCapability(compute_capability)) {}
-
-  /// Size of a warp
-  DimSize warpSize;
-  /// L1 cache line size
-  DimSize l1CacheLineSize;
-  /// Compute capability.
-  ComputeCapability computeCapability;
-  /// Number of SMs on the target GPU
-  int64_t numSMs;
-
-private:
-  /// Conservative SM count fallback when runtime value is unavailable.
-  /// SM count varies by SKU within an architecture; these are representative
-  /// values for the flagship chip of each generation.
-  static int64_t defaultSmsForComputeCapability(ComputeCapability cc) {
-    const int ccVersion = toCcInt(cc);
-    if (ccVersion >= 120) {
-      return 148;
-    }
-    if (ccVersion >= 100) {
-      return 132;
-    }
-    if (ccVersion >= 90) {
-      return 132;
-    }
-    if (ccVersion >= 80) {
-      return 108;
-    }
-    if (ccVersion >= 75) {
-      return 80;
-    }
-    return 64;
-  }
-};
+namespace mlir::nv_tensor_ir {
 
 /// Determines tile sizes for pointwise operations
 ///
@@ -136,7 +73,6 @@ FailureOr<llvm::SmallVector<DimSize>>
 analyzeTileSizeForGraph(TileAnalyzer &tile_analyzer,
                         mlir::nv_tensor_ir::GraphOp graph_op);
 
-} // namespace nv_tensor_ir
-} // namespace mlir
+} // namespace mlir::nv_tensor_ir
 
 #endif // TENSOR_IR_ANALYSIS_TILEANALYZER_H

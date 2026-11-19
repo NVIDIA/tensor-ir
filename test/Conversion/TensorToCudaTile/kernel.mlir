@@ -122,76 +122,6 @@ module @dynamic_module {
 
 // -----
 
-module @broadcast_view_module {
-  gpu.module @kernels {
-    func.func @broadcast_view(%input: memref<16xf32>,
-        %output: memref<16xf32>) attributes {gpu.kernel} {
-      %input_view = memref.reinterpret_cast %input to offset: [0], sizes: [16, 1], strides: [1, 2]
-          : memref<16xf32> to memref<16x1xf32, strided<[1, 2]>>
-      %loaded = nv_tensor_ir.load %input_view tile_indices [1, 0], alignment 4
-          : memref<16x1xf32, strided<[1, 2]>> to tensor<16x1xf32>
-      %tile = nv_tensor_ir.broadcast %loaded : tensor<16x1xf32> -> tensor<16x8xf32>
-      %slice = nv_tensor_ir.slice %tile starts = [0, 0] limits = [16, 1] strides = [1, 1]
-          : tensor<16x8xf32> -> tensor<16x1xf32>
-      %output_view = memref.reinterpret_cast %output to offset: [0], sizes: [16, 1], strides: [1, 2]
-          : memref<16xf32> to memref<16x1xf32, strided<[1, 2]>>
-      nv_tensor_ir.store %slice, %output_view tile_indices [1, 0], alignment 4
-          : tensor<16x1xf32>, memref<16x1xf32, strided<[1, 2]>>
-      return
-    }
-  }
-}
-
-// CHECK-LABEL: cuda_tile.module @cuda_tile_broadcast_view_module
-// CHECK: %[[INPUT_VIEW:.*]] = make_tensor_view %{{.*}}, shape = [16, 1], strides = [1, 2]
-// CHECK: %[[INPUT_PARTITION:.*]] = make_partition_view %[[INPUT_VIEW]]
-// CHECK: %[[LOADED:.*]], %{{.*}} = load_view_tko weak %[[INPUT_PARTITION]]
-// CHECK-SAME: -> tile<16x1xf32>
-// CHECK: %[[BROADCAST:.*]] = broadcast %[[LOADED]] : tile<16x1xf32> -> tile<16x8xf32>
-// CHECK: %[[EXTRACTED:.*]] = extract %[[BROADCAST]]{{.*}} : tile<16x8xf32> -> tile<16x1xf32>
-// CHECK: %[[OUTPUT_VIEW:.*]] = make_tensor_view %{{.*}}, shape = [16, 1], strides = [1, 2]
-// CHECK: %[[OUTPUT_PARTITION:.*]] = make_partition_view %[[OUTPUT_VIEW]]
-// CHECK: store_view_tko weak %[[EXTRACTED]], %[[OUTPUT_PARTITION]]
-
-// -----
-
-// F4 accesses require exactly one unit stride to identify the packing dimension. Unit broadcast dimensions use stride 2 for both load and store.
-module @f4_broadcast_view_module {
-  gpu.module @kernels {
-    func.func @f4_broadcast_view(%input: memref<16xf4E2M1FN>,
-        %output: memref<16xf4E2M1FN>) attributes {gpu.kernel} {
-      %input_view = memref.reinterpret_cast %input to offset: [0], sizes: [16, 1, 1], strides: [1, 2, 2]
-          : memref<16xf4E2M1FN> to memref<16x1x1xf4E2M1FN, strided<[1, 2, 2]>>
-      %loaded = nv_tensor_ir.load %input_view tile_indices [1, 0, 0], alignment 16
-          : memref<16x1x1xf4E2M1FN, strided<[1, 2, 2]>> to tensor<16x1x1xf4E2M1FN>
-      %tile = nv_tensor_ir.broadcast %loaded : tensor<16x1x1xf4E2M1FN> -> tensor<16x8x4xf4E2M1FN>
-      %slice = nv_tensor_ir.slice %tile starts = [0, 0, 0] limits = [16, 1, 1] strides = [1, 1, 1]
-          : tensor<16x8x4xf4E2M1FN> -> tensor<16x1x1xf4E2M1FN>
-      %output_view = memref.reinterpret_cast %output to offset: [0], sizes: [16, 1, 1], strides: [1, 2, 2]
-          : memref<16xf4E2M1FN> to memref<16x1x1xf4E2M1FN, strided<[1, 2, 2]>>
-      nv_tensor_ir.store %slice, %output_view tile_indices [1, 0, 0], alignment 16
-          : tensor<16x1x1xf4E2M1FN>, memref<16x1x1xf4E2M1FN, strided<[1, 2, 2]>>
-      return
-    }
-  }
-}
-
-// CHECK-LABEL: cuda_tile.module @cuda_tile_f4_broadcast_view_module
-// CHECK: entry @f4_broadcast_view(%[[INPUT:.*]]: tile<ptr<f4E2M1FN>>, %[[OUTPUT:.*]]: tile<ptr<f4E2M1FN>>)
-// CHECK: %[[INPUT_ALIGNED:.*]] = assume div_by<16>, %[[INPUT]] : tile<ptr<f4E2M1FN>>
-// CHECK: %[[INPUT_VIEW:.*]] = make_tensor_view %[[INPUT_ALIGNED]], shape = [16, 1, 1], strides = [1, 2, 2]
-// CHECK: %[[INPUT_PARTITION:.*]] = make_partition_view %[[INPUT_VIEW]]
-// CHECK: %[[LOADED:.*]], %{{.*}} = load_view_tko weak %[[INPUT_PARTITION]]
-// CHECK-SAME: -> tile<16x1x1xf4E2M1FN>
-// CHECK: %[[BROADCAST:.*]] = broadcast %[[LOADED]] : tile<16x1x1xf4E2M1FN> -> tile<16x8x4xf4E2M1FN>
-// CHECK: %[[EXTRACTED:.*]] = extract %[[BROADCAST]]{{.*}} : tile<16x8x4xf4E2M1FN> -> tile<16x1x1xf4E2M1FN>
-// CHECK: %[[OUTPUT_ALIGNED:.*]] = assume div_by<16>, %[[OUTPUT]] : tile<ptr<f4E2M1FN>>
-// CHECK: %[[OUTPUT_VIEW:.*]] = make_tensor_view %[[OUTPUT_ALIGNED]], shape = [16, 1, 1], strides = [1, 2, 2]
-// CHECK: %[[OUTPUT_PARTITION:.*]] = make_partition_view %[[OUTPUT_VIEW]]
-// CHECK: store_view_tko weak %[[EXTRACTED]], %[[OUTPUT_PARTITION]]
-
-// -----
-
 // An odd FP4 tensor-view extent is legal when the concrete access tile is even
 // and does not include the unpaired final element.
 module @f4_odd_extent_view_module {
@@ -211,32 +141,6 @@ module @f4_odd_extent_view_module {
 // CHECK: %[[INPUT_PARTITION:.*]] = make_partition_view %[[INPUT_VIEW]]
 // CHECK: load_view_tko weak %[[INPUT_PARTITION]]
 // CHECK-SAME: -> tile<2xf4E2M1FN>
-
-// -----
-
-module @dynamic_broadcast_view_module {
-  gpu.module @kernels {
-    func.func @dynamic_broadcast_view(%input: memref<?x16xf32, strided<[16, 1]>>,
-        %output: memref<4x16xf32>) attributes {gpu.kernel} {
-      %view = memref.reinterpret_cast %input to offset: [0], sizes: [1, 16], strides: [2, 1]
-          : memref<?x16xf32, strided<[16, 1]>> to memref<1x16xf32, strided<[2, 1]>>
-      %loaded = nv_tensor_ir.load %view tile_indices [0, 0], alignment 4
-          : memref<1x16xf32, strided<[2, 1]>> to tensor<1x16xf32>
-      %tile = nv_tensor_ir.broadcast %loaded : tensor<1x16xf32> -> tensor<4x16xf32>
-      nv_tensor_ir.store %tile, %output tile_indices [0, 0], alignment 4
-          : tensor<4x16xf32>, memref<4x16xf32>
-      return
-    }
-  }
-}
-
-// CHECK-LABEL: cuda_tile.module @cuda_tile_dynamic_broadcast_view_module
-// CHECK: %[[INPUT_VIEW:.*]] = make_tensor_view %{{.*}}, shape = [1, 16], strides = [2, 1]
-// CHECK: %[[INPUT_PARTITION:.*]] = make_partition_view %[[INPUT_VIEW]]
-// CHECK: %[[INPUT_TILE:.*]], %{{.*}} = load_view_tko weak %[[INPUT_PARTITION]]
-// CHECK-SAME: -> tile<1x16xf32>
-// CHECK: %[[BROADCAST:.*]] = broadcast %[[INPUT_TILE]] : tile<1x16xf32> -> tile<4x16xf32>
-// CHECK: store_view_tko weak %[[BROADCAST]]
 
 // -----
 

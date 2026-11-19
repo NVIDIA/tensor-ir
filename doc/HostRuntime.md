@@ -47,7 +47,7 @@ are in `lib/Compiler/CudaTile/Pipelines.cpp`.
 | :--- | :--- | :--- |
 | Graph analysis | `buildGraphAnalysisPipeline` | `materialize-default-strides`, `tir-disable-unaligned-tma-stores`, `tir-expand-ops`, `tir-resolve-dim-queries`, then `tile-analyzer` (LayoutPropagation) or `discover-iteration-space-info` (AffineMap) |
 | Tile selection | `buildTileSelectionPipeline` | `tile-selection` (LayoutPropagation) |
-| Program formation | `buildTensorIRTiledProgramFormationPipeline` | `tir-bufferize`, `tir-form-grid`, `tir-tile-reductions`, `tir-static-persistence` (static persistence only), `outline-tensor-ir-kernel` (LayoutPropagation) |
+| Program formation | `buildTensorIRTiledProgramFormationPipeline` | `tir-bufferize`, `tir-form-grid`, `tir-static-persistence` (static persistence only), `outline-tensor-ir-kernel` (LayoutPropagation) |
 | Device conversion | `buildTensorToCudaTileConversionOnlyPipeline` | `convert-tensor-to-cuda-tile`, cleanup, `tir-cuda-tile-insert-gdc-wait` (conservative GDC insertion on SM90+) |
 | Host lowering | `buildHostToLLVMPipeline` | `canonicalize`, `convert-scf-to-cf`, `tir-host-abi-bridge`, `tir-host-to-llvm`, `canonicalize`, `cse` |
 | Code emission | `buildCudaTileCompilationPipeline` | `tir-host-to-object`, `tir-cuda-tile-to-binary` |
@@ -69,8 +69,8 @@ unique within a module.
 ### 2. Grid formation and outlining (LayoutPropagation)
 
 `tir-form-grid` tiles the bufferized function onto a rank-one `scf.forall`
-mapped to `#gpu.block<x>`. `tir-tile-reductions` materializes reduction loops,
-and `tir-static-persistence` caps the grid at `sm-count * occupancy` and adds a
+mapped to `#gpu.block<x>` and materializes reduction loops.
+`tir-static-persistence` caps the grid at `sm-count * occupancy` and adds a
 grid-stride loop over logical tiles. All of these computations stay in host
 IR. `outline-tensor-ir-kernel` then moves each forall body into a `func.func`
 marked `gpu.kernel` inside one shared `gpu.module`, and replaces the forall

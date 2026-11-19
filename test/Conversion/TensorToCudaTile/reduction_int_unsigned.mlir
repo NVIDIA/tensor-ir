@@ -190,7 +190,7 @@ nv_tensor_ir.graph @test_reduce_add_large(
 // -----
 
 // CHECK-LABEL: entry @test_reduce_avg_large(
-// CHECK-DAG: %[[C8192:.*]] = constant <i32: 8192> : tile<32x1xi32>
+// CHECK-DAG: %[[C8192:.*]] = constant <i32: 8192> : tile<32xi32>
 // CHECK-DAG: %[[ACCUM:.*]] = constant <i32: 0> : tile<32x128xi32>
 // CHECK: %[[LOOP:.*]] = for {{.*}} iter_values(%[[IARG:.*]] = %[[ACCUM]])
 // CHECK:   %[[ARG0:.*]], %{{.*}} = load_view_tko
@@ -200,10 +200,8 @@ nv_tensor_ir.graph @test_reduce_add_large(
 // CHECK:   (%[[LHS:.*]]: tile<i32>, %[[RHS:.*]]: tile<i32>)
 // CHECK:   %[[RES:.*]] = addi %[[RHS]], %[[LHS]]
 // CHECK:   yield %[[RES]]
-// CHECK: %[[RESHAPED:.*]] = reshape %[[REDUCE]] : tile<32xi32> -> tile<32x1xi32>
-// CHECK: %[[DIVIDED:.*]] = divi %[[RESHAPED]], %[[C8192]] unsigned : tile<32x1xi32>
-// CHECK: %[[RESULT:.*]] = reshape %[[DIVIDED]] : tile<32x1xi32> -> tile<32xi32>
-// CHECK: store_view_tko weak %[[RESULT]]
+// CHECK: %[[DIVIDED:.*]] = divi %[[REDUCE]], %[[C8192]] unsigned : tile<32xi32>
+// CHECK: store_view_tko weak %[[DIVIDED]]
 
 nv_tensor_ir.graph @test_reduce_avg_large(
     %arg0: tensor<64x8192xui32>
@@ -434,10 +432,14 @@ nv_tensor_ir.graph @test_reduce_min_i64(
 // Verify large reduction with small types (mode=avg)
 // ============================================================================
 
+// The element count 256 does not fit in the element type, so the division
+// uses 64 bits.
 // CHECK-LABEL: entry @test_reduce_avg_i8(
-// With ReshapeOp::fold, reshape(constant) becomes a constant of the result
-// type; the public cuda-tile used by the OSS build leaves the reshape.
-// CHECK: %[[OUTPUT:.*]] = {{(constant <i8: 0> : tile<32xi8>|reshape .* -> tile<32xi8>)}}
+// CHECK: %[[COUNT:.*]] = constant <i64: 256> : tile<32xi64>
+// CHECK: %[[SUM:.*]] = reduce
+// CHECK: %[[WIDE:.*]] = exti %[[SUM]] unsigned : tile<32xi8> -> tile<32xi64>
+// CHECK: %[[QUOTIENT:.*]] = divi %[[WIDE]], %[[COUNT]] unsigned : tile<32xi64>
+// CHECK: %[[OUTPUT:.*]] = trunci %[[QUOTIENT]] : tile<32xi64> -> tile<32xi8>
 // CHECK: store_view_tko weak %[[OUTPUT]]
 
 nv_tensor_ir.graph @test_reduce_avg_i8(
@@ -451,10 +453,14 @@ nv_tensor_ir.graph @test_reduce_avg_i8(
 
 // -----
 
+// The element count 65536 does not fit in the element type, so the division
+// uses 64 bits.
 // CHECK-LABEL: entry @test_reduce_avg_i16(
-// With ReshapeOp::fold, reshape(constant) becomes a constant of the result
-// type; the public cuda-tile used by the OSS build leaves the reshape.
-// CHECK: %[[OUTPUT:.*]] = {{(constant <i16: 0> : tile<32xi16>|reshape .* -> tile<32xi16>)}}
+// CHECK: %[[COUNT:.*]] = constant <i64: 65536> : tile<32xi64>
+// CHECK: %[[SUM:.*]] = reduce
+// CHECK: %[[WIDE:.*]] = exti %[[SUM]] unsigned : tile<32xi16> -> tile<32xi64>
+// CHECK: %[[QUOTIENT:.*]] = divi %[[WIDE]], %[[COUNT]] unsigned : tile<32xi64>
+// CHECK: %[[OUTPUT:.*]] = trunci %[[QUOTIENT]] : tile<32xi64> -> tile<32xi16>
 // CHECK: store_view_tko weak %[[OUTPUT]]
 
 nv_tensor_ir.graph @test_reduce_avg_i16(

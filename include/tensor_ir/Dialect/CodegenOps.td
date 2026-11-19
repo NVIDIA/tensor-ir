@@ -77,6 +77,10 @@ def TensorIR_LoadOp : TensorIR_TiledMemoryOp<"load"> {
     and use `padding`, or unspecified values when padding is absent. Nonzero
     padding modes require floating-point elements.
 
+    A dimension with view extent 1, tile extent 1 and static tile coordinate 0
+    is degenerate. Accesses of rank greater than one have no degenerate
+    dimensions; producers drop them from the view and reshape the tile.
+
     `alignment` guarantees power-of-two byte alignment of the view origin.
     `allow_tma` is a performance hint; false forbids TMA for this access.
   }];
@@ -101,11 +105,11 @@ def TensorIR_LoadOp : TensorIR_TiledMemoryOp<"load"> {
 def TensorIR_StoreOp : TensorIR_TiledMemoryOp<"store"> {
   let summary = "Store a tensor tile to a strided memref view";
   let description = [{
-    Stores a tile using the same coordinate, address, alignment, and bounds
-    semantics as `nv_tensor_ir.load`. The view and tile have the same rank and
-    element type. Out-of-bounds elements do not write memory. No ordering
-    is specified between writes to overlapping addresses. `allow_tma false`
-    forbids TMA without changing access semantics.
+    Stores a tile using the same coordinate, address, alignment, bounds, and
+    degenerate-dimension rules as `nv_tensor_ir.load`. The view and tile have
+    the same rank and element type. Out-of-bounds elements do not write memory.
+    No ordering is specified between writes to overlapping addresses.
+    `allow_tma false` forbids TMA without changing access semantics.
   }];
   let arguments = (ins TensorIR_TensorType:$tile,
                        Arg<AnyMemRef, "", [MemWrite]>:$view,
@@ -121,28 +125,6 @@ def TensorIR_StoreOp : TensorIR_TiledMemoryOp<"store"> {
   let builders = [OpBuilder<(ins "Value":$tile, "Value":$view,
       "ArrayRef<OpFoldResult>":$indices, "IntegerAttr":$alignment,
       "bool":$allowTma)>];
-}
-
-//===----------------------------------------------------------------------===//
-// Contraction tiling metadata
-//===----------------------------------------------------------------------===//
-
-def TensorIR_TrmmTileInfoOp : TensorIR_Op<"trmm_tile_info", [
-    Pure, AllTypesMatch<["input", "result"]>
-  ]> {
-  let summary = "Global non-contracting bounds of a triangular matmul operand tile";
-  let description = [{
-    Identity on `input`. Grid formation attaches the global offset and bounding
-    span of M for the LHS or N for the RHS, allowing reduction tiling to skip
-    zero triangular K tiles.
-    This operation is consumed by reduction tiling, before backend conversion.
-  }];
-  let arguments = (ins TensorIR_TensorType:$input, Index:$offset,
-                        ConfinedAttr<I64Attr, [IntPositive]>:$span);
-  let results = (outs TensorIR_TensorType:$result);
-  let assemblyFormat = [{
-    $input `offset` `(` $offset `)` `span` `(` $span `)` attr-dict `:` type($input)
-  }];
 }
 
 #endif // TENSORIR_DIALECT_CODEGENOPS_TD

@@ -4,6 +4,7 @@
 #include "tensor_ir/Conversion/TensorToCudaTile/TensorToCudaTile.h"
 #include "tensor_ir/Dialect/TensorIR.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Transforms/WalkPatternRewriteDriver.h"
 
 #include "llvm/ADT/DenseMap.h"
@@ -27,23 +28,56 @@ namespace mlir::nv_tensor_ir {
 using namespace mlir;
 using namespace mlir::nv_tensor_ir;
 
-/// Create a splat floating-point TensorIR constant with the type of `like`.
-/// Dynamic splats omit their extents; consumers derive them from the iteration
-/// space.
-static Value createConstant(OpBuilder &rewriter, Location loc, Value like,
-                            APFloat value) {
+/// Returns the extents of the dynamic dimensions of `value`.
+static SmallVector<Value> createDynamicExtents(OpBuilder &rewriter,
+                                               Location loc, Value value) {
+  auto type = cast<RankedTensorType>(value.getType());
+  SmallVector<Value> extents;
+  for (int64_t dimension : llvm::seq(type.getRank())) {
+    if (type.isDynamicDim(dimension)) {
+      Value extent = DimOp::create(rewriter, loc, value, dimension);
+      extents.push_back(extent);
+    }
+  }
+  return extents;
+}
+
+/// Create a TensorIR constant with the type of `like` whose elements all equal
+/// `scalarAttr`. A dynamic splat takes its extents from `like`.
+static Value createSplatConstant(OpBuilder &rewriter, Location loc, Value like,
+                                 TypedAttr scalarAttr) {
   auto type = cast<RankedTensorType>(like.getType());
-  auto elementType = cast<FloatType>(type.getElementType());
-  bool losesInfo;
-  value.convert(elementType.getFloatSemantics(), APFloat::rmNearestTiesToEven,
-                &losesInfo);
-  auto scalarAttr = rewriter.getFloatAttr(elementType, value);
   if (type.hasStaticShape()) {
     return ConstantOp::create(rewriter, loc,
                               DenseElementsAttr::get(type, scalarAttr));
   }
   Value scalar = ConstantOp::create(rewriter, loc, scalarAttr);
-  return SplatOp::create(rewriter, loc, type, scalar, ValueRange{});
+  SmallVector<Value> extents = createDynamicExtents(rewriter, loc, like);
+  return SplatOp::create(rewriter, loc, type, scalar, extents);
+}
+
+/// Create a splat floating-point TensorIR constant with the type of `like`.
+static Value createConstant(OpBuilder &rewriter, Location loc, Value like,
+                            APFloat value) {
+  auto elementType =
+      cast<FloatType>(cast<RankedTensorType>(like.getType()).getElementType());
+  bool losesInfo;
+  value.convert(elementType.getFloatSemantics(), APFloat::rmNearestTiesToEven,
+                &losesInfo);
+  return createSplatConstant(rewriter, loc, like,
+                             rewriter.getFloatAttr(elementType, value));
+}
+
+/// Create a splat TensorIR constant with the type of `like` that holds the
+/// integer `value`, or its floating-point equivalent.
+static Value createConstant(OpBuilder &rewriter, Location loc, Value like,
+                            int64_t value) {
+  Type elementType = cast<RankedTensorType>(like.getType()).getElementType();
+  if (isa<FloatType>(elementType)) {
+    return createConstant(rewriter, loc, like, APFloat(double(value)));
+  }
+  return createSplatConstant(rewriter, loc, like,
+                             rewriter.getIntegerAttr(elementType, value));
 }
 
 /// Replace the unary `op` with `expand(input, expMode)`, where `input` is the
@@ -372,38 +406,215 @@ public:
   }
 };
 
-/// Materializes the reduction's compute type before tiling. Exact fp8 extrema
-/// widen to f16 for CudaTile support.
-class PromoteReduction : public OpRewritePattern<ReduceOp> {
+/// Returns the add, mul, max, or min mode that combines the prologue values of
+/// a `mode` reduction.
+static ReductionMode getAccumulationMode(ReductionMode mode) {
+  switch (mode) {
+  case ReductionMode::add:
+  case ReductionMode::avg:
+  case ReductionMode::norm1:
+  case ReductionMode::norm2:
+    return ReductionMode::add;
+  case ReductionMode::mul:
+  case ReductionMode::mul_no_zeros:
+    return ReductionMode::mul;
+  case ReductionMode::max:
+  case ReductionMode::amax:
+    return ReductionMode::max;
+  case ReductionMode::min:
+  case ReductionMode::customize:
+    return mode;
+  }
+  llvm_unreachable("unknown reduction mode");
+}
+
+/// Returns the number of input elements that `reduce` combines into one result
+/// element, or std::nullopt when a reduced dimension is dynamic.
+static std::optional<int64_t> getStaticElementCount(ReduceOp reduce) {
+  RankedTensorType inputType = reduce.getInput().getType();
+  int64_t count = 1;
+  for (int32_t dimension : reduce.getDimensions()) {
+    if (inputType.isDynamicDim(dimension)) {
+      return std::nullopt;
+    }
+    count *= inputType.getDimSize(dimension);
+  }
+  return count;
+}
+
+/// Returns a tensor shaped like `like` whose elements hold the number of input
+/// elements that `reduce` combines into one result element. A dynamic count
+/// converts through f64, which holds every count below 2^53 exactly.
+static Value createElementCount(PatternRewriter &rewriter, ReduceOp reduce,
+                                Value like) {
+  Location loc = reduce.getLoc();
+  RankedTensorType inputType = reduce.getInput().getType();
+  int64_t staticCount = 1;
+  Value count;
+  for (int32_t dimension : reduce.getDimensions()) {
+    if (!inputType.isDynamicDim(dimension)) {
+      staticCount *= inputType.getDimSize(dimension);
+      continue;
+    }
+    Value extent = DimOp::create(rewriter, loc, reduce.getInput(), dimension);
+    count =
+        count ? arith::MulIOp::create(rewriter, loc, count, extent) : extent;
+  }
+  if (!count) {
+    return createConstant(rewriter, loc, like, staticCount);
+  }
+  if (staticCount != 1) {
+    Value scale = arith::ConstantIndexOp::create(rewriter, loc, staticCount);
+    count = arith::MulIOp::create(rewriter, loc, count, scale);
+  }
+  auto likeType = cast<RankedTensorType>(like.getType());
+  auto floatType = dyn_cast<FloatType>(likeType.getElementType());
+  if (!floatType) {
+    floatType = rewriter.getF64Type();
+  }
+  Value integer =
+      arith::IndexCastOp::create(rewriter, loc, rewriter.getI64Type(), count);
+  Value scalar = arith::SIToFPOp::create(rewriter, loc, floatType, integer);
+  SmallVector<Value> extents = createDynamicExtents(rewriter, loc, like);
+  Value splat = SplatOp::create(rewriter, loc, likeType.clone(floatType),
+                                scalar, extents);
+  if (floatType == likeType.getElementType()) {
+    return splat;
+  }
+  return ConvertOp::create(rewriter, loc, splat, likeType.getElementType());
+}
+
+/// Returns the elementwise prologue of a `mode` reduction applied to `input`.
+static Value createReductionPrologue(PatternRewriter &rewriter, Location loc,
+                                     ReductionMode mode, Value input) {
+  Type elementType = cast<RankedTensorType>(input.getType()).getElementType();
+  switch (mode) {
+  case ReductionMode::amax:
+  case ReductionMode::norm1:
+    if (elementType.isUnsignedInteger()) {
+      return input;
+    }
+    return AbsOp::create(rewriter, loc, input);
+  case ReductionMode::norm2:
+    return MulOp::create(rewriter, loc, input, input);
+  case ReductionMode::mul_no_zeros: {
+    Value zero = createConstant(rewriter, loc, input, int64_t{0});
+    Value one = createConstant(rewriter, loc, input, int64_t{1});
+    auto comparator = ComparatorAttr::get(
+        rewriter.getContext(),
+        isa<FloatType>(elementType) ? Comparator::oeq : Comparator::eq);
+    auto boolType =
+        cast<RankedTensorType>(input.getType()).clone(rewriter.getI1Type());
+    Value isZero =
+        CmpOp::create(rewriter, loc, boolType, comparator, input, zero);
+    return BinarySelectOp::create(rewriter, loc, isZero, one, input);
+  }
+  default:
+    return input;
+  }
+}
+
+/// Returns the elementwise epilogue of `reduce`, a `mode` reduction, applied to
+/// its accumulated result.
+static Value createReductionEpilogue(PatternRewriter &rewriter, ReduceOp reduce,
+                                     ReductionMode mode, Value accumulated) {
+  Location loc = reduce.getLoc();
+  if (mode == ReductionMode::norm2) {
+    return SqrtOp::create(rewriter, loc, accumulated);
+  }
+  if (mode != ReductionMode::avg) {
+    return accumulated;
+  }
+  auto integer = dyn_cast<IntegerType>(
+      cast<RankedTensorType>(accumulated.getType()).getElementType());
+  bool holdsCount = !integer || integer.getWidth() == 64;
+  if (!holdsCount) {
+    std::optional<int64_t> staticCount = getStaticElementCount(reduce);
+    APInt maximum = integer.isSigned()
+                        ? APInt::getSignedMaxValue(integer.getWidth())
+                        : APInt::getMaxValue(integer.getWidth());
+    holdsCount =
+        staticCount && uint64_t(*staticCount) <= maximum.getZExtValue();
+  }
+  if (holdsCount) {
+    Value count = createElementCount(rewriter, reduce, accumulated);
+    return DivOp::create(rewriter, loc, accumulated, count);
+  }
+  // The element count does not fit in the element type, so the division uses
+  // 64 bits. The quotient is no larger in magnitude than the sum, so it fits.
+  auto wideType =
+      IntegerType::get(rewriter.getContext(), 64, integer.getSignedness());
+  Value sum = ConvertOp::create(rewriter, loc, accumulated, wideType);
+  Value count = createElementCount(rewriter, reduce, sum);
+  Value quotient = DivOp::create(rewriter, loc, sum, count);
+  return ConvertOp::create(rewriter, loc, quotient, integer);
+}
+
+/// Rewrites a built-in reduction into a form that CudaTile supports. The input
+/// converts to the compute type, an elementwise prologue maps each element, an
+/// add, mul, max, or min reduction combines the mapped elements, an
+/// elementwise epilogue finishes the result, and the result converts to the
+/// requested type:
+///
+///   mode          prologue          reduction  epilogue
+///   amax          abs               max
+///   avg                             add        divide by the element count
+///   norm1         abs               add
+///   norm2         square            add        sqrt
+///   mul_no_zeros  replace 0 with 1  mul
+///
+/// Exact fp8 extrema widen to f16. An integer average divides in 64 bits when
+/// its element type cannot hold the element count.
+class ExpandReduction : public OpRewritePattern<ReduceOp> {
 public:
-  using OpRewritePattern::OpRewritePattern;
+  ExpandReduction(MLIRContext *ctx, bool &errorFlag)
+      : OpRewritePattern<ReduceOp>(ctx, /*benefit=*/2), errorFlag(errorFlag) {}
 
   LogicalResult matchAndRewrite(ReduceOp op,
                                 PatternRewriter &rewriter) const override {
+    ReductionMode mode = op.getReductionMode();
+    ReductionMode accumulation = getAccumulationMode(mode);
     Type inputType = op.getInput().getType().getElementType();
     Type resultType = op.getType().getElementType();
     Type computeType = getCudaTileEvaluationType(op);
-    if (computeType == inputType && computeType == resultType) {
-      return rewriter.notifyMatchFailure(op, "already in the compute type");
+    if (accumulation == mode && computeType == inputType &&
+        computeType == resultType) {
+      return rewriter.notifyMatchFailure(op, "already supported");
+    }
+    if (mode == ReductionMode::norm2 && !isa<FloatType>(computeType)) {
+      op.emitOpError("norm2 requires a floating-point compute type");
+      errorFlag = true;
+      return failure();
     }
     Location loc = op.getLoc();
     Value input = op.getInput();
     if (inputType != computeType) {
       input = ConvertOp::create(rewriter, loc, input, computeType);
     }
+    input = createReductionPrologue(rewriter, loc, mode, input);
     // New sibling operations do not change the source reduction or its types.
     rewriter.modifyOpInPlace(op, [&] {
       op.getInputMutable().assign(input);
+      op.setReductionMode(accumulation);
       op.getResult().setType(op.getType().clone(computeType));
     });
+
+    // The epilogue reads the reduction, so only the uses that precede it move
+    // to the new result. Changing the reduction in place kept its users.
+    llvm::SmallPtrSet<Operation *, 4> users(op->user_begin(), op->user_end());
+    rewriter.setInsertionPointAfter(op);
+    Value result = createReductionEpilogue(rewriter, op, mode, op.getResult());
     if (computeType != resultType) {
-      rewriter.setInsertionPointAfter(op);
-      auto result =
-          ConvertOp::create(rewriter, loc, op.getResult(), resultType);
-      rewriter.replaceAllUsesExcept(op.getResult(), result, result);
+      result = ConvertOp::create(rewriter, loc, result, resultType);
     }
+    rewriter.replaceUsesWithIf(op.getResult(), result, [&](OpOperand &use) {
+      return users.contains(use.getOwner());
+    });
     return success();
   }
+
+private:
+  bool &errorFlag;
 };
 
 /// Rewrites a matmul whose result type CudaTile does not support for its input
@@ -509,8 +720,9 @@ struct ExpandOpsPass
     // walk driver does not revisit newly created operations.
     RewritePatternSet patterns(ctx);
     patterns.add<ExpandElu, ExpandExpm1, ExpandGelu, ExpandGeluApproxTanh,
-                 ExpandLog1p, ExpandSigmoid, ExpandSoftplus, ExpandSwish,
-                 PromoteReduction>(ctx, /*benefit=*/2);
+                 ExpandLog1p, ExpandSigmoid, ExpandSoftplus, ExpandSwish>(
+        ctx, /*benefit=*/2);
+    patterns.add<ExpandReduction>(ctx, rewriteFailureFlag);
     patterns.add<PromotePointwise>(ctx, /*benefit=*/1);
     patterns.add<RewriteMatmulOpPattern>(ctx, rewriteFailureFlag);
     walkAndApplyPatterns(getOperation(), std::move(patterns));

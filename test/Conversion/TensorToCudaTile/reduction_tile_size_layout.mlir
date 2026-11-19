@@ -16,6 +16,6 @@ module {
 // CHECK: entry @rmsnorm_reduction_tile
 // CHECK: constant <f32: 0.000000e+00> : tile<4x256xf32>
 // CHECK: %[[FOR:.*]] = for %{{.*}} in (%{{.*}} to %{{.*}}, step %{{.*}}) : tile<i32> iter_values(%{{.*}}) -> (tile<4x256xf32>)
-// CHECK: partition_view<tile=(4x256), tensor_view<16x1024xf32, strides=[1024,1]>>
+// CHECK: partition_view<tile=(4x256), {{.*}}tensor_view<16x1024xf32, strides=[1024,1]>>
 // CHECK: reduce %[[FOR]] dim=1 identities=[0.000000e+00 : f32] : tile<4x256xf32> -> tile<4xf32>
 // CHECK: broadcast %{{.*}} : tile<4x1xf32> -> tile<4x1024xf32>

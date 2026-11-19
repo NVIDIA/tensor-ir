@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include "tensor_ir/Analysis/GpuArchitecture.h"
 #include "tensor_ir/Analysis/LayoutPropagation.h"
-#include "tensor_ir/Analysis/TileAnalyzer.h"
 #include "tensor_ir/Analysis/TileCandidateGenerator.h"
 #include "tensor_ir/Dialect/TensorIR.h"
 #include "tensor_ir/Dialect/TensorIRAttrs.h"
@@ -367,8 +367,8 @@ struct TileAnalyzerPass : public impl::TileAnalyzerPassBase<TileAnalyzerPass> {
           << computeCapability;
       return signalPassFailure();
     }
-    GpuArchitecture gpu(/*warp_size=*/32, /*cache_line=*/128, *cc,
-                        /*num_sms=*/sm_count);
+    GpuArchitecture gpu(/*warpSize=*/32, /*l1CacheLineSize=*/128, *cc,
+                        /*numSMs=*/sm_count);
     TileCandidateGenerator generator(gpu, max_candidates);
 
     // Step 3: Generate tile candidates using all operands' strides

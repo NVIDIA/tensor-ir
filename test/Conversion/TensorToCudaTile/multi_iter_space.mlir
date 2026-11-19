@@ -78,15 +78,17 @@ module {
 // CHECK-SAME: %[[A_PTR:.*]]: tile<ptr<f32>>, %[[C_PTR:.*]]: tile<ptr<f32>>, %[[B_PTR:.*]]: tile<ptr<f32>>, %[[OUT_PTR:.*]]: tile<ptr<f32>>
 
 /// Iter space 0 (16x1x64) and iter space 1 (16x48x64) get separate shapes.
-// CHECK-DAG: %[[A_VIEW:.*]] = make_tensor_view %[[A_PTR]], shape = [16, 1, 64]
+/// The view of A omits its unit dimension.
+// CHECK-DAG: %[[A_VIEW:.*]] = make_tensor_view %[[A_PTR]], shape = [16, 64]
 // CHECK-DAG: %[[C_VIEW:.*]] = make_tensor_view %[[C_PTR]], shape = [16, 32, 64]
 // CHECK-DAG: %[[B_VIEW:.*]] = make_tensor_view %[[B_PTR]], shape = [16, 48, 64]
 // CHECK: %[[BLOCK_X:.*]], %{{.*}}, %{{.*}} = get_tile_block_id
-// CHECK: %[[SHAPE_0:.*]]:3 = get_index_space_shape
+// CHECK: %[[SHAPE_0:.*]]:2 = get_index_space_shape
 // CHECK: %[[SHAPE_1:.*]]:3 = get_index_space_shape
 
 /// Loads use their respective iteration space shapes.
-// CHECK: %[[A_TILE:.*]], %{{.*}} = load_view_tko
+// CHECK: %[[A_LOAD:.*]], %{{.*}} = load_view_tko {{.*}} -> tile<8x64xf32>
+// CHECK: %[[A_TILE:.*]] = reshape %[[A_LOAD]] : tile<8x64xf32> -> tile<8x1x64xf32>
 // CHECK: %[[C_TILE:.*]], %{{.*}} = load_view_tko
 // CHECK: %[[B_TILE:.*]], %{{.*}} = load_view_tko
 

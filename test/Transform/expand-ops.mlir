@@ -342,7 +342,8 @@ nv_tensor_ir.graph @elu_unit_beta(%x: tensor<8xf32>) -> tensor<8xf32> {
 // CHECK-LABEL: nv_tensor_ir.graph @tir_log1p_dynamic(
 //  CHECK-SAME:   %[[X:.*]]: tensor<32x?xf32>
 //       CHECK:   %[[ONE_SCALAR:.*]] = constant 1.000000e+00 : f32
-//       CHECK:   %[[ONE:.*]] = splat %[[ONE_SCALAR]] : tensor<32x?xf32>
+//       CHECK:   %[[ONE_EXTENT:.*]] = dim %[[X]] dimension = 1 : tensor<32x?xf32>
+//       CHECK:   %[[ONE:.*]] = splat %[[ONE_SCALAR]] dynamic_dims(%[[ONE_EXTENT]]) : tensor<32x?xf32>
 //       CHECK:   %[[U:.*]] = add %[[X]], %[[ONE]] : tensor<32x?xf32>
 //       CHECK:   %[[UM1:.*]] = sub %[[U]], %[[ONE]] : tensor<32x?xf32>
 //       CHECK:   %[[RATIO:.*]] = div %[[X]], %[[UM1]] : tensor<32x?xf32>
@@ -351,7 +352,8 @@ nv_tensor_ir.graph @elu_unit_beta(%x: tensor<8xf32>) -> tensor<8xf32> {
 //       CHECK:   %[[IS_ONE:.*]] = cmp %[[U]] oeq %[[ONE]] : tensor<32x?xf32>
 //       CHECK:   %[[SEL_ONE:.*]] = binary_select %[[IS_ONE]], %[[X]], %[[APPROX]] : tensor<32x?xf32>
 //       CHECK:   %[[INF_SCALAR:.*]] = constant 0x7F800000 : f32
-//       CHECK:   %[[INF:.*]] = splat %[[INF_SCALAR]] : tensor<32x?xf32>
+//       CHECK:   %[[INF_EXTENT:.*]] = dim %[[X]] dimension = 1 : tensor<32x?xf32>
+//       CHECK:   %[[INF:.*]] = splat %[[INF_SCALAR]] dynamic_dims(%[[INF_EXTENT]]) : tensor<32x?xf32>
 //       CHECK:   %[[IS_INF:.*]] = cmp %[[U]] oeq %[[INF]] : tensor<32x?xf32>
 //       CHECK:   %[[LOG1P:.*]] = binary_select %[[IS_INF]], %[[U]], %[[SEL_ONE]] : tensor<32x?xf32>
 //       CHECK:   results %[[LOG1P]] : tensor<32x?xf32>
@@ -366,9 +368,11 @@ nv_tensor_ir.graph @tir_log1p_dynamic(
 // CHECK-LABEL: nv_tensor_ir.graph @tir_expm1_dynamic(
 //  CHECK-SAME:   %[[X:.*]]: tensor<32x?xf32>
 //       CHECK:   %[[ONE_SCALAR:.*]] = constant 1.000000e+00 : f32
-//       CHECK:   %[[ONE:.*]] = splat %[[ONE_SCALAR]] : tensor<32x?xf32>
+//       CHECK:   %[[ONE_EXTENT:.*]] = dim %[[X]] dimension = 1 : tensor<32x?xf32>
+//       CHECK:   %[[ONE:.*]] = splat %[[ONE_SCALAR]] dynamic_dims(%[[ONE_EXTENT]]) : tensor<32x?xf32>
 //       CHECK:   %[[MINUS_ONE_SCALAR:.*]] = constant -1.000000e+00 : f32
-//       CHECK:   %[[MINUS_ONE:.*]] = splat %[[MINUS_ONE_SCALAR]] : tensor<32x?xf32>
+//       CHECK:   %[[MINUS_ONE_EXTENT:.*]] = dim %[[X]] dimension = 1 : tensor<32x?xf32>
+//       CHECK:   %[[MINUS_ONE:.*]] = splat %[[MINUS_ONE_SCALAR]] dynamic_dims(%[[MINUS_ONE_EXTENT]]) : tensor<32x?xf32>
 //       CHECK:   %[[U:.*]] = exp %[[X]] : tensor<32x?xf32>
 //       CHECK:   %[[LOG:.*]] = log %[[U]] : tensor<32x?xf32>
 //       CHECK:   %[[RATIO:.*]] = div %[[X]], %[[LOG]] : tensor<32x?xf32>
@@ -379,7 +383,8 @@ nv_tensor_ir.graph @tir_log1p_dynamic(
 //       CHECK:   %[[IS_ONE:.*]] = cmp %[[U]] oeq %[[ONE]] : tensor<32x?xf32>
 //       CHECK:   %[[SEL_ONE:.*]] = binary_select %[[IS_ONE]], %[[X]], %[[SEL_M1]] : tensor<32x?xf32>
 //       CHECK:   %[[INF_SCALAR:.*]] = constant 0x7F800000 : f32
-//       CHECK:   %[[INF:.*]] = splat %[[INF_SCALAR]] : tensor<32x?xf32>
+//       CHECK:   %[[INF_EXTENT:.*]] = dim %[[X]] dimension = 1 : tensor<32x?xf32>
+//       CHECK:   %[[INF:.*]] = splat %[[INF_SCALAR]] dynamic_dims(%[[INF_EXTENT]]) : tensor<32x?xf32>
 //       CHECK:   %[[IS_INF:.*]] = cmp %[[U]] oeq %[[INF]] : tensor<32x?xf32>
 //       CHECK:   %[[EXPM1:.*]] = binary_select %[[IS_INF]], %[[U]], %[[SEL_ONE]] : tensor<32x?xf32>
 //       CHECK:   results %[[EXPM1]] : tensor<32x?xf32>
@@ -393,8 +398,10 @@ nv_tensor_ir.graph @tir_expm1_dynamic(
 // CHECK-LABEL: func.func @explicit_compute_f16(
 //  CHECK-SAME:    %[[X:[^:]+]]: tensor<8xf32>
 //       CHECK:   %[[IN:.*]] = nv_tensor_ir.convert %[[X]] : tensor<8xf32> -> tensor<8xf16>
-//       CHECK:   %[[RED:.*]] = nv_tensor_ir.reduce(%[[IN]]) <dimensions = [0], reduction_mode = <avg>, compute_type = f16> : tensor<8xf16> -> tensor<1xf16>
-//       CHECK:   %[[RESULT:.*]] = nv_tensor_ir.convert %[[RED]] : tensor<1xf16> -> tensor<1xf32>
+//       CHECK:   %[[RED:.*]] = nv_tensor_ir.reduce(%[[IN]]) <dimensions = [0], reduction_mode = <add>, compute_type = f16> : tensor<8xf16> -> tensor<1xf16>
+//       CHECK:   %[[COUNT:.*]] = nv_tensor_ir.constant dense<8.000000e+00> : tensor<1xf16>
+//       CHECK:   %[[AVG:.*]] = nv_tensor_ir.div %[[RED]], %[[COUNT]] : tensor<1xf16>
+//       CHECK:   %[[RESULT:.*]] = nv_tensor_ir.convert %[[AVG]] : tensor<1xf16> -> tensor<1xf32>
 //       CHECK:   return %[[RESULT]] : tensor<1xf32>
 func.func @explicit_compute_f16(%x: tensor<8xf32>) -> tensor<1xf32> {
   %r = nv_tensor_ir.reduce(%x) <dimensions = [0], reduction_mode = <avg>, compute_type = f16> : tensor<8xf32> -> tensor<1xf32>
@@ -406,12 +413,92 @@ func.func @explicit_compute_f16(%x: tensor<8xf32>) -> tensor<1xf32> {
 // CHECK-LABEL: func.func @explicit_compute_f64(
 //  CHECK-SAME:    %[[X:[^:]+]]: tensor<8xf32>
 //       CHECK:   %[[IN:.*]] = nv_tensor_ir.convert %[[X]] : tensor<8xf32> -> tensor<8xf64>
-//       CHECK:   %[[RED:.*]] = nv_tensor_ir.reduce(%[[IN]]) <dimensions = [0], reduction_mode = <norm2>, compute_type = f64> : tensor<8xf64> -> tensor<1xf64>
-//       CHECK:   %[[RESULT:.*]] = nv_tensor_ir.convert %[[RED]] : tensor<1xf64> -> tensor<1xf32>
+//       CHECK:   %[[SQUARE:.*]] = nv_tensor_ir.mul %[[IN]], %[[IN]] : tensor<8xf64>
+//       CHECK:   %[[RED:.*]] = nv_tensor_ir.reduce(%[[SQUARE]]) <dimensions = [0], reduction_mode = <add>, compute_type = f64> : tensor<8xf64> -> tensor<1xf64>
+//       CHECK:   %[[ROOT:.*]] = nv_tensor_ir.sqrt %[[RED]] : tensor<1xf64>
+//       CHECK:   %[[RESULT:.*]] = nv_tensor_ir.convert %[[ROOT]] : tensor<1xf64> -> tensor<1xf32>
 //       CHECK:   return %[[RESULT]] : tensor<1xf32>
 func.func @explicit_compute_f64(%x: tensor<8xf32>) -> tensor<1xf32> {
   %r = nv_tensor_ir.reduce(%x) <dimensions = [0], reduction_mode = <norm2>, compute_type = f64> : tensor<8xf32> -> tensor<1xf32>
   return %r : tensor<1xf32>
+}
+
+// -----
+
+// The other built-in modes become add, mul, or max reductions between an
+// elementwise prologue and epilogue. An unsigned value is its own absolute
+// value.
+// CHECK-LABEL: nv_tensor_ir.graph @reduce_modes(
+//  CHECK-SAME:   %[[X:[^:]+]]: tensor<4x8xf32>{{.*}}, %[[U:[^:]+]]: tensor<4x8xui32>
+//       CHECK:   %[[ABS:.*]] = abs %[[X]] : tensor<4x8xf32>
+//       CHECK:   %[[AMAX:.*]] = reduce(%[[ABS]]) <dimensions = [1], reduction_mode = <max>>
+//       CHECK:   %[[MAGNITUDE:.*]] = abs %[[X]] : tensor<4x8xf32>
+//       CHECK:   %[[NORM1:.*]] = reduce(%[[MAGNITUDE]]) <dimensions = [1], reduction_mode = <add>>
+//   CHECK-DAG:   %[[ZERO:.*]] = constant dense<0.000000e+00> : tensor<4x8xf32>
+//   CHECK-DAG:   %[[ONE:.*]] = constant dense<1.000000e+00> : tensor<4x8xf32>
+//       CHECK:   %[[IS_ZERO:.*]] = cmp %[[X]] oeq %[[ZERO]]
+//       CHECK:   %[[NONZERO:.*]] = binary_select %[[IS_ZERO]], %[[ONE]], %[[X]]
+//       CHECK:   %[[PRODUCT:.*]] = reduce(%[[NONZERO]]) <dimensions = [1], reduction_mode = <mul>>
+//       CHECK:   %[[UMAX:.*]] = reduce(%[[U]]) <dimensions = [1], reduction_mode = <max>>
+//       CHECK:   results %[[AMAX]], %[[NORM1]], %[[PRODUCT]], %[[UMAX]]
+nv_tensor_ir.graph @reduce_modes(%x: tensor<4x8xf32>, %u: tensor<4x8xui32>)
+    -> (tensor<4x1xf32>, tensor<4x1xf32>, tensor<4x1xf32>, tensor<4x1xui32>) {
+  %amax = reduce(%x)<dimensions=[1], reduction_mode=<amax>> : tensor<4x8xf32> -> tensor<4x1xf32>
+  %norm1 = reduce(%x)<dimensions=[1], reduction_mode=<norm1>> : tensor<4x8xf32> -> tensor<4x1xf32>
+  %product = reduce(%x)<dimensions=[1], reduction_mode=<mul_no_zeros>> : tensor<4x8xf32> -> tensor<4x1xf32>
+  %umax = reduce(%u)<dimensions=[1], reduction_mode=<amax>> : tensor<4x8xui32> -> tensor<4x1xui32>
+  results %amax, %norm1, %product, %umax : tensor<4x1xf32>, tensor<4x1xf32>, tensor<4x1xf32>, tensor<4x1xui32>
+}
+
+// -----
+
+// An integer average divides in its element type when the type holds the
+// element count, and in 64 bits otherwise. 128 does not fit in si8.
+// CHECK-LABEL: nv_tensor_ir.graph @integer_avg(
+//  CHECK-SAME:   %[[A:[^:]+]]: tensor<4x16xsi32>{{.*}}, %[[B:[^:]+]]: tensor<4x128xsi8>
+//       CHECK:   %[[SUM:.*]] = reduce(%[[A]]) <dimensions = [1], reduction_mode = <add>>
+//       CHECK:   %[[COUNT:.*]] = constant dense<16> : tensor<4x1xsi32>
+//       CHECK:   %[[AVG:.*]] = div %[[SUM]], %[[COUNT]] : tensor<4x1xsi32>
+//       CHECK:   %[[NARROW:.*]] = reduce(%[[B]]) <dimensions = [1], reduction_mode = <add>>
+//       CHECK:   %[[WIDE:.*]] = convert %[[NARROW]] : tensor<4x1xsi8> -> tensor<4x1xsi64>
+//       CHECK:   %[[WIDE_COUNT:.*]] = constant dense<128> : tensor<4x1xsi64>
+//       CHECK:   %[[QUOTIENT:.*]] = div %[[WIDE]], %[[WIDE_COUNT]] : tensor<4x1xsi64>
+//       CHECK:   %[[NARROW_AVG:.*]] = convert %[[QUOTIENT]] : tensor<4x1xsi64> -> tensor<4x1xsi8>
+//       CHECK:   results %[[AVG]], %[[NARROW_AVG]]
+nv_tensor_ir.graph @integer_avg(%a: tensor<4x16xsi32>, %b: tensor<4x128xsi8>)
+    -> (tensor<4x1xsi32>, tensor<4x1xsi8>) {
+  %avg = reduce(%a)<dimensions=[1], reduction_mode=<avg>> : tensor<4x16xsi32> -> tensor<4x1xsi32>
+  %narrow = reduce(%b)<dimensions=[1], reduction_mode=<avg>> : tensor<4x128xsi8> -> tensor<4x1xsi8>
+  results %avg, %narrow : tensor<4x1xsi32>, tensor<4x1xsi8>
+}
+
+// -----
+
+// A dynamic element count comes from the input extents. An integer average
+// converts the count through f64 and divides in 64 bits.
+// CHECK-LABEL: nv_tensor_ir.graph @dynamic_avg(
+//  CHECK-SAME:   %[[X:[^:]+]]: tensor<4x?xf32>{{.*}}, %[[I:[^:]+]]: tensor<4x?xsi16>
+//       CHECK:   %[[SUM:.*]] = reduce(%[[X]]) <dimensions = [1], reduction_mode = <add>>
+//       CHECK:   %[[EXTENT:.*]] = dim %[[X]] dimension = 1
+//       CHECK:   %[[INDEX:.*]] = arith.index_cast %[[EXTENT]] : index to i64
+//       CHECK:   %[[SCALAR:.*]] = arith.sitofp %[[INDEX]] : i64 to f32
+//       CHECK:   %[[COUNT:.*]] = splat %[[SCALAR]] : tensor<4x1xf32>
+//       CHECK:   %[[AVG:.*]] = div %[[SUM]], %[[COUNT]] : tensor<4x1xf32>
+//       CHECK:   %[[ISUM:.*]] = reduce(%[[I]]) <dimensions = [1], reduction_mode = <add>>
+//       CHECK:   %[[WIDE:.*]] = convert %[[ISUM]] : tensor<4x1xsi16> -> tensor<4x1xsi64>
+//       CHECK:   %[[IEXTENT:.*]] = dim %[[I]] dimension = 1
+//       CHECK:   %[[IINDEX:.*]] = arith.index_cast %[[IEXTENT]] : index to i64
+//       CHECK:   %[[ISCALAR:.*]] = arith.sitofp %[[IINDEX]] : i64 to f64
+//       CHECK:   %[[FCOUNT:.*]] = splat %[[ISCALAR]] : tensor<4x1xf64>
+//       CHECK:   %[[ICOUNT:.*]] = convert %[[FCOUNT]] : tensor<4x1xf64> -> tensor<4x1xsi64>
+//       CHECK:   %[[QUOTIENT:.*]] = div %[[WIDE]], %[[ICOUNT]] : tensor<4x1xsi64>
+//       CHECK:   %[[IAVG:.*]] = convert %[[QUOTIENT]] : tensor<4x1xsi64> -> tensor<4x1xsi16>
+//       CHECK:   results %[[AVG]], %[[IAVG]]
+nv_tensor_ir.graph @dynamic_avg(%x: tensor<4x?xf32>, %i: tensor<4x?xsi16>)
+    -> (tensor<4x1xf32>, tensor<4x1xsi16>) {
+  %avg = reduce(%x)<dimensions=[1], reduction_mode=<avg>> : tensor<4x?xf32> -> tensor<4x1xf32>
+  %iavg = reduce(%i)<dimensions=[1], reduction_mode=<avg>> : tensor<4x?xsi16> -> tensor<4x1xsi16>
+  results %avg, %iavg : tensor<4x1xf32>, tensor<4x1xsi16>
 }
 
 // -----

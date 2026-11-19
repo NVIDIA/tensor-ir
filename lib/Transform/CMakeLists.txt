@@ -23,7 +23,7 @@ add_tensor_ir_library(NVTensorIRTransform
   ResolveDimQueries.cpp
   FormGrid.cpp
   StaticPersistence.cpp
-  TileReductions.cpp
+  ContractionTiling.cpp
   MaterializeDefaultStrides.cpp
   OutlineKernel.cpp
   TileAnalyzerPass.cpp

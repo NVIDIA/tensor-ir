@@ -98,9 +98,10 @@ nv_tensor_ir.graph @layout_chain(%input: tensor<1024xf32>)
 //       CHECK: %[[COLUMNS:.*]] = arith.constant 3 : index
 //       CHECK: %[[COL:.*]] = arith.remui %[[BLOCK]], %[[COLUMNS]] : index
 //       CHECK: %[[ROW:.*]] = arith.divui %[[BLOCK]], %[[COLUMNS]] : index
-//       CHECK: %[[VIEW:.*]] = memref.reinterpret_cast %[[INPUT]] to offset: [6], sizes: [1, 9], strides: [{{[0-9]+}}, 4]
-//       CHECK: %[[LOAD:.*]] = nv_tensor_ir.load %[[VIEW]] tile_indices [0, %[[COL]]], {{.*}}to tensor<1x4xf32>
-//       CHECK: %[[WIDE:.*]] = nv_tensor_ir.broadcast %[[LOAD]] : tensor<1x4xf32> -> tensor<2x4xf32>
+//       CHECK: %[[VIEW:.*]] = memref.reinterpret_cast %[[INPUT]] to offset: [6], sizes: [9], strides: [4]
+//       CHECK: %[[LOAD:.*]] = nv_tensor_ir.load %[[VIEW]] tile_indices [%[[COL]]], {{.*}}to tensor<4xf32>
+//       CHECK: %[[ROW_TILE:.*]] = nv_tensor_ir.reshape %[[LOAD]] : tensor<4xf32> -> tensor<1x4xf32>
+//       CHECK: %[[WIDE:.*]] = nv_tensor_ir.broadcast %[[ROW_TILE]] : tensor<1x4xf32> -> tensor<2x4xf32>
 //       CHECK: %[[NEG:.*]] = nv_tensor_ir.neg %[[WIDE]] : tensor<2x4xf32>
 //       CHECK: nv_tensor_ir.store %[[NEG]], %[[OUTPUT]] tile_indices [%[[ROW]], %[[COL]]]
 nv_tensor_ir.graph @strided_slice_broadcast(
@@ -204,7 +205,8 @@ nv_tensor_ir.graph @matmul_full_tile_coordinate(
 
 // -----
 
-// Load the varying dimension once, preserving leading and trailing unit dimensions with stride 2 before broadcasting the tile.
+// Load the varying dimension once, then reshape to restore the leading and
+// trailing unit dimensions before broadcasting the tile.
 // CHECK-LABEL: func.func @leading_and_trailing(
 //  CHECK-SAME:   %[[INPUT:[^:]+]]: memref<6xf32>
 //  CHECK-SAME:   %[[OUTPUT:[^:]+]]: memref<4x6x8xf32, strided<[128, 16, 1]>>
@@ -224,10 +226,10 @@ func.func @leading_and_trailing(%input: memref<6xf32>,
   //       CHECK:     %[[TWO_AGAIN:.*]] = arith.constant 2 : index
   //       CHECK:     %[[COLUMN:.*]] = arith.remui %[[REST]], %[[TWO_AGAIN]] : index
   //       CHECK:     %[[ROW:.*]] = arith.divui %[[REST]], %[[TWO_AGAIN]] : index
-  //       CHECK:     %[[VIEW:.*]] = memref.reinterpret_cast %[[INPUT]] to offset: [0], sizes: [1, 6, 1], strides: [2, 1, 2]
-  //       CHECK:     %[[LOAD:.*]] = nv_tensor_ir.load %[[VIEW]] tile_indices [0, %[[COLUMN]], 0]
-  //  CHECK-SAME:      : memref<1x6x1xf32, strided<[2, 1, 2]>> to tensor<1x3x1xf32>
-  //       CHECK:     %[[BROADCAST:.*]] = nv_tensor_ir.broadcast %[[LOAD]] : tensor<1x3x1xf32> -> tensor<2x3x4xf32>
+  //       CHECK:     %[[LOAD:.*]] = nv_tensor_ir.load %[[INPUT]] tile_indices [%[[COLUMN]]]
+  //  CHECK-SAME:      : memref<6xf32> to tensor<3xf32>
+  //       CHECK:     %[[EXPANDED:.*]] = nv_tensor_ir.reshape %[[LOAD]] : tensor<3xf32> -> tensor<1x3x1xf32>
+  //       CHECK:     %[[BROADCAST:.*]] = nv_tensor_ir.broadcast %[[EXPANDED]] : tensor<1x3x1xf32> -> tensor<2x3x4xf32>
   %result = nv_tensor_ir.broadcast %expanded
       : tensor<1x6x1xf32> -> tensor<4x6x8xf32>
   //       CHECK:     nv_tensor_ir.store %[[BROADCAST]], %[[OUTPUT]] tile_indices [%[[ROW]], %[[COLUMN]], %[[DEPTH]]]
@@ -238,7 +240,8 @@ func.func @leading_and_trailing(%input: memref<6xf32>,
 
 // -----
 
-// Unit broadcast dimensions use stride 2 while varying dimensions preserve their dynamic extents and strides.
+// Unit broadcast dimensions are dropped from the view and restored by a reshape,
+// while varying dimensions keep their dynamic extents and strides.
 // CHECK-LABEL: func.func @dynamic_broadcast(
 //  CHECK-SAME:   %[[INPUT:[^:]+]]: memref<?xf32, strided<[?]>>
 //  CHECK-SAME:   %[[OUTPUT:[^:]+]]: memref<4x?xf32, strided<[?, 1]>>
@@ -256,10 +259,10 @@ func.func @dynamic_broadcast(%input: memref<?xf32, strided<[?]>>,
   //       CHECK:   scf.forall (%[[BID:.*]]) in (%{{.*}}) {
   //       CHECK:     %[[COLUMN:.*]] = arith.remui %[[BID]], %[[COUNT]] : index
   //       CHECK:     %[[ROW:.*]] = arith.divui %[[BID]], %[[COUNT]] : index
-  //       CHECK:     %[[VIEW:.*]] = memref.reinterpret_cast %[[INPUT]] to offset: [0], sizes: [1, %{{.*}}], strides: [2, %{{.*}}]
-  //       CHECK:     %[[LOAD:.*]] = nv_tensor_ir.load %[[VIEW]] tile_indices [0, %[[COLUMN]]]
-  //  CHECK-SAME:      : memref<1x?xf32, strided<[2, ?]>> to tensor<1x8xf32>
-  //       CHECK:     %[[BROADCAST:.*]] = nv_tensor_ir.broadcast %[[LOAD]] : tensor<1x8xf32> -> tensor<2x8xf32>
+  //       CHECK:     %[[LOAD:.*]] = nv_tensor_ir.load %[[INPUT]] tile_indices [%[[COLUMN]]]
+  //  CHECK-SAME:      : memref<?xf32, strided<[?]>> to tensor<8xf32>
+  //       CHECK:     %[[EXPANDED:.*]] = nv_tensor_ir.reshape %[[LOAD]] : tensor<8xf32> -> tensor<1x8xf32>
+  //       CHECK:     %[[BROADCAST:.*]] = nv_tensor_ir.broadcast %[[EXPANDED]] : tensor<1x8xf32> -> tensor<2x8xf32>
   %result = nv_tensor_ir.broadcast %expanded dynamic_dims(%size)
       : tensor<1x?xf32> -> tensor<4x?xf32>
   %one = nv_tensor_ir.constant 1.0 : f32
@@ -298,21 +301,19 @@ func.func @shared_producer(%input: memref<1xf32>,
   //       CHECK:     %[[ONE:.*]] = arith.constant 1 : index
   //       CHECK:     %[[IS_FIRST:.*]] = arith.cmpi ult, %[[BID]], %[[ONE]] : index
   //       CHECK:     %[[BRANCH:.*]] = scf.if %[[IS_FIRST]] -> (tensor<1x8xf32>) {
-  //       CHECK:       %[[THEN_VIEW:.*]] = memref.reinterpret_cast %[[INPUT]]
-  //  CHECK-SAME:        to offset: [0], sizes: [1, 1], strides: [2, 2]
-  //  CHECK-SAME:        : memref<1xf32> to memref<1x1xf32, strided<[2, 2]>>
-  //       CHECK:       %[[THEN_LOAD:.*]] = nv_tensor_ir.load %[[THEN_VIEW]] tile_indices [0, 0]
-  //       CHECK:       %[[THEN_BROADCAST:.*]] = nv_tensor_ir.broadcast %[[THEN_LOAD]] : tensor<1x1xf32> -> tensor<1x8xf32>
+  //       CHECK:       %[[THEN_LOAD:.*]] = nv_tensor_ir.load %[[INPUT]] tile_indices [0]
+  //  CHECK-SAME:        : memref<1xf32> to tensor<1xf32>
+  //       CHECK:       %[[THEN_TILE:.*]] = nv_tensor_ir.reshape %[[THEN_LOAD]] : tensor<1xf32> -> tensor<1x1xf32>
+  //       CHECK:       %[[THEN_BROADCAST:.*]] = nv_tensor_ir.broadcast %[[THEN_TILE]] : tensor<1x1xf32> -> tensor<1x8xf32>
   //       CHECK:       %[[THEN_SCALAR:.*]] = arith.addf %[[SCALAR]], %[[SCALAR]] : f32
   //       CHECK:       %[[THEN_SPLAT:.*]] = nv_tensor_ir.splat %[[THEN_SCALAR]] : tensor<1x8xf32>
   //       CHECK:       %[[THEN_VALUE:.*]] = nv_tensor_ir.add %[[THEN_BROADCAST]], %[[THEN_SPLAT]] : tensor<1x8xf32>
   //       CHECK:       scf.yield %[[THEN_VALUE]] : tensor<1x8xf32>
   //       CHECK:     } else {
-  //       CHECK:       %[[ELSE_VIEW:.*]] = memref.reinterpret_cast %[[INPUT]]
-  //  CHECK-SAME:        to offset: [0], sizes: [1, 1], strides: [2, 2]
-  //  CHECK-SAME:        : memref<1xf32> to memref<1x1xf32, strided<[2, 2]>>
-  //       CHECK:       %[[ELSE_LOAD:.*]] = nv_tensor_ir.load %[[ELSE_VIEW]] tile_indices [0, 0]
-  //       CHECK:       %[[ELSE_BROADCAST:.*]] = nv_tensor_ir.broadcast %[[ELSE_LOAD]] : tensor<1x1xf32> -> tensor<1x8xf32>
+  //       CHECK:       %[[ELSE_LOAD:.*]] = nv_tensor_ir.load %[[INPUT]] tile_indices [0]
+  //  CHECK-SAME:        : memref<1xf32> to tensor<1xf32>
+  //       CHECK:       %[[ELSE_TILE:.*]] = nv_tensor_ir.reshape %[[ELSE_LOAD]] : tensor<1xf32> -> tensor<1x1xf32>
+  //       CHECK:       %[[ELSE_BROADCAST:.*]] = nv_tensor_ir.broadcast %[[ELSE_TILE]] : tensor<1x1xf32> -> tensor<1x8xf32>
   //       CHECK:       %[[ELSE_SCALAR:.*]] = arith.addf %[[SCALAR]], %[[SCALAR]] : f32
   //       CHECK:       %[[ELSE_SPLAT:.*]] = nv_tensor_ir.splat %[[ELSE_SCALAR]] : tensor<1x8xf32>
   //       CHECK:       %[[ELSE_VALUE:.*]] = nv_tensor_ir.add %[[ELSE_BROADCAST]], %[[ELSE_SPLAT]] : tensor<1x8xf32>
@@ -320,11 +321,10 @@ func.func @shared_producer(%input: memref<1xf32>,
   //       CHECK:     }
   %concat = nv_tensor_ir.concatenate %half, %half dimension = 0
       : (tensor<8xf32>, tensor<8xf32>) -> tensor<16xf32>
-  //       CHECK:     %[[OUTER_VIEW:.*]] = memref.reinterpret_cast %[[INPUT]]
-  //  CHECK-SAME:      to offset: [0], sizes: [1, 1], strides: [2, 2]
-  //  CHECK-SAME:      : memref<1xf32> to memref<1x1xf32, strided<[2, 2]>>
-  //       CHECK:     %[[OUTER_LOAD:.*]] = nv_tensor_ir.load %[[OUTER_VIEW]] tile_indices [0, 0]
-  //       CHECK:     %[[OUTER_BROADCAST:.*]] = nv_tensor_ir.broadcast %[[OUTER_LOAD]] : tensor<1x1xf32> -> tensor<1x8xf32>
+  //       CHECK:     %[[OUTER_LOAD:.*]] = nv_tensor_ir.load %[[INPUT]] tile_indices [0]
+  //  CHECK-SAME:      : memref<1xf32> to tensor<1xf32>
+  //       CHECK:     %[[OUTER_TILE:.*]] = nv_tensor_ir.reshape %[[OUTER_LOAD]] : tensor<1xf32> -> tensor<1x1xf32>
+  //       CHECK:     %[[OUTER_BROADCAST:.*]] = nv_tensor_ir.broadcast %[[OUTER_TILE]] : tensor<1x1xf32> -> tensor<1x8xf32>
   //       CHECK:     %[[OUTER_SCALAR:.*]] = arith.addf %[[SCALAR]], %[[SCALAR]] : f32
   //       CHECK:     %[[OUTER_SPLAT:.*]] = nv_tensor_ir.splat %[[OUTER_SCALAR]] : tensor<1x8xf32>
   //       CHECK:     %[[OUTER_VALUE:.*]] = nv_tensor_ir.add %[[OUTER_BROADCAST]], %[[OUTER_SPLAT]] : tensor<1x8xf32>
@@ -346,6 +346,7 @@ func.func @shared_producer(%input: memref<1xf32>,
 // -----
 
 // CHECK-LABEL: func.func @nonunit
+//  CHECK-SAME: %[[OUTPUT:[^:]+]]: memref<4x6x8xf32, strided<[0, 2, 0]>>
 func.func @nonunit(%input: memref<4x6x8xf32>,
     %output: memref<4x6x8xf32, strided<[0, 2, 0]>> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>, nv_tensor_ir.allow_tma = false}) attributes {
   nv_tensor_ir.bufferized_program,
@@ -356,15 +357,16 @@ func.func @nonunit(%input: memref<4x6x8xf32>,
       : (tensor<4x6x8xf32>, memref<4x6x8xf32, strided<[0, 2, 0]>>) -> ()
   return
 }
-// CHECK: nv_tensor_ir.slice {{.*}} starts = [0, 0, 0] limits = [1, 3, 1]
-// CHECK-NOT: nv_tensor_ir.reshape
-// CHECK: memref.reinterpret_cast {{.*}} to offset: [0], sizes: [1, 6, 1], strides: [2, 2, 2]
-// CHECK: nv_tensor_ir.store {{.*}} tile_indices [0, %{{.*}}, 0], alignment 16 allow_tma false
-// CHECK-SAME: tensor<1x3x1xf32>, memref<1x6x1xf32, strided<[2, 2, 2]>>
+// CHECK: %[[SLICE:.*]] = nv_tensor_ir.slice {{.*}} starts = [0, 0, 0] limits = [1, 3, 1]
+// CHECK: %[[ROW:.*]] = nv_tensor_ir.reshape %[[SLICE]] : tensor<1x3x1xf32> -> tensor<3xf32>
+// CHECK: %[[VIEW:.*]] = memref.reinterpret_cast %[[OUTPUT]] to offset: [0], sizes: [6], strides: [2]
+// CHECK: nv_tensor_ir.store %[[ROW]], %[[VIEW]] tile_indices [%{{.*}}], alignment 16 allow_tma false
+// CHECK-SAME: tensor<3xf32>, memref<6xf32, strided<[2]>>
 
 // -----
 
 // CHECK-LABEL: func.func @scalar
+//  CHECK-SAME: %[[OUTPUT:[^:]+]]: memref<4x8xf32, strided<[0, 0]>>
 func.func @scalar(%input: memref<4x8xf32, strided<[16, 1]>>,
     %output: memref<4x8xf32, strided<[0, 0]>> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<alignment = 16>, nv_tensor_ir.allow_tma = false}) attributes {
   nv_tensor_ir.bufferized_program,
@@ -375,11 +377,11 @@ func.func @scalar(%input: memref<4x8xf32, strided<[16, 1]>>,
       : (tensor<4x8xf32>, memref<4x8xf32, strided<[0, 0]>>) -> ()
   return
 }
-// CHECK: nv_tensor_ir.slice {{.*}} starts = [0, 0] limits = [1, 1]
-// CHECK-NOT: nv_tensor_ir.reshape
-// CHECK: memref.reinterpret_cast {{.*}} to offset: [0], sizes: [1, 1], strides: [2, 2]
-// CHECK: nv_tensor_ir.store {{.*}} tile_indices [0, 0], alignment 16 allow_tma false
-// CHECK-SAME: tensor<1x1xf32>, memref<1x1xf32, strided<[2, 2]>>
+// CHECK: %[[SLICE:.*]] = nv_tensor_ir.slice {{.*}} starts = [0, 0] limits = [1, 1]
+// CHECK: %[[ELEMENT:.*]] = nv_tensor_ir.reshape %[[SLICE]] : tensor<1x1xf32> -> tensor<1xf32>
+// CHECK: %[[VIEW:.*]] = memref.reinterpret_cast %[[OUTPUT]] to offset: [0], sizes: [1], strides: [1]
+// CHECK: nv_tensor_ir.store %[[ELEMENT]], %[[VIEW]] tile_indices [0], alignment 16 allow_tma false
+// CHECK-SAME: tensor<1xf32>, memref<1xf32, strided<[1]>>
 
 // -----
 
@@ -396,8 +398,6 @@ func.func @scalar(%input: memref<4x8xf32, strided<[16, 1]>>,
 //       CHECK: %[[RHS:.*]] = nv_tensor_ir.load {{.*}} tile_indices [0, %[[N]]]
 //  CHECK-SAME: to tensor<8x2xf32>
 //       CHECK: %[[PRODUCT:.*]] = nv_tensor_ir.matmul(%[[LHS]], %[[RHS]])
-//  CHECK-SAME: nv_tensor_ir.lhs_contracting_dimensions = array<i64: 1>
-//  CHECK-SAME: nv_tensor_ir.rhs_contracting_dimensions = array<i64: 0>
 //       CHECK: %[[RESHAPED:.*]] = nv_tensor_ir.reshape %[[PRODUCT]] : tensor<2x2xf32> -> tensor<1x2x2xf32>
 //       CHECK: %[[TRANSPOSED:.*]] = nv_tensor_ir.transpose %[[RESHAPED]] permutation = [0, 2, 1]
 //       CHECK: %[[BROADCAST:.*]] = nv_tensor_ir.broadcast %[[TRANSPOSED]] : tensor<1x2x2xf32> -> tensor<2x2x2xf32>
@@ -435,16 +435,17 @@ func.func @transposed_broadcast_matmul(
 //       CHECK: %[[REDUCED:.*]]:2 = nv_tensor_ir.reduce_ud(%[[A]], %[[B]])
 //  CHECK-SAME: dimensions = [1]
 //       CHECK: nv_tensor_ir.yield
-//       CHECK: nv_tensor_ir.reduction_extent = 8 : i64
-//  CHECK-SAME: tensor<2x8xf32>, tensor<2x8xf16> -> tensor<2x1xf32>, tensor<2x1xf16>
+//       CHECK: } : tensor<2x8xf32>, tensor<2x8xf16> -> tensor<2x1xf32>, tensor<2x1xf16>
 //   CHECK-NOT: nv_tensor_ir.reduce_ud
 //   CHECK-NOT: nv_tensor_ir.slice
-//       CHECK: nv_tensor_ir.store %[[REDUCED]]#0
-//  CHECK-SAME: tensor<2x1xf32>, memref<4x1xf32, strided<[1, 2]>>
+//       CHECK: %[[RESULT0:.*]] = nv_tensor_ir.reshape %[[REDUCED]]#0 : tensor<2x1xf32> -> tensor<2xf32>
+//       CHECK: nv_tensor_ir.store %[[RESULT0]]
+//  CHECK-SAME: tensor<2xf32>, memref<4xf32, strided<[1]>>
 //   CHECK-NOT: nv_tensor_ir.reduce_ud
 //   CHECK-NOT: nv_tensor_ir.slice
-//       CHECK: nv_tensor_ir.store %[[REDUCED]]#1
-//  CHECK-SAME: tensor<2x1xf16>, memref<4x1xf16, strided<[1, 2]>>
+//       CHECK: %[[RESULT1:.*]] = nv_tensor_ir.reshape %[[REDUCED]]#1 : tensor<2x1xf16> -> tensor<2xf16>
+//       CHECK: nv_tensor_ir.store %[[RESULT1]]
+//  CHECK-SAME: tensor<2xf16>, memref<4xf16, strided<[1]>>
 //   CHECK-NOT: nv_tensor_ir.reduce_ud
 //       CHECK: return
 func.func @multi_result_reduction(%a: memref<4x8xf32>,

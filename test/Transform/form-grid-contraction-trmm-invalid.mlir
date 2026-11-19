@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt %s --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides,tile-selection),tir-bufferize,func.func(tir-form-grid,tir-tile-reductions{reduction-tile-size=128}))' --split-input-file --verify-diagnostics
+// RUN: tensor_ir-opt %s --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides,tile-selection),tir-bufferize,func.func(tir-form-grid{reduction-tile-size=128}))' --split-input-file --verify-diagnostics
 
 // The initial TRMM implementation rejects fragmented K instead of using
 // a one-dimensional triangular bound on a multi-dimensional K loop nest.

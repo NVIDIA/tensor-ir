@@ -211,15 +211,17 @@ nv_tensor_ir.graph @test_concat_nested(
 // CHECK: %[[SEL:.*]] = divi %[[BLOCK]], %[[EIGHT]] unsigned
 // CHECK: %[[CMP:.*]] = cmpi less_than %[[SEL]], %[[ONE]], unsigned
 // CHECK: %[[RESULT:.*]] = if %[[CMP]] -> (tile<8x1x1xf32>) {
-// CHECK:   %[[VIEW0:.*]] = make_tensor_view %[[IN0]], shape = [8, 1, 8], strides = [8, 2, 1]
+// CHECK:   %[[VIEW0:.*]] = make_tensor_view %[[IN0]], shape = [8, 8], strides = [8, 1]
 // CHECK:   %[[PVIEW0:.*]] = make_partition_view %[[VIEW0]]
-// CHECK:   %[[TILE0:.*]], %{{.*}} = load_view_tko weak %[[PVIEW0]][%[[ZERO]], %[[ZERO]], %[[COL]]]
-// CHECK:   yield %[[TILE0]]
+// CHECK:   %[[TILE0:.*]], %{{.*}} = load_view_tko weak %[[PVIEW0]][%[[ZERO]], %[[COL]]]
+// CHECK:   %[[RESHAPED0:.*]] = reshape %[[TILE0]] : tile<8x1xf32> -> tile<8x1x1xf32>
+// CHECK:   yield %[[RESHAPED0]]
 // CHECK: } else {
-// CHECK:   %[[VIEW1:.*]] = make_tensor_view %[[IN1]], shape = [8, 1, 8], strides = [1, 2, 8]
+// CHECK:   %[[VIEW1:.*]] = make_tensor_view %[[IN1]], shape = [8, 8], strides = [1, 8]
 // CHECK:   %[[PVIEW1:.*]] = make_partition_view %[[VIEW1]]
-// CHECK:   %[[TILE1:.*]], %{{.*}} = load_view_tko weak %[[PVIEW1]][%[[ZERO]], %[[ZERO]], %[[COL]]]
-// CHECK:   yield %[[TILE1]]
+// CHECK:   %[[TILE1:.*]], %{{.*}} = load_view_tko weak %[[PVIEW1]][%[[ZERO]], %[[COL]]]
+// CHECK:   %[[RESHAPED1:.*]] = reshape %[[TILE1]] : tile<8x1xf32> -> tile<8x1x1xf32>
+// CHECK:   yield %[[RESHAPED1]]
 // CHECK: }
 // CHECK: %[[OUT_VIEW:.*]] = make_tensor_view %[[OUT]], shape = [8, 2, 8], strides = [1, 64, 8]
 // CHECK: %[[OUT_PVIEW:.*]] = make_partition_view %[[OUT_VIEW]]
@@ -363,10 +365,11 @@ nv_tensor_ir.graph @pruned_concatenate(
 // CHECK:         %[[T1:.*]], %{{.*}} = load_view_tko weak %[[PVIEW1]][%[[ZERO]], %[[SEL]], %[[COL]]]
 // CHECK:         yield %[[T1]]
 // CHECK:       } else {
-// CHECK:         %[[VIEW0:.*]] = make_tensor_view %[[IN0]], shape = [8, 1, 2], strides = [2, 2, 1]
+// CHECK:         %[[VIEW0:.*]] = make_tensor_view %[[IN0]], shape = [8, 2], strides = [2, 1]
 // CHECK:         %[[PVIEW0:.*]] = make_partition_view %[[VIEW0]]
-// CHECK:         %[[T0:.*]], %{{.*}} = load_view_tko weak %[[PVIEW0]][%[[ZERO]], %[[ZERO]], %[[COL]]]
-// CHECK:         %[[ADD:.*]] = addf %[[T0]], %[[HALF]]
+// CHECK:         %[[T0:.*]], %{{.*}} = load_view_tko weak %[[PVIEW0]][%[[ZERO]], %[[COL]]]
+// CHECK:         %[[R0:.*]] = reshape %[[T0]] : tile<8x1xf32> -> tile<8x1x1xf32>
+// CHECK:         %[[ADD:.*]] = addf %[[R0]], %[[HALF]]
 // CHECK:         yield %[[ADD]]
 // CHECK:       }
 // CHECK:       %[[OUT_VIEW:.*]] = make_tensor_view %[[OUT]], shape = [8, 5, 2], strides = [10, 2, 1]

@@ -50,17 +50,17 @@ nv_tensor_ir.graph @pruned(
   //       CHECK:     %[[ONE:.*]] = arith.constant 1 : index
   //       CHECK:     %[[IS_ARG1:.*]] = arith.cmpi ult, %[[ROW]], %[[ONE]] : index
   //       CHECK:     %[[TILE:.*]] = scf.if %[[IS_ARG1]] -> (tensor<1x4xf32>) {
-  //       CHECK:       %[[ARG1_VIEW:.*]] = memref.reinterpret_cast %[[ARG1]]
-  //  CHECK-SAME:        to offset: [0], sizes: [1, 4], strides: [2, 1]
-  //  CHECK-SAME:        : memref<4xf32> to memref<1x4xf32, strided<[2, 1]>>
-  //       CHECK:       %[[ARG1_TILE:.*]] = nv_tensor_ir.load %[[ARG1_VIEW]] tile_indices [0, 0]
-  //       CHECK:       scf.yield %[[ARG1_TILE]] : tensor<1x4xf32>
+  //       CHECK:       %[[ARG1_TILE:.*]] = nv_tensor_ir.load %[[ARG1]] tile_indices [0]
+  //  CHECK-SAME:        : memref<4xf32> to tensor<4xf32>
+  //       CHECK:       %[[ARG1_ROW:.*]] = nv_tensor_ir.reshape %[[ARG1_TILE]] : tensor<4xf32> -> tensor<1x4xf32>
+  //       CHECK:       scf.yield %[[ARG1_ROW]] : tensor<1x4xf32>
   //       CHECK:     } else {
   //       CHECK:       %[[ARG2_VIEW:.*]] = memref.reinterpret_cast %[[ARG2]]
-  //  CHECK-SAME:        to offset: [0], sizes: [1, 4], strides: [2, 1]
-  //  CHECK-SAME:        : memref<6xf32> to memref<1x4xf32, strided<[2, 1]>>
-  //       CHECK:       %[[ARG2_TILE:.*]] = nv_tensor_ir.load %[[ARG2_VIEW]] tile_indices [0, 0]
-  //       CHECK:       scf.yield %[[ARG2_TILE]] : tensor<1x4xf32>
+  //  CHECK-SAME:        to offset: [0], sizes: [4], strides: [1]
+  //  CHECK-SAME:        : memref<6xf32> to memref<4xf32, strided<[1]>>
+  //       CHECK:       %[[ARG2_TILE:.*]] = nv_tensor_ir.load %[[ARG2_VIEW]] tile_indices [0]
+  //       CHECK:       %[[ARG2_ROW:.*]] = nv_tensor_ir.reshape %[[ARG2_TILE]] : tensor<4xf32> -> tensor<1x4xf32>
+  //       CHECK:       scf.yield %[[ARG2_ROW]] : tensor<1x4xf32>
   //       CHECK:     }
   %concat = concatenate %arg0, %arg1, %arg2 dimension = 0
       : (tensor<2xf32>, tensor<4xf32>, tensor<6xf32>) -> tensor<12xf32>

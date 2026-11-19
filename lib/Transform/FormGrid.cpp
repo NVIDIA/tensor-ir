@@ -24,8 +24,10 @@
 ///    - Materializes IotaOps by composing local tile coordinates with global
 ///      block offsets.
 ///    - Tiles PointwiseOps by cloning them with concrete tile result types.
-///    - Prepares coarse tiles for ReduceOps and MatmulOps, attaching formation
-///      metadata for the downstream TileReductionsPass.
+///    - Strip-mines the contracting dimensions of ReduceOps and MatmulOps:
+///      operands are materialized one strip at a time inside an scf.for nest
+///      whose induction variables are the strip coordinates, and iter_args
+///      carry the partial accumulators (see ContractionTiling.h).
 /// 4. Cleanup: Erases the bufferization bridges and dead untiled computation,
 ///    and strips analysis-only attributes (tile sizes) so downstream passes
 ///    operate on explicit SSA values and types.
@@ -55,11 +57,14 @@
 #include "llvm/ADT/ScopedHashTable.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/MathExtras.h"
+#include "llvm/Support/SaveAndRestore.h"
 
+#include "ContractionTiling.h"
 #include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <optional>
 
@@ -551,8 +556,32 @@ static bool hasUnalignedTmaStride(ArrayRef<OpFoldResult> sizes,
       llvm::map_to_vector(strides, toStatic), tile, elementBytes);
 }
 
-/// Load broadcast axes at extent one with non-unit strides, then broadcast
-/// to the requested tile shape.
+/// Return the dimensions of a tiled access that are not degenerate. A
+/// degenerate dimension has view extent one, tile extent one and tile
+/// coordinate zero, so it addresses a single element without a bounds check.
+/// The last dimension is kept when every dimension is degenerate because views
+/// have at least rank one.
+static SmallVector<int64_t>
+getNondegenerateDims(ArrayRef<OpFoldResult> sizes, ArrayRef<int64_t> tileShape,
+                     ArrayRef<OpFoldResult> indices) {
+  SmallVector<int64_t> dims;
+  for (auto [dim, size, tile, index] :
+       llvm::enumerate(sizes, tileShape, indices)) {
+    if (getConstantIntValue(size) != 1 || tile != 1 ||
+        getConstantIntValue(index) != 0) {
+      dims.push_back(dim);
+    }
+  }
+  if (dims.empty()) {
+    dims.push_back(tileShape.size() - 1);
+  }
+  return dims;
+}
+
+/// Load broadcast axes at extent one, then broadcast to the requested tile
+/// shape. A broadcast axis has a single element, so its unit stride never
+/// contributes to an address. Degenerate dimensions are dropped from the
+/// view and restored by reshaping the loaded tile.
 static Value createTiledLoad(OpBuilder &builder, Location loc,
                              const BoundaryAccess &access,
                              const LogicalDescriptor &metadata,
@@ -564,7 +593,7 @@ static Value createTiledLoad(OpBuilder &builder, Location loc,
            metadata.sizes, metadata.strides, coordinates, tileShape)) {
     if (getConstantIntValue(stride) == 0) {
       sizes.push_back(builder.getIndexAttr(1));
-      strides.push_back(builder.getIndexAttr(2));
+      strides.push_back(builder.getIndexAttr(1));
       indices.push_back(builder.getIndexAttr(0));
       loadShape.push_back(1);
       continue;
@@ -574,17 +603,28 @@ static Value createTiledLoad(OpBuilder &builder, Location loc,
     indices.push_back(coordinate);
     loadShape.push_back(tile);
   }
-  Value memory =
-      createAccessView(builder, loc, access, metadata.offset, sizes, strides);
-  auto loadType = RankedTensorType::get(loadShape, access.elementType);
+  SmallVector<int64_t> dims = getNondegenerateDims(sizes, loadShape, indices);
+  auto select = [&](auto values) {
+    return llvm::map_to_vector(dims, [&](int64_t dim) { return values[dim]; });
+  };
+  SmallVector<OpFoldResult> viewSizes = select(ArrayRef(sizes));
+  SmallVector<OpFoldResult> viewStrides = select(ArrayRef(strides));
+  SmallVector<int64_t> accessShape = select(ArrayRef(loadShape));
+  Value memory = createAccessView(builder, loc, access, metadata.offset,
+                                  viewSizes, viewStrides);
+  auto accessType = RankedTensorType::get(accessShape, access.elementType);
   int64_t elementBytes =
       std::max(1u, access.elementType.getIntOrFloatBitWidth() / 8);
   bool allowTma =
       access.allowTma &&
-      !hasUnalignedTmaStride(sizes, strides, loadShape, elementBytes);
-  Value result =
-      LoadOp::create(builder, loc, loadType, memory, indices,
-                     metadata.alignment, TilePaddingAttr{}, allowTma);
+      !hasUnalignedTmaStride(viewSizes, viewStrides, accessShape, elementBytes);
+  Value result = LoadOp::create(builder, loc, accessType, memory,
+                                select(ArrayRef(indices)), metadata.alignment,
+                                TilePaddingAttr{}, allowTma);
+  if (accessShape != loadShape) {
+    auto loadType = RankedTensorType::get(loadShape, access.elementType);
+    result = ReshapeOp::create(builder, loc, loadType, result);
+  }
   if (loadShape != tileShape) {
     auto resultType = RankedTensorType::get(tileShape, access.elementType);
     result = BroadcastOp::create(builder, loc, resultType, result);
@@ -593,7 +633,8 @@ static Value createTiledLoad(OpBuilder &builder, Location loc,
 }
 
 /// Select one representative slice for zero-stride output dimensions and
-/// retain those axes at extent one with non-unit strides.
+/// retain those axes at extent one with unit strides. Degenerate dimensions
+/// are removed from the tile by a reshape and dropped from the view.
 static void createTiledStore(OpBuilder &builder, Location loc, Value tile,
                              const BoundaryAccess &access,
                              const LogicalDescriptor &metadata,
@@ -607,7 +648,7 @@ static void createTiledStore(OpBuilder &builder, Location loc, Value tile,
     if (getConstantIntValue(stride) == 0) {
       sliceShape[dimension] = 1;
       sizes.push_back(builder.getIndexAttr(1));
-      strides.push_back(builder.getIndexAttr(2));
+      strides.push_back(builder.getIndexAttr(1));
       indices.push_back(builder.getIndexAttr(0));
       continue;
     }
@@ -624,15 +665,26 @@ static void createTiledStore(OpBuilder &builder, Location loc, Value tile,
                            builder.getDenseI64ArrayAttr(sliceShape),
                            builder.getDenseI64ArrayAttr(sliceStrides));
   }
-  Value memory =
-      createAccessView(builder, loc, access, metadata.offset, sizes, strides);
+  SmallVector<int64_t> dims = getNondegenerateDims(sizes, sliceShape, indices);
+  auto select = [&](auto values) {
+    return llvm::map_to_vector(dims, [&](int64_t dim) { return values[dim]; });
+  };
+  SmallVector<OpFoldResult> viewSizes = select(ArrayRef(sizes));
+  SmallVector<OpFoldResult> viewStrides = select(ArrayRef(strides));
+  SmallVector<int64_t> accessShape = select(ArrayRef(sliceShape));
+  if (accessShape != sliceShape) {
+    auto accessType = RankedTensorType::get(accessShape, access.elementType);
+    tile = ReshapeOp::create(builder, loc, accessType, tile);
+  }
+  Value memory = createAccessView(builder, loc, access, metadata.offset,
+                                  viewSizes, viewStrides);
   int64_t elementBytes =
       std::max(1u, access.elementType.getIntOrFloatBitWidth() / 8);
   bool allowTma =
       access.allowTma &&
-      !hasUnalignedTmaStride(sizes, strides, sliceShape, elementBytes);
-  StoreOp::create(builder, loc, tile, memory, indices, metadata.alignment,
-                  allowTma);
+      !hasUnalignedTmaStride(viewSizes, viewStrides, accessShape, elementBytes);
+  StoreOp::create(builder, loc, tile, memory, select(ArrayRef(indices)),
+                  metadata.alignment, allowTma);
 }
 
 /// Delinearize a 1D linear block index into multi-dimensional tile coordinates.
@@ -721,8 +773,6 @@ struct ReductionTilePlan {
   SmallVector<LayoutSourceAttrInterface> operandLayouts;
   /// Zero-based indices of the contracting dimensions within inputShape.
   SmallVector<int32_t> reductionDimensions;
-  /// Product of all contracting dimension extents.
-  int64_t reductionExtent;
   /// Intermediate shape produced by the reduction op before broadcast/reshape
   /// (contracting dimensions collapsed to extent 1).
   SmallVector<int64_t> rawResultShape;
@@ -771,12 +821,6 @@ planReductionTile(Operation *op, LayoutSourceAttrInterface requested,
        dimension < inputTileShape.size(); ++dimension) {
     reductionDimensions.push_back(static_cast<int32_t>(dimension));
   }
-  int64_t reductionExtent = 1;
-  for (int64_t extent : reductionShape) {
-    if (llvm::MulOverflow(reductionExtent, extent, reductionExtent)) {
-      return op->emitError("reduction extent overflows the index range");
-    }
-  }
   SmallVector<int64_t> rawResultShape(inputTileShape);
   std::fill(rawResultShape.end() - reductionShape.size(), rawResultShape.end(),
             1);
@@ -788,13 +832,10 @@ planReductionTile(Operation *op, LayoutSourceAttrInterface requested,
                                          : inputTileShape[inputDimension++]);
   }
 
-  return ReductionTilePlan{std::move(inputTileShape),
-                           std::move(inputDimensions),
-                           std::move(operandLayouts),
-                           std::move(reductionDimensions),
-                           reductionExtent,
-                           std::move(rawResultShape),
-                           std::move(unbroadcastShape)};
+  return ReductionTilePlan{
+      std::move(inputTileShape), std::move(inputDimensions),
+      std::move(operandLayouts), std::move(reductionDimensions),
+      std::move(rawResultShape), std::move(unbroadcastShape)};
 }
 
 /// Tile geometry and coordinate mapping for one matrix-multiply operand (LHS or RHS).
@@ -1073,6 +1114,33 @@ public:
     return std::nullopt;
   }
 
+  /// Find a layout other than `layout` in which a tile of `source` is cached
+  /// and that `layout` permutes. Returns the cached layout and the
+  /// `nv_tensor_ir.transpose` permutation from it to `layout`, or std::nullopt
+  /// when no such layout is cached or `source` has a tile in `layout` itself.
+  std::optional<std::pair<LayoutSourceAttrInterface, SmallVector<int64_t>>>
+  lookupPermutedLayout(Value source, LayoutSourceAttrInterface layout) const {
+    std::optional<std::pair<LayoutSourceAttrInterface, SmallVector<int64_t>>>
+        found;
+    for (const Entry &entry : entries) {
+      if (entry.source != source) {
+        continue;
+      }
+      if (entry.layout == layout) {
+        return std::nullopt;
+      }
+      auto entryLayout = dyn_cast<LayoutSourceAttrInterface>(entry.layout);
+      if (found || !entryLayout) {
+        continue;
+      }
+      auto permutation = findLayoutPermutation(entryLayout, layout);
+      if (succeeded(permutation)) {
+        found.emplace(entryLayout, std::move(*permutation));
+      }
+    }
+    return found;
+  }
+
   void insert(Value source, Attribute layout, ArrayRef<Value> coordinates,
               ArrayRef<int64_t> tileShape, Value tile) {
     entries.push_back({source, layout, SmallVector<Value>(coordinates),
@@ -1102,12 +1170,14 @@ class TileMaterializer {
 public:
   /// Maps boundary tensors to their input or output buffer metadata. ScanSlice
   /// histories use the output metadata to emit stores inside the carry loop.
-  explicit TileMaterializer(
-      const LayoutPropagationAnalysis &propagation,
-      const llvm::DenseMap<Value, BoundaryAccess> &inputAccesses,
-      const llvm::DenseMap<Value, BoundaryAccess> &outputAccesses)
+  /// Contractions are strip-mined into strips of at most `reductionTileSize`
+  /// elements.
+  TileMaterializer(const LayoutPropagationAnalysis &propagation,
+                   const llvm::DenseMap<Value, BoundaryAccess> &inputAccesses,
+                   const llvm::DenseMap<Value, BoundaryAccess> &outputAccesses,
+                   int64_t reductionTileSize)
       : propagation(propagation), inputAccesses(inputAccesses),
-        outputAccesses(outputAccesses) {}
+        outputAccesses(outputAccesses), reductionTileSize(reductionTileSize) {}
 
   /// Recursively materialize a tile of `value` conforming to `expectedLayout`
   /// at the given `coordinates` with shape `tileShape`.
@@ -1139,6 +1209,18 @@ public:
     if (Value found = reusePermutedTile(computedValues, value, expectedLayout,
                                         coordinates, tileShape, builder)) {
       return found;
+    }
+    MLIR_ASSIGN_OR_RETURN(
+        Value permuted,
+        materializeInCachedLayout(
+            computedValues, value, expectedLayout, coordinates, tileShape,
+            builder,
+            [&](LayoutSourceAttrInterface layout, ArrayRef<Value> cached,
+                ArrayRef<int64_t> shape) {
+              return materialize(value, layout, cached, shape, builder);
+            }));
+    if (permuted) {
+      return permuted;
     }
 
     Operation *op = value.getDefiningOp();
@@ -1283,6 +1365,51 @@ private:
       return {};
     }
     auto [tile, permutation] = *permuted;
+    Value result = tile;
+    if (!isIdentityPermutation(permutation)) {
+      auto type = RankedTensorType::get(
+          tileShape, cast<RankedTensorType>(tile.getType()).getElementType());
+      result =
+          TransposeOp::create(builder, value.getLoc(), type, tile, permutation);
+    }
+    cache.insert(value, layout, coordinates, tileShape, result);
+    return result;
+  }
+
+  /// Inside a contraction strip, materialize a tile of `value` in a layout
+  /// that `cache` already holds for it and that `layout` permutes, then
+  /// transpose it to `layout`. A producer shared with a differently laid out
+  /// consumer is thereby computed strip by strip in its own layout and
+  /// transposed, instead of being loaded through permuted views.
+  /// `materializeIn` materializes `value` in a given layout. Returns a null
+  /// value outside contraction strips, when `cache` holds no permuted layout
+  /// of `value`, or when it holds a tile of `value` in `layout`.
+  FailureOr<Value> materializeInCachedLayout(
+      TileCache &cache, Value value, LayoutSourceAttrInterface layout,
+      ArrayRef<Value> coordinates, ArrayRef<int64_t> tileShape,
+      OpBuilder &builder,
+      function_ref<FailureOr<Value>(LayoutSourceAttrInterface, ArrayRef<Value>,
+                                    ArrayRef<int64_t>)>
+          materializeIn) {
+    if (!inContractionStrip) {
+      return Value{};
+    }
+    auto permuted = cache.lookupPermutedLayout(value, layout);
+    if (!permuted) {
+      return Value{};
+    }
+    auto [cachedLayout, permutation] = *permuted;
+    // Dimension i of the requested tile is dimension permutation[i] of the
+    // tile in the cached layout.
+    SmallVector<Value> cachedCoordinates(coordinates.size());
+    SmallVector<int64_t> cachedShape(tileShape.size());
+    for (auto [dimension, cachedDimension] : llvm::enumerate(permutation)) {
+      cachedCoordinates[cachedDimension] = coordinates[dimension];
+      cachedShape[cachedDimension] = tileShape[dimension];
+    }
+    MLIR_ASSIGN_OR_RETURN(
+        Value tile,
+        materializeIn(cachedLayout, cachedCoordinates, cachedShape));
     Value result = tile;
     if (!isIdentityPermutation(permutation)) {
       auto type = RankedTensorType::get(
@@ -1502,12 +1629,6 @@ private:
       removeAnalysisAttrs(clone);
       clone->getResult(0).setType(
           RankedTensorType::get(resultShape, type.getElementType()));
-      if (isa<ReduceOp>(clone)) {
-        // The recurrence already supplies a complete reduction tile. Splitting
-        // its producer would incorrectly try to retile the loop-carried state.
-        clone->setAttr("nv_tensor_ir.scan_slice_reduction",
-                       builder.getUnitAttr());
-      }
     }
     auto yield = scanSlice.getBodyTerminator();
     for (Value value : yield.getOperands()) {
@@ -1711,6 +1832,18 @@ private:
                                         coordinates, tileShape, builder)) {
       return found;
     }
+    MLIR_ASSIGN_OR_RETURN(
+        Value permuted,
+        materializeInCachedLayout(
+            loadedValues, input.getResult(), source, coordinates, tileShape,
+            builder,
+            [&](LayoutSourceAttrInterface layout, ArrayRef<Value> cached,
+                ArrayRef<int64_t> shape) {
+              return loadSource(input, layout, cached, shape, builder);
+            }));
+    if (permuted) {
+      return permuted;
+    }
     if (source.getShape().size() != tileShape.size()) {
       return input.emitError()
              << "iteration-space source rank " << source.getShape().size()
@@ -1846,13 +1979,18 @@ private:
 
   /// Materialize a tiled reduction (ReduceOp or ReduceUDOp).
   ///
-  /// Materializes operand tiles with trailing contracting dimensions at the
-  /// full reduction extent. Clones the reduction op with updated reduction
-  /// dimensions and records `nv_tensor_ir.reduction_extent`. Reshapes and
-  /// broadcasts the result tile if needed to match the requested outputTileShape.
-  ///
-  /// Note: Contracting dimensions remain coarse here; strip-mining them into
-  /// accumulation loops is handled by the subsequent TileReductionsPass.
+  /// Operand tiles hold the non-reduced output dimensions followed by the
+  /// contracting dimensions. A contracting extent larger than its strip from
+  /// calculateReductionTileShape is strip-mined: the operands are
+  /// materialized one strip at a time inside an scf.for nest, carried
+  /// accumulators combine the strips, and the reduction reduces the
+  /// accumulated strip. Strip elements past a contracting extent are neutral,
+  /// by load padding when the operand chain preserves it and by an explicit
+  /// mask otherwise. A reduction whose operands contain another contraction
+  /// keeps its contracting dimensions whole, so that the inner contraction is
+  /// not repeated for each outer strip. A built-in reduction is an add, mul,
+  /// max, or min reduction, since tir-expand-ops rewrites the other modes.
+  /// The result is reshaped and broadcast to the requested output tile.
   FailureOr<Value> materializeReduction(Value requestedResult,
                                         LayoutSourceAttrInterface layout,
                                         ArrayRef<Value> coordinates,
@@ -1865,51 +2003,164 @@ private:
     MLIR_ASSIGN_OR_RETURN(
         ReductionTilePlan plan,
         planReductionTile(op, layout, outputTileShape, propagation));
-    SmallVector<Value> inputCoordinates;
-    for (size_t dimension : plan.inputDimensions) {
-      inputCoordinates.push_back(coordinates[dimension]);
+    Location loc = op->getLoc();
+    size_t parallelRank = plan.inputDimensions.size();
+    auto reductionShape = ArrayRef(plan.inputShape).drop_front(parallelRank);
+    SmallVector<int64_t> contractingDimensions(plan.reductionDimensions.begin(),
+                                               plan.reductionDimensions.end());
+    SmallVector<int64_t> strips =
+        calculateReductionTileShape(reductionShape, reductionTileSize);
+    if (llvm::any_of(op->getOperands(), [](Value operand) {
+          return hasNestedContraction(operand);
+        })) {
+      strips.assign(reductionShape.begin(), reductionShape.end());
     }
-    for (size_t dimension = plan.inputDimensions.size();
-         dimension < plan.inputShape.size(); ++dimension) {
-      Value zero = arith::ConstantIndexOp::create(builder, op->getLoc(), 0);
-      inputCoordinates.push_back(zero);
+    SmallVector<int64_t> tileShape(plan.inputShape.begin(),
+                                   plan.inputShape.begin() + parallelRank);
+    llvm::append_range(tileShape, strips);
+
+    auto reduce = dyn_cast<ReduceOp>(op);
+    auto userDefined = dyn_cast<ReduceUDOp>(op);
+    bool stripMined = strips != reductionShape;
+    SmallVector<Attribute> identities;
+    SmallVector<Value> initial;
+    if (stripMined) {
+      if (reduce) {
+        Type elementType = reduce.getInput().getType().getElementType();
+        identities.push_back(getReductionIdentity(
+            builder, reduce.getReductionMode(), elementType));
+        if (!identities.back()) {
+          return reduce.emitError(
+              "unsupported reduction mode for strip mining");
+        }
+      } else {
+        if (userDefined.getIdentity().size() != userDefined.getNumOperands()) {
+          return userDefined.emitError(
+              "user-defined reduction requires one identity per input");
+        }
+        llvm::append_range(identities, userDefined.getIdentity());
+      }
+      for (auto [operand, identity] :
+           llvm::zip_equal(op->getOperands(), identities)) {
+        Type elementType =
+            cast<RankedTensorType>(operand.getType()).getElementType();
+        initial.push_back(createSplatConstant(
+            builder, loc, RankedTensorType::get(tileShape, elementType),
+            identity));
+      }
+    }
+    ContractionLoopNest nest = createContractionLoopNest(
+        builder, loc, reductionShape, strips, initial);
+
+    // Materialize the operand strips inside the innermost loop. Tiles created
+    // there must not be reused outside it.
+    SmallVector<Value> tiles;
+    {
+      std::unique_ptr<CacheScope> scope;
+      if (!nest.loops.empty()) {
+        scope = std::make_unique<CacheScope>(*this, /*contractionStrip=*/true);
+      }
+      SmallVector<Value> operandCoordinates;
+      for (size_t dimension : plan.inputDimensions) {
+        operandCoordinates.push_back(coordinates[dimension]);
+      }
+      for (Value coordinate : nest.coordinates) {
+        if (!coordinate) {
+          coordinate = arith::ConstantIndexOp::create(builder, loc, 0);
+        }
+        operandCoordinates.push_back(coordinate);
+      }
+      for (auto [operand, operandLayout] :
+           llvm::zip_equal(op->getOperands(), plan.operandLayouts)) {
+        MLIR_ASSIGN_OR_RETURN(Value tile, materialize(operand, operandLayout,
+                                                      operandCoordinates,
+                                                      tileShape, builder));
+        tiles.push_back(tile);
+      }
     }
 
-    IRMapping mapping;
-    for (auto [index, operand] : llvm::enumerate(op->getOperands())) {
-      MLIR_ASSIGN_OR_RETURN(Value tiledOperand,
-                            materialize(operand, plan.operandLayouts[index],
-                                        inputCoordinates, plan.inputShape,
-                                        builder));
-      mapping.map(operand, tiledOperand);
+    if (stripMined) {
+      TilePaddingAttr padding =
+          reduce ? getReductionLoadPadding(builder, reduce.getReductionMode(),
+                                           identities.front(), tiles.front(),
+                                           contractingDimensions)
+                 : getReductionLoadPadding(builder, userDefined, tiles,
+                                           contractingDimensions);
+      if (padding) {
+        for (Value tile : tiles) {
+          LoadOp load = getPaddableLoad(tile, contractingDimensions, padding);
+          load.setPaddingAttr(padding);
+        }
+      } else {
+        Value contractionMask = createContractionMask(
+            builder, loc, reductionShape, strips, nest.coordinates);
+        Value mask = expandContractionMask(builder, loc, contractionMask,
+                                           contractingDimensions, tileShape);
+        for (auto [tile, identity] : llvm::zip_equal(tiles, identities)) {
+          tile = applyPaddingMask(builder, loc, tile, mask, identity);
+        }
+      }
     }
 
-    Operation *clone = builder.clone(*op, mapping);
-    removeAnalysisAttrs(clone);
-    // Reduction axes follow the non-reduced output axes in the input tile.
-    if (auto reduce = dyn_cast<ReduceOp>(clone)) {
-      reduce.setDimensions(plan.reductionDimensions);
+    SmallVector<Value> inputs = tiles;
+    if (!nest.loops.empty()) {
+      SmallVector<Value> combined;
+      if (reduce) {
+        Value step =
+            createAccumulatorStep(builder, loc, reduce.getReductionMode(),
+                                  nest.carried.front(), tiles.front());
+        combined.push_back(step);
+      } else {
+        MLIR_ASSIGN_OR_RETURN(combined,
+                              liftReductionBody(userDefined, nest.carried,
+                                                tiles, tileShape, builder));
+      }
+      setContractionLoopYields(nest.loops, combined);
+      builder.setInsertionPointAfter(nest.loops.front());
+      inputs.assign(nest.loops.front().getResults().begin(),
+                    nest.loops.front().getResults().end());
+    }
+
+    SmallVector<Value> results;
+    bool degenerate =
+        !nest.loops.empty() &&
+        llvm::all_of(strips, [](int64_t extent) { return extent == 1; });
+    if (reduce && degenerate) {
+      // Every strip has one element per contracting dimension, so the loops
+      // have already reduced the accumulated tile, whose shape is the raw
+      // result shape.
+      results.push_back(inputs.front());
     } else {
-      cast<ReduceUDOp>(clone).setDimensions(plan.reductionDimensions);
+      IRMapping mapping;
+      mapping.map(op->getOperands(), inputs);
+      Operation *clone = builder.clone(*op, mapping);
+      removeAnalysisAttrs(clone);
+      // Reduction axes follow the non-reduced output axes in the input tile.
+      if (auto clonedReduce = dyn_cast<ReduceOp>(clone)) {
+        clonedReduce.setDimensions(plan.reductionDimensions);
+      } else {
+        cast<ReduceUDOp>(clone).setDimensions(plan.reductionDimensions);
+      }
+      for (auto [original, cloned] :
+           llvm::zip(op->getResults(), clone->getResults())) {
+        Type elementType =
+            cast<RankedTensorType>(original.getType()).getElementType();
+        cloned.setType(RankedTensorType::get(plan.rawResultShape, elementType));
+        results.push_back(cloned);
+      }
     }
-    clone->setAttr("nv_tensor_ir.reduction_extent",
-                   builder.getI64IntegerAttr(plan.reductionExtent));
-
-    for (auto [original, cloned] :
-         llvm::zip(op->getResults(), clone->getResults())) {
+    for (auto [original, result] : llvm::zip(op->getResults(), results)) {
       Type elementType =
           cast<RankedTensorType>(original.getType()).getElementType();
-      cloned.setType(RankedTensorType::get(plan.rawResultShape, elementType));
-      Value result = cloned;
       if (plan.rawResultShape != plan.unbroadcastShape) {
         result = ReshapeOp::create(
-            builder, op->getLoc(),
+            builder, loc,
             RankedTensorType::get(plan.unbroadcastShape, elementType), result);
       }
       if (plan.unbroadcastShape != outputTileShape) {
         result = BroadcastOp::create(
-            builder, op->getLoc(),
-            RankedTensorType::get(outputTileShape, elementType), result);
+            builder, loc, RankedTensorType::get(outputTileShape, elementType),
+            result);
       }
       computedValues.insert(original, layout, coordinates, outputTileShape,
                             result);
@@ -1918,13 +2169,47 @@ private:
                                  outputTileShape);
   }
 
+  /// Return the offset of the first M (`isLeft`) or N row of a triangular
+  /// matmul output tile and the number of rows it spans.
+  std::pair<Value, int64_t>
+  getTriangularTileInterval(const MatmulTilePlan &plan,
+                            ArrayRef<Value> coordinates,
+                            ArrayRef<int64_t> outputTileShape, bool isLeft,
+                            OpBuilder &builder, Location loc) {
+    // Matmul layout strides encode [batch, M, N, K]. Recover the logical M or
+    // N interval independently of storage order.
+    Value tileOffset = arith::ConstantIndexOp::create(builder, loc, 0);
+    int64_t span = 1;
+    int64_t axisStride =
+        isLeft ? plan.layout.getN() * plan.layout.getK() : plan.layout.getK();
+    int64_t nextAxisStride =
+        axisStride * (isLeft ? plan.layout.getM() : plan.layout.getN());
+    auto view = plan.layout.getCuteLayout();
+    for (size_t dim = 0; dim < coordinates.size(); ++dim) {
+      int64_t stride = tcg::get(view, dim).stride().as_int();
+      if (stride < axisStride || stride >= nextAxisStride) {
+        continue;
+      }
+      int64_t axisScale = stride / axisStride;
+      Value scale = arith::ConstantIndexOp::create(
+          builder, loc, outputTileShape[dim] * axisScale);
+      Value offset =
+          arith::MulIOp::create(builder, loc, coordinates[dim], scale);
+      tileOffset = arith::AddIOp::create(builder, loc, tileOffset, offset);
+      span += (outputTileShape[dim] - 1) * axisScale;
+    }
+    return {tileOffset, span};
+  }
+
   /// Materialize a tiled matrix multiplication (MatmulOp).
   ///
-  /// Materializes LHS and RHS operand tiles, reshapes them to canonical MMA
-  /// layout ([B, M, K] and [B, K, N]), and emits a tiled MatmulOp annotated
-  /// with formation metadata attributes (contraction shape, source shapes,
-  /// contracting dimensions). Applies reshape, transposition (permutation),
-  /// and broadcasting to reconstruct the expected output tile shape.
+  /// Materializes LHS and RHS operand tiles, reshapes them to the canonical
+  /// MMA layout ([B, M, K] and [B, K, N]), and emits a tiled MatmulOp. A
+  /// contracting extent larger than its strip is strip-mined: the operand
+  /// strips are materialized inside an scf.for nest and accumulated through
+  /// the MatmulOp accumulator. A triangular operand restricts the strip range
+  /// to the strips that intersect its nonzero triangle. Reshape, transpose,
+  /// and broadcast reconstruct the requested output tile.
   FailureOr<Value> materializeMatmul(MatmulOp matmul,
                                      LayoutSourceAttrInterface layout,
                                      ArrayRef<Value> coordinates,
@@ -1936,49 +2221,7 @@ private:
     }
     MLIR_ASSIGN_OR_RETURN(MatmulTilePlan plan,
                           planMatmulTile(matmul, layout, outputTileShape));
-    auto buildOperandTile =
-        [&](Value operand, LayoutSourceAttrInterface layout,
-            const MatmulOperandTilePlan &operandPlan) -> FailureOr<Value> {
-      SmallVector<Value> operandCoordinates;
-      for (int64_t dimension : operandPlan.coordinateDimensions) {
-        if (dimension < 0) {
-          Value zero =
-              arith::ConstantIndexOp::create(builder, matmul.getLoc(), 0);
-          operandCoordinates.push_back(zero);
-        } else {
-          operandCoordinates.push_back(coordinates[dimension]);
-        }
-      }
-      return materialize(operand, layout, operandCoordinates, operandPlan.shape,
-                         builder);
-    };
-    MLIR_ASSIGN_OR_RETURN(
-        Value lhs,
-        buildOperandTile(matmul.getA(), plan.layout.getLhs(), plan.lhs));
-    MLIR_ASSIGN_OR_RETURN(
-        Value rhs,
-        buildOperandTile(matmul.getB(), plan.layout.getRhs(), plan.rhs));
-
-    auto reshapeInput = [&](Value input,
-                            ArrayRef<int64_t> targetShape) -> Value {
-      auto inputType = cast<RankedTensorType>(input.getType());
-      if (inputType.getShape() == targetShape) {
-        return input;
-      }
-      auto reshape = ReshapeOp::create(
-          builder, matmul.getLoc(),
-          RankedTensorType::get(targetShape, inputType.getElementType()),
-          input);
-      reshape->setAttr("nv_tensor_ir.matmul_input_reshape",
-                       builder.getUnitAttr());
-      return reshape.getResult();
-    };
-    lhs = reshapeInput(lhs, plan.mmaLhsShape);
-    rhs = reshapeInput(rhs, plan.mmaRhsShape);
-
-    Type elementType = matmul.getType().getElementType();
-    auto mmaResultType =
-        RankedTensorType::get(plan.mmaOutputShape, elementType);
+    Location loc = matmul.getLoc();
     bool hasLeftTriangle = matmul.getLeftTriangle().has_value();
     bool hasRightTriangle = matmul.getRightTriangle().has_value();
     if ((hasLeftTriangle || hasRightTriangle) &&
@@ -1987,61 +2230,175 @@ private:
              << (hasLeftTriangle ? "left_triangle" : "right_triangle")
              << " requires an unfragmented K dimension";
     }
-    auto attachTileInfo = [&](Value input, bool isLeft) -> Value {
-      // Matmul layout strides encode [batch, M, N, K]. Recover the
-      // logical M or N interval independently of storage order.
-      Location loc = matmul.getLoc();
-      Value tileOffset = arith::ConstantIndexOp::create(builder, loc, 0);
-      int64_t span = 1;
-      int64_t axisStride =
-          isLeft ? plan.layout.getN() * plan.layout.getK() : plan.layout.getK();
-      int64_t nextAxisStride =
-          axisStride * (isLeft ? plan.layout.getM() : plan.layout.getN());
-      auto view = plan.layout.getCuteLayout();
-      for (size_t dim = 0; dim < coordinates.size(); ++dim) {
-        int64_t stride = tcg::get(view, dim).stride().as_int();
-        if (stride < axisStride || stride >= nextAxisStride) {
+    ArrayRef<int64_t> contractionShape = plan.contractionShape;
+    SmallVector<int64_t> strips =
+        calculateReductionTileShape(contractionShape, reductionTileSize);
+    bool stripMined = strips != contractionShape;
+
+    Type elementType = matmul.getType().getElementType();
+    auto mmaResultType =
+        RankedTensorType::get(plan.mmaOutputShape, elementType);
+    SmallVector<Value> initial;
+    Value lowerBound;
+    Value upperBound;
+    if (stripMined) {
+      Attribute zero = elementType.isFloat()
+                           ? Attribute(builder.getFloatAttr(elementType, 0.0))
+                           : Attribute(builder.getIntegerAttr(elementType, 0));
+      initial.push_back(createSplatConstant(builder, loc, mmaResultType, zero));
+      if (hasLeftTriangle || hasRightTriangle) {
+        Value stripK =
+            arith::ConstantIndexOp::create(builder, loc, strips.front());
+        Value countK = arith::ConstantIndexOp::create(
+            builder, loc,
+            llvm::divideCeil(contractionShape.front(), strips.front()));
+        lowerBound = arith::ConstantIndexOp::create(builder, loc, 0);
+        upperBound = countK;
+        bool hasLowerBound = false;
+        auto restrictBounds = [&](bool isLeft, bool restrictLower) {
+          auto [offset, span] = getTriangularTileInterval(
+              plan, coordinates, outputTileShape, isLeft, builder, loc);
+          if (restrictLower) {
+            Value firstK = arith::DivUIOp::create(builder, loc, offset, stripK);
+            Value begin = arith::MinUIOp::create(builder, loc, firstK, countK);
+            lowerBound =
+                hasLowerBound
+                    ? arith::MaxUIOp::create(builder, loc, lowerBound, begin)
+                    : begin;
+            hasLowerBound = true;
+          } else {
+            Value spanValue =
+                arith::ConstantIndexOp::create(builder, loc, span);
+            Value end = arith::AddIOp::create(builder, loc, offset, spanValue);
+            Value endK = arith::CeilDivUIOp::create(builder, loc, end, stripK);
+            upperBound = arith::MinUIOp::create(builder, loc, endK, upperBound);
+          }
+        };
+        if (hasLeftTriangle) {
+          restrictBounds(/*isLeft=*/true,
+                         matmul.getLeftTriangle() == Triangle::Upper);
+        }
+        if (hasRightTriangle) {
+          restrictBounds(/*isLeft=*/false,
+                         matmul.getRightTriangle() == Triangle::Lower);
+        }
+        // Opposing triangular bounds can have an empty intersection. Emit a
+        // zero-trip loop with equal bounds, preserving its zero accumulator.
+        if (hasLeftTriangle && hasRightTriangle) {
+          lowerBound =
+              arith::MinUIOp::create(builder, loc, lowerBound, upperBound);
+        }
+      }
+    }
+    ContractionLoopNest nest =
+        createContractionLoopNest(builder, loc, contractionShape, strips,
+                                  initial, lowerBound, upperBound);
+
+    // Materialize the operand strips inside the innermost loop. Tiles created
+    // there must not be reused outside it.
+    std::unique_ptr<CacheScope> scope;
+    if (!nest.loops.empty()) {
+      scope = std::make_unique<CacheScope>(*this, /*contractionStrip=*/true);
+    }
+    auto buildOperandTile =
+        [&](Value operand, LayoutSourceAttrInterface operandLayout,
+            const MatmulOperandTilePlan &operandPlan) -> FailureOr<Value> {
+      SmallVector<Value> operandCoordinates;
+      for (int64_t dimension : operandPlan.coordinateDimensions) {
+        if (dimension >= 0) {
+          operandCoordinates.push_back(coordinates[dimension]);
           continue;
         }
-        int64_t axisScale = stride / axisStride;
-        Value scale = arith::ConstantIndexOp::create(
-            builder, loc, outputTileShape[dim] * axisScale);
-        Value offset =
-            arith::MulIOp::create(builder, loc, coordinates[dim], scale);
-        tileOffset = arith::AddIOp::create(builder, loc, tileOffset, offset);
-        span += (outputTileShape[dim] - 1) * axisScale;
+        Value zero = arith::ConstantIndexOp::create(builder, loc, 0);
+        operandCoordinates.push_back(zero);
       }
-      return TrmmTileInfoOp::create(builder, loc, input.getType(), input,
-                                    tileOffset,
-                                    builder.getI64IntegerAttr(span));
+      SmallVector<int64_t> shape(operandPlan.shape);
+      for (auto [index, dimension] :
+           llvm::enumerate(operandPlan.contractingDimensions)) {
+        shape[dimension] = strips[index];
+        if (Value coordinate = nest.coordinates[index]) {
+          operandCoordinates[dimension] = coordinate;
+        }
+      }
+      return materialize(operand, operandLayout, operandCoordinates, shape,
+                         builder);
     };
-    if (hasLeftTriangle) {
-      lhs = attachTileInfo(lhs, /*isLeft=*/true);
+    MLIR_ASSIGN_OR_RETURN(
+        Value lhs,
+        buildOperandTile(matmul.getA(), plan.layout.getLhs(), plan.lhs));
+    MLIR_ASSIGN_OR_RETURN(
+        Value rhs,
+        buildOperandTile(matmul.getB(), plan.layout.getRhs(), plan.rhs));
+    if (stripMined) {
+      // Strip elements past K must be zero: pad the operand load when its
+      // chain preserves zeros, and mask the strip otherwise.
+      auto zeroPadding =
+          TilePaddingAttr::get(builder.getContext(), TilePadding::Zero);
+      LoadOp lhsLoad =
+          getPaddableLoad(lhs, plan.lhs.contractingDimensions, zeroPadding);
+      LoadOp rhsLoad =
+          getPaddableLoad(rhs, plan.rhs.contractingDimensions, zeroPadding);
+      Value contractionMask;
+      if (!lhsLoad || !rhsLoad) {
+        contractionMask = createContractionMask(builder, loc, contractionShape,
+                                                strips, nest.coordinates);
+      }
+      auto neutralize = [&](Value tile, LoadOp load,
+                            ArrayRef<int64_t> contractingDimensions) -> Value {
+        if (load) {
+          load.setPaddingAttr(zeroPadding);
+          return tile;
+        }
+        auto tileType = cast<RankedTensorType>(tile.getType());
+        Value mask =
+            expandContractionMask(builder, loc, contractionMask,
+                                  contractingDimensions, tileType.getShape());
+        Type tileElementType = tileType.getElementType();
+        Attribute zero =
+            tileElementType.isFloat()
+                ? Attribute(builder.getFloatAttr(tileElementType, 0.0))
+                : Attribute(builder.getIntegerAttr(tileElementType, 0));
+        return applyPaddingMask(builder, loc, tile, mask, zero);
+      };
+      lhs = neutralize(lhs, lhsLoad, plan.lhs.contractingDimensions);
+      rhs = neutralize(rhs, rhsLoad, plan.rhs.contractingDimensions);
     }
-    if (hasRightTriangle) {
-      rhs = attachTileInfo(rhs, /*isLeft=*/false);
-    }
-    auto tiledMatmul = MatmulOp::create(
-        builder, matmul.getLoc(), mmaResultType, lhs, rhs, Value{},
-        matmul.getLeftTriangleAttr(), matmul.getRightTriangleAttr(),
-        matmul.getInputPrecisionAttr());
-    tiledMatmul->setAttr("nv_tensor_ir.contraction_shape",
-                         builder.getDenseI64ArrayAttr(plan.contractionShape));
-    tiledMatmul->setAttr("nv_tensor_ir.lhs_source_shape",
-                         builder.getDenseI64ArrayAttr(plan.lhs.shape));
-    tiledMatmul->setAttr("nv_tensor_ir.rhs_source_shape",
-                         builder.getDenseI64ArrayAttr(plan.rhs.shape));
-    tiledMatmul->setAttr(
-        "nv_tensor_ir.lhs_contracting_dimensions",
-        builder.getDenseI64ArrayAttr(plan.lhs.contractingDimensions));
-    tiledMatmul->setAttr(
-        "nv_tensor_ir.rhs_contracting_dimensions",
-        builder.getDenseI64ArrayAttr(plan.rhs.contractingDimensions));
 
-    Value result = tiledMatmul;
+    int64_t stripK = llvm::product_of(strips);
+    SmallVector<int64_t> lhsShape(plan.mmaLhsShape);
+    SmallVector<int64_t> rhsShape(plan.mmaRhsShape);
+    lhsShape.back() = stripK;
+    rhsShape[rhsShape.size() - 2] = stripK;
+    auto reshapeInput = [&](Value input,
+                            ArrayRef<int64_t> targetShape) -> Value {
+      auto inputType = cast<RankedTensorType>(input.getType());
+      if (inputType.getShape() == targetShape) {
+        return input;
+      }
+      return ReshapeOp::create(
+                 builder, loc,
+                 RankedTensorType::get(targetShape, inputType.getElementType()),
+                 input)
+          .getResult();
+    };
+    lhs = reshapeInput(lhs, lhsShape);
+    rhs = reshapeInput(rhs, rhsShape);
+
+    Value accumulator = nest.loops.empty() ? Value{} : nest.carried.front();
+    Value result = MatmulOp::create(builder, loc, mmaResultType, lhs, rhs,
+                                    accumulator, /*left_triangle=*/nullptr,
+                                    /*right_triangle=*/nullptr,
+                                    matmul.getInputPrecisionAttr());
+    if (!nest.loops.empty()) {
+      setContractionLoopYields(nest.loops, result);
+      scope.reset();
+      builder.setInsertionPointAfter(nest.loops.front());
+      result = nest.loops.front().getResult(0);
+    }
+
     if (plan.normalizedShape != plan.mmaOutputShape) {
       result = ReshapeOp::create(
-          builder, matmul.getLoc(),
+          builder, loc,
           RankedTensorType::get(plan.normalizedShape, elementType), result);
     }
     bool transpose =
@@ -2050,34 +2407,44 @@ private:
         });
     if (transpose) {
       result = TransposeOp::create(
-          builder, matmul.getLoc(),
+          builder, loc,
           RankedTensorType::get(plan.resultTileShape, elementType), result,
           plan.permutation);
     }
     if (plan.resultTileShape != outputTileShape) {
       result = BroadcastOp::create(
-          builder, matmul.getLoc(),
-          RankedTensorType::get(outputTileShape, elementType), result);
+          builder, loc, RankedTensorType::get(outputTileShape, elementType),
+          result);
     }
     computedValues.insert(matmul.getResult(), layout, coordinates,
                           outputTileShape, result);
     return result;
   }
 
+  /// Isolates the tiles materialized inside a region. A contraction strip
+  /// scope also enables materializeInCachedLayout for everything materialized
+  /// inside it.
   struct CacheScope {
-    explicit CacheScope(TileMaterializer &materializer)
+    explicit CacheScope(TileMaterializer &materializer,
+                        bool contractionStrip = false)
         : computed(materializer.computedValues),
           loaded(materializer.loadedValues),
-          scalars(materializer.computedScalars) {}
+          scalars(materializer.computedScalars),
+          strip(materializer.inContractionStrip,
+                materializer.inContractionStrip || contractionStrip) {}
 
     TileCache::Scope computed;
     TileCache::Scope loaded;
     llvm::ScopedHashTableScope<Value, Value> scalars;
+    llvm::SaveAndRestore<bool> strip;
   };
 
   const LayoutPropagationAnalysis &propagation;
   const llvm::DenseMap<Value, BoundaryAccess> &inputAccesses;
   const llvm::DenseMap<Value, BoundaryAccess> &outputAccesses;
+  int64_t reductionTileSize;
+  /// True while materializing the operands of a strip-mined contraction.
+  bool inContractionStrip = false;
   llvm::ScopedHashTable<Value, Value> computedScalars;
   llvm::ScopedHashTableScope<Value, Value> scalarScope{computedScalars};
   TileCache computedValues;
@@ -2159,7 +2526,8 @@ getLayoutBoundary(func::FuncOp function,
 ///    from each output, and emit tiled StoreOps.
 /// 6. Cleanup: Erase the bufferization bridges and dead untiled computation,
 ///    and remove compiler analysis attributes.
-static LogicalResult formGrid(func::FuncOp function) {
+static LogicalResult formGrid(func::FuncOp function,
+                              int64_t reductionTileSize) {
   if (!function->hasAttr(TensorIRDialect::getBufferizedProgramAttrName())) {
     return success();
   }
@@ -2330,7 +2698,7 @@ static LogicalResult formGrid(func::FuncOp function) {
         SmallVector<Value> coordinates =
             delinearize(builder, loc, bodyArguments.front(), tileCounts);
         TileMaterializer materializer(*propagation, inputAccesses,
-                                      outputAccessByValue);
+                                      outputAccessByValue, reductionTileSize);
 
         // Recursively materialize the tiled compute graph backward from each
         // output.
@@ -2370,7 +2738,15 @@ static LogicalResult formGrid(func::FuncOp function) {
 struct FormGridPass : public impl::FormGridPassBase<FormGridPass> {
   using FormGridPassBase::FormGridPassBase;
   void runOnOperation() override {
-    if (failed(formGrid(getOperation()))) {
+    if (reduction_tile_size < 1 ||
+        !llvm::isPowerOf2_64(static_cast<uint64_t>(reduction_tile_size))) {
+      getOperation().emitError()
+          << "reduction-tile-size must be a positive power of two, got "
+          << static_cast<int64_t>(reduction_tile_size);
+      signalPassFailure();
+      return;
+    }
+    if (failed(formGrid(getOperation(), reduction_tile_size))) {
       signalPassFailure();
       return;
     }

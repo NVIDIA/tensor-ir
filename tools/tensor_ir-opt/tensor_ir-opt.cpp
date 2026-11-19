@@ -63,11 +63,11 @@ void registerTestLoweringPipelines() {
   // layout-propagation analyses on demand:
   // 1. TileAnalyzer: Analyzes the iteration spaces and adds tile candidates
   // 2. TileSelection: Selects tile configuration based on a heuristic
-  // 3. FormGridPass: Back-propagates iteration-space layouts and forms the
-  //    flattened destination-passing tiled grid
-  // 4. TileReductionsPass: Materializes contraction/persistence loops
-  // 5. OutlineKernelPass: Outlines the mapped forall body
-  // 6. TensorToCudaTileConversion: Converts the explicit program to CudaTile
+  // 3. FormGridPass: Back-propagates iteration-space layouts, forms the
+  //    flattened destination-passing tiled grid, and materializes
+  //    contraction loops
+  // 4. OutlineKernelPass: Outlines the mapped forall body
+  // 5. TensorToCudaTileConversion: Converts the explicit program to CudaTile
   registerCheckedPipeline<LayoutPropagationPipelineOptions>(
       "layout-propagation-pipeline",
       "Pipeline to convert TensorIR to CudaTile using layout propagation",

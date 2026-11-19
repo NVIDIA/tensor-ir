@@ -20,7 +20,7 @@
 // RUN:   | FileCheck %s --check-prefix=CAPPED
 
 // RUN: tensor_ir-opt %t/fp4-broadcast.mlir -discover-iteration-space-info \
-// RUN:   -convert-tensor-to-cuda-tile="tile-size=16,8" \
+// RUN:   -convert-tensor-to-cuda-tile="tile-size=16,8" -cse \
 // RUN:   | FileCheck %s --check-prefix=FP4 --implicit-check-not=unrealized_conversion_cast
 // RUN: tensor_ir-opt %t/fp4-broadcast.mlir \
 // RUN:   -layout-propagation-pipeline="tile-size=16,8" \
@@ -184,8 +184,7 @@ nv_tensor_ir.graph @persistent_small(%a: tensor<2x2xf32>)
 // CAPPED-LABEL: entry @capped_reduction
 // CAPPED: %[[INPUT:.+]], %{{.+}} = load_view_tko {{.*}} -> tile<2x2xf32>, token
 // CAPPED: %[[REDUCE:.+]] = reduce %[[INPUT]] dim=1 {{.*}} : tile<2x2xf32> -> tile<2xf32>
-// CAPPED: %[[RESHAPE:.+]] = reshape %[[REDUCE]] : tile<2xf32> -> tile<2x1xf32>
-// CAPPED: store_view_tko weak %[[RESHAPE]], {{.*}} : tile<2x1xf32>,
+// CAPPED: store_view_tko weak %[[REDUCE]], {{.*}} : tile<2xf32>, partition_view<tile=(2), tensor_view<2xf32, strides=[1]>>
 nv_tensor_ir.graph @capped_reduction(%input: tensor<2x2xf32>)
     -> tensor<2x1xf32> {
   %result = reduce(%input) <dimensions = [1], reduction_mode = <add>>
@@ -195,13 +194,18 @@ nv_tensor_ir.graph @capped_reduction(%input: tensor<2x2xf32>)
 
 //--- fp4-broadcast.mlir
 
+// The unit dimension is omitted from the view, so its unit stride does not
+// compete with the FP4 packing dimension.
 // FP4-LABEL: entry @fp4_broadcast
 // FP4-SAME: tile<ptr<f4E2M1FN>>
-// FP4: %[[INPUT:.*]], %{{.*}} = load_view_tko {{.*}} -> tile<16x1xf4E2M1FN>, token
+// FP4: %[[VIEW:.*]] = make_tensor_view {{.*}}, shape = [16], strides = [1] : tensor_view<16xf4E2M1FN, strides=[1]>
+// FP4: %[[PARTITION:.*]] = make_partition_view %[[VIEW]]
+// FP4: %[[LOADED:.*]], %{{.*}} = load_view_tko weak %[[PARTITION]][{{.*}} -> tile<16xf4E2M1FN>, token
+// FP4: %[[INPUT:.*]] = reshape %[[LOADED]] : tile<16xf4E2M1FN> -> tile<16x1xf4E2M1FN>
 // FP4: %[[BROADCAST:.*]] = broadcast %[[INPUT]] : tile<16x1xf4E2M1FN> -> tile<16x8xf4E2M1FN>
 // FP4: ftof %[[BROADCAST]] : tile<16x8xf4E2M1FN> -> tile<16x8xf32>
 nv_tensor_ir.graph @fp4_broadcast(
-    %input: tensor<16x1xf4E2M1FN> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 2]>})
+    %input: tensor<16x1xf4E2M1FN> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1]>})
     -> tensor<16x8xf32> {
   %tile = broadcast %input : tensor<16x1xf4E2M1FN> -> tensor<16x8xf4E2M1FN>
   %result = convert %tile : tensor<16x8xf4E2M1FN> -> tensor<16x8xf32>

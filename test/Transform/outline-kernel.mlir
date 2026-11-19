@@ -411,9 +411,10 @@ module @metadata {
 //       OUTLINE: %[[COLUMNS:.*]] = arith.constant 3 : index
 //       OUTLINE: %[[COL:.*]] = arith.remui %[[BLOCK]], %[[COLUMNS]] : index
 //       OUTLINE: %[[ROW:.*]] = arith.divui %[[BLOCK]], %[[COLUMNS]] : index
-//       OUTLINE: %[[VIEW:.*]] = memref.reinterpret_cast %[[INPUT]] to offset: [6], sizes: [1, 9], strides: [{{[0-9]+}}, 4]
-//       OUTLINE: %[[LOAD:.*]] = nv_tensor_ir.load %[[VIEW]] tile_indices [0, %[[COL]]]
-//       OUTLINE: %[[WIDE:.*]] = nv_tensor_ir.broadcast %[[LOAD]]
+//       OUTLINE: %[[VIEW:.*]] = memref.reinterpret_cast %[[INPUT]] to offset: [6], sizes: [9], strides: [4]
+//       OUTLINE: %[[LOAD:.*]] = nv_tensor_ir.load %[[VIEW]] tile_indices [%[[COL]]]
+//       OUTLINE: %[[ROW_TILE:.*]] = nv_tensor_ir.reshape %[[LOAD]]
+//       OUTLINE: %[[WIDE:.*]] = nv_tensor_ir.broadcast %[[ROW_TILE]]
 //       OUTLINE: %[[NEG:.*]] = nv_tensor_ir.neg %[[WIDE]]
 //       OUTLINE: nv_tensor_ir.store %[[NEG]], %[[OUTPUT]] tile_indices [%[[ROW]], %[[COL]]]
 nv_tensor_ir.graph @strided_slice_broadcast(

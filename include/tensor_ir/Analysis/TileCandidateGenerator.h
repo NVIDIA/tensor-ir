@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#ifndef TILE_CANDIDATE_GENERATOR_H
-#define TILE_CANDIDATE_GENERATOR_H
+#ifndef TENSOR_IR_ANALYSIS_TILECANDIDATEGENERATOR_H
+#define TENSOR_IR_ANALYSIS_TILECANDIDATEGENERATOR_H
 
-#include "tensor_ir/Analysis/TileAnalyzer.h"
+#include "tensor_ir/Analysis/GpuArchitecture.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
@@ -14,8 +14,7 @@
 #include <string>
 #include <vector>
 
-namespace mlir {
-namespace nv_tensor_ir {
+namespace mlir::nv_tensor_ir {
 
 /// Generates multiple tile shape candidates using a unified
 /// constraint-based algorithm.
@@ -129,7 +128,6 @@ private:
   int maxCandidates_;
 };
 
-} // namespace nv_tensor_ir
-} // namespace mlir
+} // namespace mlir::nv_tensor_ir
 
-#endif // TILE_CANDIDATE_GENERATOR_H
+#endif // TENSOR_IR_ANALYSIS_TILECANDIDATEGENERATOR_H

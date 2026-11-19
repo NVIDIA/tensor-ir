@@ -138,42 +138,29 @@ Value createConstant(OpBuilder &rewriter, Location loc, ShapedType type,
 Value createConstant(OpBuilder &rewriter, Location loc, ShapedType type,
                      int64_t value);
 
+/// Reshape `tile` to `type`. Returns `tile` itself when it already has `type`,
+/// and the source of a defining reshape whose source has `type`.
+Value createReshape(OpBuilder &builder, Location loc, Value tile,
+                    cuda_tile::TileType type);
+
 /// Get signedness enum value for the given TensorIR integer type.
 cuda_tile::Signedness getSignedness(Type type);
 
-/// Reduction emission helper.
-/// Currently supports only floating-point types.
+/// Emits the add, mul, max, or min reduction that tir-expand-ops leaves for
+/// every built-in reduction mode.
 struct ReductionEmissionHelper {
   ReductionMode mode;
   Type elementType;
 
   /// Get the identity value for the reduction operation.
-  /// - add, amax, avg, norm1, norm2: 0.0 (additive identity)
-  /// - mul, mul_no_zeros: 1.0 (multiplicative identity)
-  /// - max: -infinity (all values are greater)
-  /// - min: +infinity (all values are smaller)
+  /// - add: 0
+  /// - mul: 1
+  /// - max: -infinity, or the minimum integer
+  /// - min: +infinity, or the maximum integer
   Attribute getIdentity(OpBuilder &rewriter);
 
-  /// Build the prologue transformation for a reduction operation.
-  /// - amax, norm1: Takes absolute value.
-  /// - norm2: Squares the value.
-  /// - mul_no_zeros: Replaces zeros with ones.
-  /// - other modes: passthrough.
-  Value buildPrologue(OpBuilder &rewriter, Value inputTile);
-
-  /// Build the reduction transformation for a reduction operation.
-  /// - add, avg, norm1, norm2: Add the value to the accumulator.
-  /// - mul, mul_no_zeros: Multiply the value by the accumulator.
-  /// - max, amax: Select the maximum value.
-  /// - min: Select the minimum value.
+  /// Combine `tile` with `accumulator`.
   Value buildReduction(OpBuilder &rewriter, Value accumulator, Value tile);
-
-  /// Build the epilogue transformation for a reduction operation.
-  /// - norm2: Applies square root (L2 norm).
-  /// - avg: Divides by reduction size for average.
-  /// - other modes: passthrough.
-  Value buildEpilogue(OpBuilder &rewriter, Value outputTile,
-                      int64_t reductionSize);
 };
 
 } // namespace tensor_to_cuda_tile

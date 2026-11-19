@@ -820,11 +820,10 @@ public:
 static Value createReductionIdentity(OpBuilder &builder, Location loc,
                                      Type type, ReductionMode mode) {
   ScalarBuilder scalar(builder, loc);
-  if (mode == ReductionMode::add || mode == ReductionMode::avg ||
-      mode == ReductionMode::norm1 || mode == ReductionMode::norm2) {
+  if (mode == ReductionMode::add) {
     return scalar.constant(type, 0);
   }
-  if (mode == ReductionMode::mul || mode == ReductionMode::mul_no_zeros) {
+  if (mode == ReductionMode::mul) {
     return scalar.constant(type, 1);
   }
   if (auto floatType = dyn_cast<FloatType>(type)) {
@@ -854,21 +853,6 @@ static Value buildReductionScalar(OpBuilder &builder, Location loc,
                                   Value accumulator, Type sourceType) {
   bool isUnsigned = isUnsignedInteger(sourceType);
   ScalarBuilder scalar(builder, loc);
-  if (!isUnsigned &&
-      (mode == ReductionMode::amax || mode == ReductionMode::norm1)) {
-    input = scalar.abs(input);
-  }
-  if (mode == ReductionMode::norm2) {
-    input = scalar.mul(input, input);
-  }
-  if (mode == ReductionMode::mul_no_zeros) {
-    Value zero = scalar.constant(input.getType(), 0);
-    Comparator comparison =
-        isa<FloatType>(input.getType()) ? Comparator::oeq : Comparator::eq;
-    Value isZero = scalar.scmp(comparison, input, zero);
-    Value product = scalar.mul(accumulator, input);
-    return scalar.select(isZero, accumulator, product);
-  }
   if (mode == ReductionMode::mul) {
     return scalar.mul(accumulator, input);
   }
@@ -876,7 +860,7 @@ static Value buildReductionScalar(OpBuilder &builder, Location loc,
     return isUnsigned ? scalar.umin(accumulator, input)
                       : scalar.smin(accumulator, input);
   }
-  if (mode == ReductionMode::max || mode == ReductionMode::amax) {
+  if (mode == ReductionMode::max) {
     return isUnsigned ? scalar.umax(accumulator, input)
                       : scalar.smax(accumulator, input);
   }
@@ -903,6 +887,10 @@ public:
       return rewriter.notifyMatchFailure(
           op, "custom reductions use nv_tensor_ir.reduce_ud");
     }
+    if (builtin && !builtin.isPrimitiveReduction()) {
+      return rewriter.notifyMatchFailure(
+          op, "requires tir-expand-ops to decompose the reduction mode");
+    }
     Type sourceType =
         cast<RankedTensorType>(op->getResult(0).getType()).getElementType();
     if (builtin &&
@@ -910,12 +898,6 @@ public:
          getEvaluationElementType(builtin) != sourceType)) {
       return rewriter.notifyMatchFailure(
           op, "requires tir-expand-ops to materialize the compute type");
-    }
-    if (mode == ReductionMode::norm2 &&
-        !isa<FloatType>(cast<RankedTensorType>(operands.front().getType())
-                            .getElementType())) {
-      return rewriter.notifyMatchFailure(op,
-                                         "norm2 requires floating-point input");
     }
 
     // Refine compatible input shapes to the same static dimensions for Linalg.
@@ -982,34 +964,6 @@ public:
           linalg::YieldOp::create(builder, loc, yielded);
         });
     SmallVector<Value> results(reduce.getResults());
-    if (mode == ReductionMode::norm2 || mode == ReductionMode::avg) {
-      Value divisor;
-      if (mode == ReductionMode::avg) {
-        Value count = arith::ConstantIndexOp::create(rewriter, op.getLoc(), 1);
-        for (int64_t dimension : op.getReductionDims()) {
-          Value extent =
-              getDim(rewriter, op.getLoc(), inputs.front(), dimension);
-          count = arith::MulIOp::create(rewriter, op.getLoc(), count, extent);
-        }
-        ScalarBuilder scalar(rewriter, op.getLoc());
-        divisor = scalar.scast(count, sourceType);
-      }
-      auto resultType = cast<RankedTensorType>(results.front().getType());
-      Value empty = createEmptyTensor(
-          rewriter, op.getLoc(), resultType,
-          tensor::getMixedSizes(rewriter, op.getLoc(), results.front()));
-      results.front() = createParallelGeneric(
-          rewriter, op.getLoc(), ValueRange{results.front()}, empty,
-          [&](OpBuilder &builder, Location loc, ValueRange args) {
-            ScalarBuilder scalar(builder, loc);
-            if (mode == ReductionMode::norm2) {
-              return scalar.sqrt(args.front());
-            }
-            return isUnsignedInteger(sourceType)
-                       ? scalar.udiv(args.front(), divisor)
-                       : scalar.sdiv(args.front(), divisor);
-          });
-    }
     rewriter.replaceOp(op, results);
     return success();
   }

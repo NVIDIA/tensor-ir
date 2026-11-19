@@ -157,7 +157,7 @@ nv_tensor_ir.graph @test_reduce_max_small(
 // CHECK-LABEL: entry @test_reduce_amax_small
 // CHECK: %[[ARG0:.*]], %{{.*}} = load_view_tko {{.*}} -> tile<32x16xf32>
 // CHECK: %[[ABS:.*]] = absf %[[ARG0]]
-// CHECK: %[[REDUCE:.*]] = reduce %[[ABS]] dim=1 identities=[0.000000e+00 : f32]
+// CHECK: %[[REDUCE:.*]] = reduce %[[ABS]] dim=1 identities=[0xFF800000 : f32]
 // CHECK:   (%[[LHS:.*]]: tile<f32>, %[[RHS:.*]]: tile<f32>)
 // CHECK:   %[[RES:.*]] = maxf %[[RHS]], %[[LHS]] propagate_nan
 // CHECK:   yield %[[RES]]
@@ -226,7 +226,7 @@ nv_tensor_ir.graph @test_reduce_add_large(
 // -----
 
 // CHECK-LABEL: entry @test_reduce_avg_large
-// CHECK-DAG: %[[C8192:.*]] = constant <f32: 8.192000e+03> : tile<32x1xf32>
+// CHECK-DAG: %[[C8192:.*]] = constant <f32: 8.192000e+03> : tile<32xf32>
 // CHECK-DAG: %[[ACCUM:.*]] = constant <f32: 0.000000e+00>
 // CHECK: %[[LOOP:.*]] = for {{.*}} iter_values(%[[IARG:.*]] = %[[ACCUM]])
 // CHECK:   %[[ARG0:.*]], %{{.*}} = load_view_tko {{.*}} -> tile<32x128xf32>
@@ -236,10 +236,8 @@ nv_tensor_ir.graph @test_reduce_add_large(
 // CHECK:   (%[[LHS:.*]]: tile<f32>, %[[RHS:.*]]: tile<f32>)
 // CHECK:   %[[RES:.*]] = addf %[[RHS]], %[[LHS]]
 // CHECK:   yield %[[RES]]
-// CHECK: %[[RESHAPED:.*]] = reshape %[[REDUCE]] : tile<32xf32> -> tile<32x1xf32>
-// CHECK: %[[DIVIDED:.*]] = divf %[[RESHAPED]], %[[C8192]] rounding<full> : tile<32x1xf32>
-// CHECK: %[[RESULT:.*]] = reshape %[[DIVIDED]] : tile<32x1xf32> -> tile<32xf32>
-// CHECK: store_view_tko weak %[[RESULT]]
+// CHECK: %[[DIVIDED:.*]] = divf %[[REDUCE]], %[[C8192]] rounding<full> : tile<32xf32>
+// CHECK: store_view_tko weak %[[DIVIDED]]
 
 nv_tensor_ir.graph @test_reduce_avg_large(
     %arg0: tensor<64x8192xf32>
@@ -374,13 +372,13 @@ nv_tensor_ir.graph @test_reduce_max_large(
 // -----
 
 // CHECK-LABEL: entry @test_reduce_amax_large
-// CHECK: %[[ACCUM:.*]] = constant <f32: 0.000000e+00>
+// CHECK: %[[ACCUM:.*]] = constant <f32: 0xFF800000>
 // CHECK: %[[LOOP:.*]] = for {{.*}} iter_values(%[[IARG:.*]] = %[[ACCUM]])
 // CHECK:   %[[ARG0:.*]], %{{.*}} = load_view_tko {{.*}} -> tile<32x128xf32>
 // CHECK:   %[[ABS:.*]] = absf %[[ARG0]]
 // CHECK:   %[[INNER:.*]] = maxf %[[IARG]], %[[ABS]] propagate_nan
 // CHECK:   continue %[[INNER]]
-// CHECK: %[[REDUCE:.*]] = reduce %[[LOOP]] dim=1 identities=[0.000000e+00 : f32]
+// CHECK: %[[REDUCE:.*]] = reduce %[[LOOP]] dim=1 identities=[0xFF800000 : f32]
 // CHECK:   (%[[LHS:.*]]: tile<f32>, %[[RHS:.*]]: tile<f32>)
 // CHECK:   %[[RES:.*]] = maxf %[[RHS]], %[[LHS]] propagate_nan
 // CHECK:   yield %[[RES]]

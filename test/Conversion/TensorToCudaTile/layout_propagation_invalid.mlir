@@ -90,8 +90,7 @@ nv_tensor_ir.graph @matmul_accumulator_layout_prop_unsupported(
 nv_tensor_ir.graph @test_reduce_norm2_int(
     %arg0: tensor<64x16xsi32>
     ) -> (tensor<64x1xsi32>) {
-  // expected-error @+2 {{Unsupported reduction mode}}
-  // expected-error @+1 {{failed to legalize operation 'nv_tensor_ir.reduce'}}
+  // expected-error @+1 {{norm2 requires a floating-point compute type}}
   %out = reduce(%arg0) <dimensions = [1], reduction_mode = <norm2>>
     : tensor<64x16xsi32> -> tensor<64x1xsi32>
   results %out : tensor<64x1xsi32>

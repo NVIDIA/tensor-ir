@@ -149,3 +149,19 @@ func.func @zero_stride_store_8(%view: memref<8xf32, strided<[0]>>, %tile: tensor
   nv_tensor_ir.store %tile, %view tile_indices [0], alignment 4 : tensor<8xf32>, memref<8xf32, strided<[0]>>
   return
 }
+
+// -----
+
+func.func @degenerate_load(%view: memref<16x1xf32>) {
+  // expected-error @below {{expected no degenerate dimensions, but dimension #1 has view extent 1, tile extent 1 and tile coordinate 0}}
+  %result = nv_tensor_ir.load %view tile_indices [0, 0], alignment 4 : memref<16x1xf32> to tensor<16x1xf32>
+  return
+}
+
+// -----
+
+func.func @degenerate_store(%view: memref<1x16xf32>, %tile: tensor<1x16xf32>) {
+  // expected-error @below {{expected no degenerate dimensions, but dimension #0 has view extent 1, tile extent 1 and tile coordinate 0}}
+  nv_tensor_ir.store %tile, %view tile_indices [0, 0], alignment 4 : tensor<1x16xf32>, memref<1x16xf32>
+  return
+}

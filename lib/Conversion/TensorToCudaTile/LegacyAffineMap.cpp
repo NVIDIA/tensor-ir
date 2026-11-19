@@ -165,6 +165,28 @@ struct TensorDescriptorStaticMetadata {
   bool hasExplicitStrides = false;
 };
 
+/// Return the tensor dimensions that the CUDA Tile view of a tensor keeps.
+/// A static unit dimension has a unit partition extent and a zero tile
+/// coordinate: either its iteration-space dimension has a single tile, or
+/// computeAddressAndTileSizesForLoadOrStore clamps the coordinate modulo its
+/// single tile. It therefore adds no address offset and no bounds check.
+/// Views, partitions, and coordinates omit these dimensions, and loads and
+/// stores reshape between the view rank and the tensor rank. Partition views
+/// require a nonzero rank, so a tensor whose dimensions are all unit keeps its
+/// last dimension.
+static SmallVector<int64_t> computeViewDims(ArrayRef<int64_t> staticSizes) {
+  SmallVector<int64_t> viewDims;
+  for (auto [dim, size] : llvm::enumerate(staticSizes)) {
+    if (size != 1) {
+      viewDims.push_back(dim);
+    }
+  }
+  if (viewDims.empty() && !staticSizes.empty()) {
+    viewDims.push_back(staticSizes.size() - 1);
+  }
+  return viewDims;
+}
+
 /// Holds IR references to the different components of a tensor descriptor in
 /// CUDA Tile IR. This includes, the pointer, dimension sizes and strides. It's
 /// currently used for input and output tensors, hence their specific use of
@@ -183,11 +205,11 @@ public:
                            ArrayRef<int32_t> iterSpaceIds, bool allowTma = true,
                            int64_t alignment = 0, int32_t cost = -1)
       : tensorIRTensor(tensorIRTensor), cudaTilePtr(cudaTilePtr),
-        staticSizes(staticSizes), dynamicSizes(dynamicSizes),
-        staticStrides(staticStrides), dynamicStrides(dynamicStrides),
-        strideDivisibility(strideDivisibility), tensorKind(tensorKind),
-        iterSpaceMap(iterSpaceMap), allowTma(allowTma), alignment(alignment),
-        cost(cost) {
+        staticSizes(staticSizes), viewDims(computeViewDims(staticSizes)),
+        dynamicSizes(dynamicSizes), staticStrides(staticStrides),
+        dynamicStrides(dynamicStrides), strideDivisibility(strideDivisibility),
+        tensorKind(tensorKind), iterSpaceMap(iterSpaceMap), allowTma(allowTma),
+        alignment(alignment), cost(cost) {
     if (!iterSpaceIds.empty()) {
       this->iterSpaceIds.insert(iterSpaceIds.begin(), iterSpaceIds.end());
     } else {
@@ -218,6 +240,9 @@ public:
   bool isOutput() const { return tensorKind == TensorKind::Output; }
 
   int64_t getRank() const { return staticSizes.size(); }
+
+  /// Tensor dimensions kept by the CUDA Tile view, in increasing order.
+  ArrayRef<int64_t> getViewDims() const { return viewDims; }
 
   Value getTensorView() const {
     assert(tensorView && "Tensor view not set");
@@ -297,6 +322,7 @@ private:
   /// CUDA Tile pointer (converted from Tensor IR).
   BlockArgument cudaTilePtr;
   SmallVector<int64_t> staticSizes;
+  SmallVector<int64_t> viewDims;
   SmallVector<Value> dynamicSizes;
   SmallVector<int64_t> staticStrides;
   SmallVector<Value> dynamicStrides;
@@ -607,19 +633,25 @@ getComputeTileSizes(Operation *op, ArrayRef<int32_t> iterSpaceTileSizes) {
 enum class PartitionViewPadding { None, Zero };
 
 /// Construct the partition view type that tiles `tensorViewType` for an
-/// iteration-space map. Partition extents are capped to each statically known
-/// tensor dimension. Returns a null type after reporting through `emitError`
-/// when the type is invalid.
-static cuda_tile::PartitionViewType getPartitionViewType(
-    function_ref<InFlightDiagnostic()> emitError,
-    cuda_tile::TensorViewType tensorViewType, AffineMap iterSpaceMap,
-    ArrayRef<int32_t> iterSpaceTileSizes, PartitionViewPadding padding) {
+/// iteration-space map. `viewDims` lists the tensor dimensions that the view
+/// keeps (see computeViewDims). Partition extents are capped to each statically
+/// known view dimension. Returns a null type after reporting through
+/// `emitError` when the type is invalid.
+static cuda_tile::PartitionViewType
+getPartitionViewType(function_ref<InFlightDiagnostic()> emitError,
+                     cuda_tile::TensorViewType tensorViewType,
+                     ArrayRef<int64_t> viewDims, AffineMap iterSpaceMap,
+                     ArrayRef<int32_t> iterSpaceTileSizes,
+                     PartitionViewPadding padding) {
   MLIRContext *ctx = tensorViewType.getContext();
-  auto shape = getTileSizesForIterSpaceMap(iterSpaceMap, iterSpaceTileSizes);
-  for (auto [index, size] : llvm::enumerate(tensorViewType.getShape())) {
-    if (!ShapedType::isDynamic(size)) {
-      shape[index] = std::min(shape[index], size);
-    }
+  auto tensorTileShape =
+      getTileSizesForIterSpaceMap(iterSpaceMap, iterSpaceTileSizes);
+  SmallVector<int64_t> shape;
+  for (auto [dim, size] :
+       llvm::zip_equal(viewDims, tensorViewType.getShape())) {
+    int64_t extent = tensorTileShape[dim];
+    shape.push_back(ShapedType::isDynamic(size) ? extent
+                                                : std::min(extent, size));
   }
   SmallVector<int32_t> dimMap(shape.size());
   std::iota(dimMap.begin(), dimMap.end(), 0);
@@ -1600,7 +1632,8 @@ unwrapLinearCoordinates(Location loc, ConversionPatternRewriter &builder,
 }
 
 /// Calculate block indices from program ID and tiler loop's induction variable
-/// using layout-agnostic coordinate mapping.
+/// using layout-agnostic coordinate mapping. Returns one coordinate for each
+/// dimension of the descriptor's view (see computeViewDims).
 /// The caller must validate the program ID before calculating coordinates.
 static SmallVector<Value>
 calculateBlockIndices(Location loc, ConversionPatternRewriter &builder,
@@ -1653,10 +1686,13 @@ calculateBlockIndices(Location loc, ConversionPatternRewriter &builder,
       }
     }
 
-    // Step 3: Map iteration space coordinates to tensor dimensions
-    // using the tensor's iteration space map.
-    blockCoordinates =
+    // Step 3: Map iteration space coordinates to the view dimensions using
+    // the tensor's iteration space map.
+    SmallVector<Value> tensorCoordinates =
         applyPermutationMap(iterSpaceMap, ArrayRef(iterSpaceCoordinates));
+    for (int64_t dim : tensorDescr.getViewDims()) {
+      blockCoordinates.push_back(tensorCoordinates[dim]);
+    }
   } else {
     // Tiling is not available, probably because this is an empty or passthrough
     // graph. Explicitly generate GetIndexSpaceShapeOp for these indices.
@@ -1666,11 +1702,11 @@ calculateBlockIndices(Location loc, ConversionPatternRewriter &builder,
     SmallVector<Type> resultTypes(partViewType.getViewIndexRank(), tileType);
     auto indexSpaceShapeOp = cuda_tile::GetIndexSpaceShapeOp::create(
         builder, loc, resultTypes, partitionView);
-    SmallVector<Value> numTilesPerTensorDim(
+    SmallVector<Value> numTilesPerViewDim(
         indexSpaceShapeOp->getResults().begin(),
         indexSpaceShapeOp->getResults().end());
     blockCoordinates =
-        unwrapLinearCoordinates(loc, builder, pid, numTilesPerTensorDim);
+        unwrapLinearCoordinates(loc, builder, pid, numTilesPerViewDim);
   }
   LLVM_DEBUG({
     llvm::dbgs() << "Block coordinate calculation successful:\n";
@@ -1770,12 +1806,14 @@ struct DynamicTensorViewOperands {
   SmallVector<Value> strides;
 };
 
-/// Build the dynamic operands for make_tensor_view.
+/// Build the dynamic operands for make_tensor_view over the descriptor's view
+/// dimensions.
 ///
 /// Dynamic sizes get non-negative bounds before they are reused to compute
-/// implicit row-major strides. Dynamic strides then get non-negative bounds and
-/// any TensorIR stride divisibility facts before make_tensor_view consumes
-/// them.
+/// implicit row-major strides. Dimensions outside the view are static unit
+/// dimensions, so every dynamic size belongs to the view. Dynamic strides of
+/// the view dimensions then get non-negative bounds and any TensorIR stride
+/// divisibility facts before make_tensor_view consumes them.
 static DynamicTensorViewOperands
 buildDynamicTensorViewOperands(OpBuilder &builder, Location loc,
                                const CudaTileTensorDescriptor &descriptor) {
@@ -1784,17 +1822,33 @@ buildDynamicTensorViewOperands(OpBuilder &builder, Location loc,
   operands.sizes = applyDescriptorBoundAssumptions(
       builder, loc, descriptor.getFilteredDynamicSizes());
 
+  SmallVector<Value> strides;
   if (descriptor.shouldComputeStridesFromSizes()) {
-    operands.strides = computeRowMajorDynamicStrides(
+    strides = computeRowMajorDynamicStrides(
         loc, builder, descriptor.getStaticStrides(),
         descriptor.getStaticSizes(), operands.sizes);
   } else {
-    operands.strides = descriptor.getFilteredDynamicStrides();
+    strides = descriptor.getFilteredDynamicStrides();
+  }
+  SmallVector<int64_t> divisibilities =
+      descriptor.getFilteredDynamicStrideDivisibility();
+
+  SmallVector<Value> viewStrides;
+  SmallVector<int64_t> viewDivisibilities;
+  size_t dynamicIndex = 0;
+  for (auto [dim, stride] : llvm::enumerate(descriptor.getStaticStrides())) {
+    if (stride != cuda_tile::TensorViewType::kDynamic) {
+      continue;
+    }
+    if (llvm::is_contained(descriptor.getViewDims(), dim)) {
+      viewStrides.push_back(strides[dynamicIndex]);
+      viewDivisibilities.push_back(divisibilities[dynamicIndex]);
+    }
+    ++dynamicIndex;
   }
 
-  operands.strides = applyDescriptorValueAssumptions(
-      builder, loc, operands.strides,
-      descriptor.getFilteredDynamicStrideDivisibility());
+  operands.strides = applyDescriptorValueAssumptions(builder, loc, viewStrides,
+                                                     viewDivisibilities);
   return operands;
 }
 
@@ -1831,9 +1885,13 @@ generateTensorViews(ConversionPatternRewriter &rewriter,
         buildDynamicTensorViewOperands(rewriter, loc, descriptor);
 
     // Create tensor view with aligned pointer.
-    auto viewType = cuda_tile::TensorViewType::get(
-        ctx, elemType, descriptor.getStaticSizes(),
-        descriptor.getStaticStrides());
+    SmallVector<int64_t> viewSizes, viewStrides;
+    for (int64_t dim : descriptor.getViewDims()) {
+      viewSizes.push_back(descriptor.getStaticSizes()[dim]);
+      viewStrides.push_back(descriptor.getStaticStrides()[dim]);
+    }
+    auto viewType =
+        cuda_tile::TensorViewType::get(ctx, elemType, viewSizes, viewStrides);
 
     Value tensorView = cuda_tile::MakeTensorViewOp::create(
         rewriter, loc, viewType, alignedPtr, dynamicOperands.sizes,
@@ -2124,19 +2182,24 @@ buildPartitionView(ConversionPatternRewriter &rewriter,
   auto partitionTy = getPartitionViewType(
       [&] { return emitError(loc); },
       cast<cuda_tile::TensorViewType>(tensorView.getType()),
-      tensorDescr.getIterSpaceMap(), iterSpaceTileSizes, padding);
+      tensorDescr.getViewDims(), tensorDescr.getIterSpaceMap(),
+      iterSpaceTileSizes, padding);
   assert(partitionTy && "expected a validated partition view type");
 
   return cuda_tile::MakePartitionViewOp::create(rewriter, loc, partitionTy,
                                                 tensorView);
 }
 
+/// Build the partition view and view coordinates of a load or store.
+/// `accessType` is the tile type that the partition view loads or stores, with
+/// one dimension per view dimension. `tileType` is the same tile at tensor
+/// rank, with unit extents at the dimensions the view omits.
 static LogicalResult computeAddressAndTileSizesForLoadOrStore(
     ConversionPatternRewriter &rewriter,
     const CudaTileTensorDescriptor &tensorDescr,
     TensorToCudaTileConversionState &conversionState,
     cuda_tile::MakePartitionViewOp &partViewOp, SmallVectorImpl<Value> &coords,
-    cuda_tile::TileType &tileType,
+    cuda_tile::TileType &accessType, cuda_tile::TileType &tileType,
     PartitionViewPadding padding = PartitionViewPadding::None) {
 
   LLVM_DEBUG({
@@ -2145,7 +2208,7 @@ static LogicalResult computeAddressAndTileSizesForLoadOrStore(
 
   auto tensorView = tensorDescr.getTensorView();
   auto tensorViewTy = cast<cuda_tile::TensorViewType>(tensorView.getType());
-  size_t tensorRank = tensorDescr.getRank();
+  ArrayRef<int64_t> viewDims = tensorDescr.getViewDims();
 
   MLIRContext *ctx = tensorView.getContext();
   Location loc = tensorView.getLoc();
@@ -2189,11 +2252,11 @@ static LogicalResult computeAddressAndTileSizesForLoadOrStore(
     const auto &iterSpaceDimLocations = dimInfo.iterSpaceDimLocations;
     const auto &iterSpaceTileSizes = kernelInfo.tileSizes;
 
-    // Determine which dimensions need clamping
-    SmallVector<bool> needsClamping(tensorRank, false);
+    // Determine which view dimensions need clamping
+    SmallVector<bool> needsClamping(viewDims.size(), false);
     bool anyNeedsClamping = false;
 
-    for (size_t tensorDimIdx = 0; tensorDimIdx < tensorRank; ++tensorDimIdx) {
+    for (auto [viewDimIdx, tensorDimIdx] : llvm::enumerate(viewDims)) {
       // Map tensor dimension to iteration space dimension
       auto iterSpaceDimExpr = iterSpaceMap.getResult(tensorDimIdx);
       int64_t iterSpaceDimIdx = -1;
@@ -2256,7 +2319,7 @@ static LogicalResult computeAddressAndTileSizesForLoadOrStore(
         // time; leave as false.
       }
 
-      needsClamping[tensorDimIdx] = needsClampingForDim;
+      needsClamping[viewDimIdx] = needsClampingForDim;
       if (needsClampingForDim) {
         anyNeedsClamping = true;
       }
@@ -2274,7 +2337,7 @@ static LogicalResult computeAddressAndTileSizesForLoadOrStore(
       auto unsignedAttr =
           cuda_tile::SignednessAttr::get(ctx, cuda_tile::Signedness::Unsigned);
 
-      for (size_t i = 0; i < tensorRank; ++i) {
+      for (size_t i = 0; i < viewDims.size(); ++i) {
         if (needsClamping[i]) {
           // coord[i] = coord[i] % numTilesInDim[i]
           // This clamps the coordinate to the valid range for this tensor
@@ -2286,13 +2349,22 @@ static LogicalResult computeAddressAndTileSizesForLoadOrStore(
   }
 
   // Validate coordinates
-  if (coords.size() != tensorRank) {
-    LLVM_DEBUG(llvm::dbgs() << "ERROR: Coordinate count mismatch: expected "
-                            << tensorRank << ", got " << coords.size() << "\n");
+  if (coords.size() != viewDims.size()) {
+    LLVM_DEBUG(llvm::dbgs()
+               << "ERROR: Coordinate count mismatch: expected "
+               << viewDims.size() << ", got " << coords.size() << "\n");
     return failure();
   }
 
-  auto tileSizes = convertInt32ToI64(partViewOp.getType().getTileShape());
+  auto accessSizes = convertInt32ToI64(partViewOp.getType().getTileShape());
+  accessType = getTileType(accessSizes, tensorViewTy.getElementType());
+  if (!accessType) {
+    return failure();
+  }
+  SmallVector<int64_t> tileSizes(tensorDescr.getRank(), 1);
+  for (auto [dim, size] : llvm::zip_equal(viewDims, accessSizes)) {
+    tileSizes[dim] = size;
+  }
   tileType = getTileType(tileSizes, tensorViewTy.getElementType());
   if (!tileType) {
     return failure();
@@ -2311,8 +2383,8 @@ static LogicalResult computeAddressAndTileSizesForLoadOrStore(
 
 /// Create a load operation for the given tensor descriptor. The load is
 /// inserted at the appropriate insertion point based on the tensor's iteration
-/// space map. Returns the loaded tile values on success.
-static FailureOr<SmallVector<Value>>
+/// space map. Returns the loaded tile at tensor rank on success.
+static FailureOr<Value>
 createLoad(ConversionPatternRewriter &rewriter,
            TensorToCudaTileConversionState &conversionState,
            CudaTileTensorDescriptor &tensorDescr) {
@@ -2323,14 +2395,14 @@ createLoad(ConversionPatternRewriter &rewriter,
 
   cuda_tile::MakePartitionViewOp partView;
   SmallVector<Value> coords;
-  cuda_tile::TileType tileType;
+  cuda_tile::TileType accessType, tileType;
   PartitionViewPadding padding =
       conversionState.kernelInfo.useZeroPaddedInputLoads
           ? PartitionViewPadding::Zero
           : PartitionViewPadding::None;
   if (failed(computeAddressAndTileSizesForLoadOrStore(
-          rewriter, tensorDescr, conversionState, partView, coords, tileType,
-          padding))) {
+          rewriter, tensorDescr, conversionState, partView, coords, accessType,
+          tileType, padding))) {
     return failure();
   }
 
@@ -2343,14 +2415,11 @@ createLoad(ConversionPatternRewriter &rewriter,
           ctx, tensorDescr.getAllowTma(), tensorDescr.getCost());
 
   auto loadOp = cuda_tile::LoadViewTkoOp::create(
-      rewriter, loc, tileType, cuda_tile::TokenType::get(ctx),
+      rewriter, loc, accessType, cuda_tile::TokenType::get(ctx),
       cuda_tile::MemoryOrderingSemantics::WEAK, /*scope=*/nullptr, partView,
       coords, /*token=*/nullptr, optHints);
 
-  SmallVector<Value> results(loadOp->getResults().begin(),
-                             loadOp->getResults().end());
-
-  return results;
+  return createReshape(rewriter, loc, loadOp.getResult(0), tileType);
 }
 
 static FailureOr<SmallVector<Value>>
@@ -2366,10 +2435,10 @@ createStore(ConversionPatternRewriter &rewriter,
 
   cuda_tile::MakePartitionViewOp partView;
   SmallVector<Value> coords;
-  cuda_tile::TileType tileType;
-  if (failed(computeAddressAndTileSizesForLoadOrStore(rewriter, tensorDescr,
-                                                      conversionState, partView,
-                                                      coords, tileType))) {
+  cuda_tile::TileType accessType, tileType;
+  if (failed(computeAddressAndTileSizesForLoadOrStore(
+          rewriter, tensorDescr, conversionState, partView, coords, accessType,
+          tileType))) {
     return failure();
   }
 
@@ -2389,6 +2458,7 @@ createStore(ConversionPatternRewriter &rewriter,
       tensor_to_cuda_tile::createLoadStoreOptimizationHints(
           ctx, tensorDescr.getAllowTma(), tensorDescr.getCost());
 
+  tileToStore = createReshape(rewriter, loc, tileToStore, accessType);
   auto storeOp = cuda_tile::StoreViewTkoOp::create(
       rewriter, loc, cuda_tile::TokenType::get(ctx),
       cuda_tile::MemoryOrderingSemantics::WEAK,
@@ -2730,8 +2800,8 @@ static LogicalResult generateTileCountComputation(
 
       // Generate a get index space shape op that returns the number of tiles
       // for all the tensor view dimensions.
-      size_t tensorRank = tensorDescriptor.getRank();
-      SmallVector<Type> idxSpaceResTypes(tensorRank, i32TileTy);
+      ArrayRef<int64_t> viewDims = tensorDescriptor.getViewDims();
+      SmallVector<Type> idxSpaceResTypes(viewDims.size(), i32TileTy);
       auto getIdxShapeOp = cuda_tile::GetIndexSpaceShapeOp::create(
           rewriter, loc, idxSpaceResTypes, partViewOp);
 
@@ -2740,11 +2810,22 @@ static LogicalResult generateTileCountComputation(
                      << iterSpaceId << ": " << getIdxShapeOp << "\n";
       });
 
-      // Record the number of tiles for each tensor view dimension.
+      // Record the number of tiles for each tensor dimension. Dimensions
+      // outside the view are static unit dimensions with a single tile.
+      Value singleTile;
       for (int resIdx = 0, numResults = iterSpaceMap.getNumResults();
            resIdx < numResults; ++resIdx) {
         auto resultExpr = iterSpaceMap.getResult(resIdx);
-        auto dimNumTiles = getIdxShapeOp.getResults()[resIdx];
+        Value dimNumTiles;
+        if (const auto *viewDim = llvm::find(viewDims, resIdx);
+            viewDim != viewDims.end()) {
+          dimNumTiles = getIdxShapeOp.getResults()[viewDim - viewDims.begin()];
+        } else {
+          if (!singleTile) {
+            singleTile = createConstant(rewriter, loc, i32TileTy, int64_t{1});
+          }
+          dimNumTiles = singleTile;
+        }
         int64_t dimIdxFromMap = getIterSpaceDimIdx(resultExpr, resIdx);
         dimInfo.numTiles[dimIdxFromMap] = dimNumTiles;
 
@@ -2777,7 +2858,7 @@ createLoadsForInputTensors(ConversionPatternRewriter &rewriter,
           "Failed to create load for input tensor descriptor");
     }
 
-    tensorDescr.setLoadedTile((*loadRes)[0]);
+    tensorDescr.setLoadedTile(*loadRes);
   }
 
   return success();
@@ -3454,13 +3535,9 @@ public:
     auto identityAttr = reductionEmission.getIdentity(rewriter);
     auto identitiesArray = rewriter.getArrayAttr({identityAttr});
 
-    // Pre-process input based on reduction mode
-    Value reductionInput =
-        reductionEmission.buildPrologue(rewriter, loadedInput);
-
     // Create the reduce operation
     auto reduceOp = cuda_tile::ReduceOp::create(
-        rewriter, op.getLoc(), outputTileType, reductionInput,
+        rewriter, op.getLoc(), outputTileType, loadedInput,
         rewriter.getI32IntegerAttr(reductionDim), identitiesArray);
 
     // Create the combine operation block
@@ -3478,11 +3555,8 @@ public:
     // Create the yield operation
     cuda_tile::YieldOp::create(rewriter, op.getLoc(), combineResult);
 
-    // Post-process the result
     rewriter.setInsertionPointAfter(reduceOp);
-    Value result = reductionEmission.buildEpilogue(
-        rewriter, reduceOp.getResult(0), inputShape[reductionDim]);
-
+    Value result = reduceOp.getResult(0);
     if (op.dropsReducedDimensions()) {
       rewriter.replaceOp(op, result);
       return success();
@@ -3576,15 +3650,22 @@ validateAffineTileShapes(GraphOp graphOp,
       return failure();
     }
     auto metadata = getTensorDescriptorStaticMetadata(descriptor);
+    SmallVector<int64_t> viewDims = computeViewDims(metadata.sizes);
+    SmallVector<int64_t> viewSizes, viewStrides;
+    for (int64_t dim : viewDims) {
+      viewSizes.push_back(metadata.sizes[dim]);
+      viewStrides.push_back(metadata.strides[dim]);
+    }
     auto tensorViewType = cuda_tile::TensorViewType::getChecked(
-        emitDiagnostic, context, elementType, ArrayRef<int64_t>(metadata.sizes),
-        ArrayRef<int64_t>(metadata.strides));
+        emitDiagnostic, context, elementType, ArrayRef<int64_t>(viewSizes),
+        ArrayRef<int64_t>(viewStrides));
     if (!tensorViewType) {
       return failure();
     }
     for (PartitionViewPadding padding : paddings) {
-      auto partitionType = getPartitionViewType(
-          emitDiagnostic, tensorViewType, *map, iterSpaceTileSizes, padding);
+      auto partitionType =
+          getPartitionViewType(emitDiagnostic, tensorViewType, viewDims, *map,
+                               iterSpaceTileSizes, padding);
       if (!partitionType ||
           failed(validateTileType(
               value.getLoc(), convertInt32ToI64(partitionType.getTileShape()),

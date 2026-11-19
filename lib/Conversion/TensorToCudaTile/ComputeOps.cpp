@@ -794,15 +794,9 @@ public:
       return op.emitError("staged shape operation requires static tile types");
     }
     if constexpr (std::is_same_v<TensorOp, ReshapeOp>) {
-      if (input.getType() == *resultType) {
-        rewriter.replaceOp(op, input);
-        return success();
-      }
-      if (auto previous = input.template getDefiningOp<cuda_tile::ReshapeOp>();
-          previous && previous.getSource().getType() == *resultType) {
-        rewriter.replaceOp(op, previous.getSource());
-        return success();
-      }
+      rewriter.replaceOp(
+          op, createReshape(rewriter, op.getLoc(), input, *resultType));
+      return success();
     }
     rewriter.replaceOpWithNewOp<CudaOp>(op, *resultType, input);
     return success();
@@ -965,12 +959,8 @@ public:
     }
     Type elementType = op.getType().getElementType();
     if ((!elementType.isFloat() && !elementType.isInteger()) ||
-        op.getReductionMode() == ReductionMode::customize) {
+        !op.isPrimitiveReduction()) {
       return op.emitError("Unsupported reduction type");
-    }
-    if (op.getReductionMode() == ReductionMode::norm2 &&
-        elementType.isInteger()) {
-      return op.emitError("Unsupported reduction mode");
     }
 
     auto inputType = cast<cuda_tile::TileType>(input.getType());
@@ -994,9 +984,6 @@ public:
 
     ReductionEmissionHelper emission{op.getReductionMode(), elementType};
     Value reductionInput = input;
-    if (!op->hasAttr("nv_tensor_ir.reduction_prologue_applied")) {
-      reductionInput = emission.buildPrologue(rewriter, reductionInput);
-    }
     int64_t localReductionSize = 1;
     for (int32_t dimension : dimensions) {
       localReductionSize *= inputType.getDimSize(dimension);
@@ -1027,13 +1014,7 @@ public:
     }
 
     rewriter.setInsertionPointAfter(tileReduce);
-    int64_t fullReductionSize = localReductionSize;
-    if (auto extent =
-            op->getAttrOfType<IntegerAttr>("nv_tensor_ir.reduction_extent")) {
-      fullReductionSize = extent.getInt();
-    }
-    Value result = emission.buildEpilogue(rewriter, tileReduce.getResult(0),
-                                          fullReductionSize);
+    Value result = tileReduce.getResult(0);
     if (result.getType() != *resultType) {
       result = cuda_tile::ReshapeOp::create(rewriter, op.getLoc(), *resultType,
                                             result);
@@ -1261,8 +1242,10 @@ public:
   }
 };
 
+/// Arithmetic appears in user-defined reduction bodies, and on tensors where
+/// grid formation lifts such a body to combine strip-mined accumulators.
 static bool isStagedReductionArithmetic(Operation *op) {
-  return op->hasAttr("nv_tensor_ir.strip_mined_reduction_body") ||
+  return isa<RankedTensorType>(op->getResult(0).getType()) ||
          op->getParentOfType<ReduceUDOp>() ||
          op->getParentOfType<cuda_tile::ReduceOp>();
 }

@@ -1,14 +1,8 @@
 // RUN: tensor_ir-opt %s --split-input-file \
 // RUN:   --tir-static-persistence='sm-count=2 occupancy=3' | FileCheck %s
-// RUN: tensor_ir-opt %s --split-input-file \
-// RUN:   --tir-tile-reductions | FileCheck %s --check-prefix=REDUCTIONS
 
 // Occupancy scales the physical grid. All body operations move into the loop,
 // including uses of the tile ID nested in other regions.
-// REDUCTIONS-LABEL: func.func @static_grid(
-// REDUCTIONS: scf.forall (%[[TILE:.*]]) in (20) {
-// REDUCTIONS-NEXT: %{{.*}} = arith.constant true
-// REDUCTIONS: memref.store %[[TILE]], %{{.*}}[%[[TILE]]]
 // CHECK-LABEL: func.func @static_grid(
 // CHECK-SAME: %[[OUT:[^:]+]]: memref<20xindex>
 func.func @static_grid(%out: memref<20xindex>) {

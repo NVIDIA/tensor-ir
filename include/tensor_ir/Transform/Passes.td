@@ -65,11 +65,18 @@ def ExpandOpsPass : Pass<"tir-expand-ops"> {
     mode-dependent default for their entire evaluation, including partial
     reductions. Exact fp8 extrema widen to f16 for CudaTile support.
 
+    Built-in reductions become add, mul, max, or min reductions between an
+    elementwise prologue and epilogue: amax and norm1 take the absolute value
+    first, norm2 squares and then takes the square root, mul_no_zeros replaces
+    zeros with one, and avg divides by the element count. An integer average
+    divides in 64 bits when its element type cannot hold the element count.
+
     Primitive operations retain supported element types and accuracy modes.
     Unsupported forms are widened independently of the compute-type trait:
     fp8 comparisons and extrema use f16, while other fp8 arithmetic and
     half-precision div.full, exp.approx, and erf use f32.
   }];
+  let dependentDialects = ["arith::ArithDialect"];
 }
 
 def ResolveDimQueriesPass : Pass<"tir-resolve-dim-queries", "nv_tensor_ir::GraphOp"> {
@@ -203,31 +210,23 @@ def FormGridPass : Pass<"tir-form-grid", "mlir::func::FuncOp"> {
     Layout-only reshape, transpose, broadcast, and slice operations are folded
     into the explicit access metadata. Tile-selection attributes do not
     survive formation.
+
+    Reductions and matrix products tile their contracting dimensions into
+    strips of at most `reduction-tile-size` elements. An `scf.for` nest steps
+    through the strips: its induction variables are the contracting tile
+    coordinates of the operand loads, and tensor `iter_args` carry partial
+    accumulators. Contractions whose complete domain fits one strip remain
+    loop-free.
   }];
+  let options = [
+    Option<"reduction_tile_size", "reduction-tile-size", "int64_t", "128",
+           "Maximum number of contracting elements in one strip; a positive "
+           "power of two">
+  ];
   let dependentDialects = [
     "::mlir::arith::ArithDialect",
     "::mlir::gpu::GPUDialect",
     "::mlir::memref::MemRefDialect",
-    "::mlir::nv_tensor_ir::TensorIRDialect",
-    "::mlir::scf::SCFDialect"
-  ];
-}
-
-def TileReductionsPass : Pass<"tir-tile-reductions", "mlir::func::FuncOp"> {
-  let summary = "Materialize TensorIR contraction loops";
-  let description = [{
-    Rewrites coarse tile-shaped reductions and matrix products into explicit
-    `scf.for` nests. The loop induction variables become contracting
-    coordinates on TensorIR tile loads and tensor `iter_args` carry partial
-    accumulators. Contractions whose complete domain fits the selected
-    reduction tile remain loop-free.
-  }];
-  let options = [
-    Option<"reduction_tile_size", "reduction-tile-size", "int64_t", "128",
-           "Maximum number of contracting elements in one tile">
-  ];
-  let dependentDialects = [
-    "::mlir::arith::ArithDialect",
     "::mlir::nv_tensor_ir::TensorIRDialect",
     "::mlir::scf::SCFDialect"
   ];

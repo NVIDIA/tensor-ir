@@ -100,7 +100,6 @@ module @reduction_module {
     %input = nv_tensor_ir.constant dense<1.0> : tensor<4x8xf32>
     %result = nv_tensor_ir.reduce(%input)
         <dimensions = [1], reduction_mode = <add>>
-        {nv_tensor_ir.reduction_extent = 8 : i64}
         : tensor<4x8xf32> -> tensor<4x1xf32>
     return
   }

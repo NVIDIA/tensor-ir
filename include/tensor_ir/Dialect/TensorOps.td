@@ -797,6 +797,11 @@ def TensorIR_ReduceOp
 
     /// Returns the explicit compute type or the mode-dependent default.
     Type getEffectiveComputeType();
+
+    /// Returns true for the add, mul, max, and min modes, which combine the
+    /// input elements directly. tir-expand-ops rewrites the other built-in
+    /// modes into these.
+    bool isPrimitiveReduction();
   }];
   let hasFolder = 1;
   let hasVerifier = 1;

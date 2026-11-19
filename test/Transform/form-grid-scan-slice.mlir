@@ -42,7 +42,7 @@
 //       CHECK: %[[SCALED:.*]] = nv_tensor_ir.mul %[[VALUE]], %[[WIDE]]
 //       CHECK: %[[NEXT:.*]] = nv_tensor_ir.add %[[CARRY]], %[[SCALED]]
 //       CHECK: %[[LOW:.*]] = nv_tensor_ir.convert %[[NEXT]] : tensor<1x8xf32> -> tensor<1x8xbf16>
-//       CHECK: %[[TOTAL:.*]] = nv_tensor_ir.reduce(%[[NEXT]]) <dimensions = [1], reduction_mode = <add>> {nv_tensor_ir.scan_slice_reduction}
+//       CHECK: %[[TOTAL:.*]] = nv_tensor_ir.reduce(%[[NEXT]]) <dimensions = [1], reduction_mode = <add>>
 //  CHECK-SAME: : tensor<1x8xf32> -> tensor<1x1xf32>
 //       CHECK: %[[HSTRIDE:.*]] = arith.constant 8 : index
 //       CHECK: %[[HOFF:.*]] = arith.muli %[[STEP]], %[[HSTRIDE]] : index
@@ -54,8 +54,9 @@
 //       CHECK: %[[TOFF:.*]] = arith.muli %[[STEP]], %[[TSTRIDE]] : index
 //       CHECK: %[[TZERO:.*]] = arith.constant 0 : index
 //       CHECK: %[[TBASE:.*]] = arith.addi %[[TZERO]], %[[TOFF]] : index
-//       CHECK: %[[VIEW3:.*]] = memref.reinterpret_cast %[[TOTALS]] to offset: [%[[TBASE]]], sizes: [2, 1], strides: [1, 1]
-//       CHECK: nv_tensor_ir.store %[[TOTAL]], %[[VIEW3]] tile_indices [%[[ROW]], 0]
+//       CHECK: %[[TOTAL_ROW:.*]] = nv_tensor_ir.reshape %[[TOTAL]] : tensor<1x1xf32> -> tensor<1xf32>
+//       CHECK: %[[VIEW3:.*]] = memref.reinterpret_cast %[[TOTALS]] to offset: [%[[TBASE]]], sizes: [2], strides: [1]
+//       CHECK: nv_tensor_ir.store %[[TOTAL_ROW]], %[[VIEW3]] tile_indices [%[[ROW]]]
 //  CHECK-NEXT: scf.yield %[[NEXT]] : tensor<1x8xf32>
 //  CHECK-NEXT: }
 //   CHECK-NOT: nv_tensor_ir.store
@@ -149,11 +150,12 @@ nv_tensor_ir.graph @composite_carry(%a: tensor<2x8xf32>,
 //       CHECK: %[[SUM:.*]] = nv_tensor_ir.add %[[EXPANDED_CARRY]], %[[EXPANDED_VALUE]] : tensor<1x1x8xf32>
 //   CHECK-NOT: nv_tensor_ir.add
 //       CHECK: %[[NEXT:.*]] = nv_tensor_ir.reshape %[[SUM]] : tensor<1x1x8xf32> -> tensor<1x8xf32>
-//       CHECK: %[[TOTAL:.*]] = nv_tensor_ir.reduce(%[[SUM]]) <dimensions = [2], reduction_mode = <add>> {nv_tensor_ir.scan_slice_reduction}
+//       CHECK: %[[TOTAL:.*]] = nv_tensor_ir.reduce(%[[SUM]]) <dimensions = [2], reduction_mode = <add>>
 //  CHECK-SAME: : tensor<1x1x8xf32> -> tensor<1x1x1xf32>
 //       CHECK: %[[ROW:.*]] = nv_tensor_ir.reshape %[[TOTAL]] : tensor<1x1x1xf32> -> tensor<1x1xf32>
 //   CHECK-NOT: nv_tensor_ir.add
-//       CHECK: nv_tensor_ir.store %[[ROW]],
+//       CHECK: %[[STORED:.*]] = nv_tensor_ir.reshape %[[ROW]] : tensor<1x1xf32> -> tensor<1xf32>
+//       CHECK: nv_tensor_ir.store %[[STORED]],
 //       CHECK: scf.yield %[[NEXT]] : tensor<1x8xf32>
 //       CHECK: nv_tensor_ir.store %[[LOOP]],
 nv_tensor_ir.graph @unit_reshape_scan_slice(%initial: tensor<2x8xf32>, %values: tensor<5x2x8xf32>)
@@ -176,8 +178,9 @@ nv_tensor_ir.graph @unit_reshape_scan_slice(%initial: tensor<2x8xf32>, %values: 
 
 // -----
 
-// The native input slice has a different rank from carry. Load that rank
-// directly; only the reshape explicitly present in the body removes its unit axis.
+// The native input slice has a different rank from carry. The load drops the
+// degenerate unit axis and reshapes back to the slice rank, and the reshape in
+// the body removes the axis again.
 // CHECK-LABEL: func.func @native_slice_rank_dispatch(
 //  CHECK-SAME: %[[INITIAL:[^:]+]]: memref<2x8xf32,
 //  CHECK-SAME: %[[VALUES:[^:]+]]: memref<5x2x1x8xf32,
@@ -187,10 +190,11 @@ nv_tensor_ir.graph @unit_reshape_scan_slice(%initial: tensor<2x8xf32>, %values: 
 //       CHECK: %[[DELTA:.*]] = arith.muli %[[STEP]], %[[STRIDE]] : index
 //       CHECK: %[[ZERO:.*]] = arith.constant 0 : index
 //       CHECK: %[[OFFSET:.*]] = arith.addi %[[ZERO]], %[[DELTA]] : index
-//       CHECK: %[[VIEW5:.*]] = memref.reinterpret_cast %[[VALUES]] to offset: [%[[OFFSET]]], sizes: [2, 1, 8], strides: [8, 8, 1]
-//       CHECK: %[[VALUE:.*]] = nv_tensor_ir.load %[[VIEW5]] tile_indices [%[[ROW]], 0, 0]
-//  CHECK-SAME: to tensor<1x1x8xf32>
-//       CHECK: %[[FLAT:.*]] = nv_tensor_ir.reshape %[[VALUE]] : tensor<1x1x8xf32> -> tensor<1x8xf32>
+//       CHECK: %[[VIEW5:.*]] = memref.reinterpret_cast %[[VALUES]] to offset: [%[[OFFSET]]], sizes: [2, 8], strides: [8, 1]
+//       CHECK: %[[VALUE:.*]] = nv_tensor_ir.load %[[VIEW5]] tile_indices [%[[ROW]], 0]
+//  CHECK-SAME: to tensor<1x8xf32>
+//       CHECK: %[[EXPANDED:.*]] = nv_tensor_ir.reshape %[[VALUE]] : tensor<1x8xf32> -> tensor<1x1x8xf32>
+//       CHECK: %[[FLAT:.*]] = nv_tensor_ir.reshape %[[EXPANDED]] : tensor<1x1x8xf32> -> tensor<1x8xf32>
 //   CHECK-NOT: nv_tensor_ir.reshape
 //       CHECK: %[[NEXT:.*]] = nv_tensor_ir.add %[[CARRY]], %[[FLAT]] : tensor<1x8xf32>
 //       CHECK: scf.yield %[[NEXT]] : tensor<1x8xf32>
@@ -209,8 +213,9 @@ nv_tensor_ir.graph @native_slice_rank(%initial: tensor<2x8xf32>, %values: tensor
 
 // -----
 
-// The native input slice has a different rank from carry. Load that rank
-// directly; only the reshape explicitly present in the body removes its unit axis.
+// The native input slice has a different rank from carry. The load drops the
+// degenerate unit axis and reshapes back to the slice rank, and the reshape in
+// the body removes the axis again.
 // CHECK-LABEL: func.func @native_slice_last_axis_dispatch(
 //  CHECK-SAME: %[[INITIAL:[^:]+]]: memref<2x8xf32,
 //  CHECK-SAME: %[[VALUES:[^:]+]]: memref<2x1x8x5xf32,
@@ -220,10 +225,11 @@ nv_tensor_ir.graph @native_slice_rank(%initial: tensor<2x8xf32>, %values: tensor
 //       CHECK: %[[DELTA:.*]] = arith.muli %[[STEP]], %[[STRIDE]] : index
 //       CHECK: %[[ZERO:.*]] = arith.constant 0 : index
 //       CHECK: %[[OFFSET:.*]] = arith.addi %[[ZERO]], %[[DELTA]] : index
-//       CHECK: %[[VIEW6:.*]] = memref.reinterpret_cast %[[VALUES]] to offset: [%[[OFFSET]]], sizes: [2, 1, 8], strides: [40, 40, 5]
-//       CHECK: %[[VALUE:.*]] = nv_tensor_ir.load %[[VIEW6]] tile_indices [%[[ROW]], 0, 0]
-//  CHECK-SAME: to tensor<1x1x8xf32>
-//       CHECK: %[[FLAT:.*]] = nv_tensor_ir.reshape %[[VALUE]] : tensor<1x1x8xf32> -> tensor<1x8xf32>
+//       CHECK: %[[VIEW6:.*]] = memref.reinterpret_cast %[[VALUES]] to offset: [%[[OFFSET]]], sizes: [2, 8], strides: [40, 5]
+//       CHECK: %[[VALUE:.*]] = nv_tensor_ir.load %[[VIEW6]] tile_indices [%[[ROW]], 0]
+//  CHECK-SAME: to tensor<1x8xf32>
+//       CHECK: %[[EXPANDED:.*]] = nv_tensor_ir.reshape %[[VALUE]] : tensor<1x8xf32> -> tensor<1x1x8xf32>
+//       CHECK: %[[FLAT:.*]] = nv_tensor_ir.reshape %[[EXPANDED]] : tensor<1x1x8xf32> -> tensor<1x8xf32>
 //   CHECK-NOT: nv_tensor_ir.reshape
 //       CHECK: %[[NEXT:.*]] = nv_tensor_ir.add %[[CARRY]], %[[FLAT]] : tensor<1x8xf32>
 //       CHECK: scf.yield %[[NEXT]] : tensor<1x8xf32>

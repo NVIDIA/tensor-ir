@@ -549,6 +549,17 @@ static LogicalResult verifyViewOperands(OpTy op) {
                                << position << ", but got " << *constant;
     }
   }
+  if (rank == 1) {
+    return success();
+  }
+  for (auto [dim, viewSize, tileSize, index] : llvm::enumerate(
+           view.getShape(), tile.getShape(), op.getStaticIndices())) {
+    if (viewSize == 1 && tileSize == 1 && index == 0) {
+      return op->emitOpError()
+             << "expected no degenerate dimensions, but dimension #" << dim
+             << " has view extent 1, tile extent 1 and tile coordinate 0";
+    }
+  }
   return success();
 }
 
@@ -1239,6 +1250,18 @@ Type ReduceOp::getEffectiveComputeType() {
     return elementType;
   default:
     return getComputeElementType(elementType);
+  }
+}
+
+bool ReduceOp::isPrimitiveReduction() {
+  switch (getReductionMode()) {
+  case ReductionMode::add:
+  case ReductionMode::mul:
+  case ReductionMode::max:
+  case ReductionMode::min:
+    return true;
+  default:
+    return false;
   }
 }
 

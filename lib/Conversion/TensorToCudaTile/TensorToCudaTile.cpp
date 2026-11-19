@@ -604,8 +604,9 @@ private:
       return failure();
     }
 
-    // tir-expand-ops replaces composite operations and materializes the CUDA
-    // Tile evaluation type of arithmetic and built-in reductions.
+    // tir-expand-ops replaces composite operations, materializes the CUDA Tile
+    // evaluation type of arithmetic, and rewrites built-in reductions as add,
+    // mul, max, or min reductions in their evaluation type.
     WalkResult unexpanded = op.walk([&](Operation *nested) {
       if (!isa<TensorIRDialect>(nested->getDialect())) {
         return WalkResult::advance();
@@ -614,9 +615,14 @@ private:
       if (isa<EluFwdOp, ExpM1Op, GeluApproxTanhFwdOp, GeluFwdOp, Log1POp,
               SigmoidFwdOp, SoftplusFwdOp, SwishFwdOp>(nested)) {
         expanded = false;
-      } else if (auto reduce = dyn_cast<ReduceOp>(nested)) {
+      } else if (auto reduce = dyn_cast<ReduceOp>(nested);
+                 reduce &&
+                 reduce.getReductionMode() != ReductionMode::customize) {
+        // The reduction lowering rejects the customize mode, which
+        // tir-expand-ops cannot rewrite.
         Type evaluationType = getCudaTileEvaluationType(reduce);
         expanded =
+            reduce.isPrimitiveReduction() &&
             reduce.getInput().getType().getElementType() == evaluationType &&
             reduce.getType().getElementType() == evaluationType;
       } else if (nested->hasTrait<OpTrait::Elementwise>() &&

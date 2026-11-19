@@ -146,11 +146,13 @@ nv_tensor_ir.graph @slice_diamond(
 // Each concatenation branch materializes the shared producer in its own layout.
 // CHECK-LABEL: func.func @concat_diamond_input_dispatch
 //       CHECK: scf.if
-//       CHECK: %[[DIRECT:.*]] = nv_tensor_ir.load {{.*}} strided<[1, 2, 32]
+//       CHECK: %[[DIRECT_ROW:.*]] = nv_tensor_ir.load {{.*}} strided<[1, 32]>> to tensor<1x32xf32>
+//       CHECK: %[[DIRECT:.*]] = nv_tensor_ir.reshape %[[DIRECT_ROW]] : tensor<1x32xf32> -> tensor<1x1x32xf32>
 //       CHECK: %[[ADD:.*]] = nv_tensor_ir.add %[[DIRECT]], %[[DIRECT]]
 //       CHECK: scf.yield %[[ADD]]
 //       CHECK: } else {
-//       CHECK: %[[TRANSPOSED:.*]] = nv_tensor_ir.load {{.*}} strided<[32, 2, 1]
+//       CHECK: %[[TRANSPOSED_ROW:.*]] = nv_tensor_ir.load {{.*}} strided<[32, 1]>> to tensor<1x32xf32>
+//       CHECK: %[[TRANSPOSED:.*]] = nv_tensor_ir.reshape %[[TRANSPOSED_ROW]] : tensor<1x32xf32> -> tensor<1x1x32xf32>
 //       CHECK: %[[ADD_T:.*]] = nv_tensor_ir.add %[[TRANSPOSED]], %[[TRANSPOSED]]
 //       CHECK: scf.yield %[[ADD_T]]
 nv_tensor_ir.graph @concat_diamond_input(
@@ -168,9 +170,11 @@ nv_tensor_ir.graph @concat_diamond_input(
 
 // A pruned concatenation operand is never loaded.
 // CHECK-LABEL: func.func @concat_pruned_first_operand_dispatch
-//       CHECK: %[[LOAD:.*]] = nv_tensor_ir.load {{.*}} memref<10x1x5x{{.*}}, strided<[16, 2, 1], offset: 4>
+//       CHECK: %[[LOAD:.*]] = nv_tensor_ir.load {{.*}} memref<10x5x{{.*}}, strided<[16, 1], offset: 4>> to tensor<8x4xf32>
+//       CHECK: %[[EXPANDED:.*]] = nv_tensor_ir.reshape %[[LOAD]] : tensor<8x4xf32> -> tensor<8x1x4xf32>
 //   CHECK-NOT: nv_tensor_ir.load
-//       CHECK: nv_tensor_ir.store %[[LOAD]]
+//       CHECK: %[[COLLAPSED:.*]] = nv_tensor_ir.reshape %[[EXPANDED]] : tensor<8x1x4xf32> -> tensor<8x4xf32>
+//       CHECK: nv_tensor_ir.store %[[COLLAPSED]]
 nv_tensor_ir.graph @concat_pruned_first_operand(
     %in1: tensor<32x16xf32>, %in2: tensor<32x16xf32>) -> tensor<10x5xf32>
     attributes {tile_size = array<i32: 8, 1, 4>} {

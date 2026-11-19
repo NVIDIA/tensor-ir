@@ -74,12 +74,10 @@ void buildTensorIRTiledProgramFormationPipeline(
   }
 
   pm.addPass(nv_tensor_ir::createBufferizePass());
-  pm.addNestedPass<func::FuncOp>(nv_tensor_ir::createFormGridPass());
-
-  TileReductionsPassOptions stripMiningOptions;
-  stripMiningOptions.reduction_tile_size = opts.cudaTile.reductionTileSize;
+  FormGridPassOptions formGridOptions;
+  formGridOptions.reduction_tile_size = opts.cudaTile.reductionTileSize;
   pm.addNestedPass<func::FuncOp>(
-      nv_tensor_ir::createTileReductionsPass(stripMiningOptions));
+      nv_tensor_ir::createFormGridPass(formGridOptions));
   if (opts.cudaTile.persistenceMode == PersistenceMode::Static) {
     StaticPersistencePassOptions persistenceOptions;
     persistenceOptions.sm_count = opts.cudaTile.smCount;

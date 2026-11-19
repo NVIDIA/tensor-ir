@@ -28,10 +28,12 @@ nv_tensor_ir.graph @unsupported_unsigned_pow_width(%a: tensor<2xui64>, %b: tenso
 
 // -----
 
-nv_tensor_ir.graph @integer_norm2(%a: tensor<4xsi32>) -> tensor<1xsi32> {
+// The conversion lowers add, mul, max, and min reductions; tir-expand-ops
+// rewrites the other built-in modes into these.
+nv_tensor_ir.graph @unexpanded_avg(%a: tensor<4xf32>) -> tensor<1xf32> {
   // expected-error@below {{failed to legalize operation 'nv_tensor_ir.reduce'}}
-  %r = reduce(%a)<dimensions = [0], reduction_mode = <norm2>> : tensor<4xsi32> -> tensor<1xsi32>
-  results %r : tensor<1xsi32>
+  %r = reduce(%a)<dimensions = [0], reduction_mode = <avg>> : tensor<4xf32> -> tensor<1xf32>
+  results %r : tensor<1xf32>
 }
 
 // -----
