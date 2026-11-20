@@ -2350,6 +2350,14 @@ SmallVector<int64_t> MatmulSourceAttr::getContractingShape() const {
 
 llvm::FailureOr<SmallVector<size_t>>
 MatmulSourceAttr::getLhsDimensionMap() const {
+  // For a scalar source, the expected operand strides may not match any
+  // stride in the normalized matmul view. Map its retained unit axes directly
+  // to the K=1 mode instead of using stride matching.
+  SmallVector<int64_t> shape = getLhs().getShape();
+  if (getK() == 1 && llvm::all_of(shape, [](int64_t n) { return n == 1; })) {
+    size_t contractingDimension = tcg::rank(tcg::flatten(getCuteLayout())) - 1;
+    return SmallVector<size_t>(shape.size(), contractingDimension);
+  }
   auto expected = getLhsExpectedStrides(*this);
   if (failed(expected)) {
     return llvm::failure();
@@ -2371,6 +2379,13 @@ MatmulSourceAttr::getLhsDimensionMap() const {
 
 llvm::FailureOr<SmallVector<size_t>>
 MatmulSourceAttr::getRhsDimensionMap() const {
+  // As for the LHS, a scalar source's expected strides may not match the view.
+  // Map its retained unit axes directly to the synthetic K=1 mode.
+  SmallVector<int64_t> shape = getRhs().getShape();
+  if (getK() == 1 && llvm::all_of(shape, [](int64_t n) { return n == 1; })) {
+    size_t contractingDimension = tcg::rank(tcg::flatten(getCuteLayout())) - 1;
+    return SmallVector<size_t>(shape.size(), contractingDimension);
+  }
   auto expected = getRhsExpectedStrides(*this);
   if (failed(expected)) {
     return llvm::failure();

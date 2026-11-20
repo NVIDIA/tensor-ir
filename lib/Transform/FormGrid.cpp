@@ -937,8 +937,17 @@ planMatmulTile(MatmulOp matmul, LayoutSourceAttrInterface requested,
                         planOperandTile(*lhsDimensionMap));
   MLIR_ASSIGN_OR_RETURN(MatmulOperandTilePlan rhs,
                         planOperandTile(*rhsDimensionMap));
-  if (lhs.contractingDimensions.size() != contractionShape.size() ||
-      rhs.contractingDimensions.size() != contractionShape.size()) {
+  // For an outer product, layout normalization removes all operand contracting
+  // dimensions, then inserts a (1:0) mode into the matmul view. Allow this unit
+  // contraction to be absent from operand maps. The canonical MMA reshapes below
+  // will restore K=1.
+  bool hasImplicitUnitContraction = contractionShape.size() == 1 &&
+                                    contractionShape.front() == 1 &&
+                                    lhs.contractingDimensions.size() <= 1 &&
+                                    rhs.contractingDimensions.size() <= 1;
+  if (!hasImplicitUnitContraction &&
+      (lhs.contractingDimensions.size() != contractionShape.size() ||
+       rhs.contractingDimensions.size() != contractionShape.size())) {
     return matmul.emitError(
         "matmul operand maps do not cover every contracting dimension");
   }
