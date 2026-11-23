@@ -93,7 +93,7 @@
 // RUN: tensor_ir-compiler %t/options.mlir --auto-gdc-insertion=conservative \
 // RUN:   --bytecode-version=current --report=- \
 // RUN:   | FileCheck %s --check-prefix=AUTO-GDC
-// RUN: tensor_ir-compiler %t/options.mlir --bytecode-version=13.3.3 \
+// RUN: tensor_ir-compiler %t/options.mlir --bytecode-version=13.3 \
 // RUN:   --codegen-strategy=affine-map --tile-size=4,4 \
 // RUN:   --dump-tileir-bc=%t.bc --report=- | FileCheck %s --check-prefix=AFFINE
 // RUN: test -s %t.bc
@@ -107,7 +107,7 @@
 
 // AUTO-GDC: "invocation": "{{.*}} auto-gdc-insertion=conservative {{.*}}"
 // AUTO-GDC: "uses_pdl": true
-// AFFINE: "invocation": "{{.*}} tile-size=4x4 {{.*}} bytecode-version=13.3.3 {{.*}} codegen-strategy=affine-map {{.*}}"
+// AFFINE: "invocation": "{{.*}} tile-size=4x4 {{.*}} bytecode-version=13.3 {{.*}} codegen-strategy=affine-map {{.*}}"
 // STATIC-PERSISTENCE: "invocation": "{{.*}} occupancy=2 sm-count=148 {{.*}} persistence-mode=static {{.*}}"
 // STATIC-PERSISTENCE: "kernel_target": "sm_100a"
 // OVERRIDE: "invocation": "{{.*}} tile-size= {{.*}}"
