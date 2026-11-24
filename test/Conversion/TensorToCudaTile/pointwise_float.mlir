@@ -33,16 +33,28 @@ nv_tensor_ir.graph @test_fma_attrs(
 
 // -----
 
+// CHECK-LABEL: @test_fma_attrs_bf16
+// CHECK: %[[RESULT:.*]] = fma %{{.*}}, %{{.*}}, %{{.*}} rounding<negative_inf> : tile<{{[0-9]+}}xbf16>
+// CHECK: store_view_tko weak %[[RESULT]]
+nv_tensor_ir.graph @test_fma_attrs_bf16(
+    %lhs: tensor<128xbf16>, %rhs: tensor<128xbf16>, %acc: tensor<128xbf16>)
+    -> tensor<128xbf16> {
+  %out = fma %lhs, %rhs, %acc <rounding_mode = negative_inf> : tensor<128xbf16>
+  results %out : tensor<128xbf16>
+}
+
+// -----
+
 // CHECK-LABEL: @test_fma_op_f16
 // CHECK: %[[LHS:.*]], %{{.*}} = load_view_tko {{.*}} -> [[TILE:tile<[0-9]+xf16>]]
 // CHECK: %[[RHS:.*]], %{{.*}} = load_view_tko {{.*}} -> [[TILE]]
 // CHECK: %[[ACC:.*]], %{{.*}} = load_view_tko {{.*}} -> [[TILE]]
-// CHECK: %[[RESULT:.*]] = fma %[[LHS]], %[[RHS]], %[[ACC]] : [[TILE]]
+// CHECK: %[[RESULT:.*]] = fma %[[LHS]], %[[RHS]], %[[ACC]] rounding<zero> : [[TILE]]
 // CHECK: store_view_tko weak %[[RESULT]]
 nv_tensor_ir.graph @test_fma_op_f16(
     %lhs: tensor<128xf16>, %rhs: tensor<128xf16>, %acc: tensor<128xf16>)
     -> tensor<128xf16> {
-  %out = fma %lhs, %rhs, %acc : tensor<128xf16>
+  %out = fma %lhs, %rhs, %acc <rounding_mode = zero> : tensor<128xf16>
   results %out : tensor<128xf16>
 }
 

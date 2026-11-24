@@ -1075,12 +1075,18 @@ nv_tensor_ir.graph @convert_si8_to_ui16(%arg0: tensor<4x8x16xsi8>) -> tensor<4x8
 
 // -----
 
+// Equal-width conversion preserves bits; subsequent widening uses the new signedness.
+// For example: -1si8 -> 255ui8 -> 255ui32.
 // CHECK-LABEL: entry @convert_si8_to_ui8(
-// CHECK: %[[ARG0:.*]], %{{.*}} = load_view_tko
-// CHECK: store_view_tko weak %[[ARG0]]
-nv_tensor_ir.graph @convert_si8_to_ui8(%arg0: tensor<4x8x16xsi8>) -> tensor<4x8x16xui8> {
+// CHECK: %[[ARG0:.*]], %{{.*}} = load_view_tko {{.*}} -> tile<[[DIMS:.*]]xi8>
+// CHECK-DAG: %[[WIDE:.*]] = exti %[[ARG0]] unsigned : tile<[[DIMS]]xi8> -> tile<[[DIMS]]xi32>
+// CHECK-DAG: store_view_tko weak %[[ARG0]],
+// CHECK-DAG: store_view_tko weak %[[WIDE]],
+nv_tensor_ir.graph @convert_si8_to_ui8(%arg0: tensor<4x8x16xsi8>)
+    -> (tensor<4x8x16xui8>, tensor<4x8x16xui32>) {
     %convert = "nv_tensor_ir.convert"(%arg0) : (tensor<4x8x16xsi8>) -> tensor<4x8x16xui8>
-    results %convert : tensor<4x8x16xui8>
+    %wide = "nv_tensor_ir.convert"(%convert) : (tensor<4x8x16xui8>) -> tensor<4x8x16xui32>
+    results %convert, %wide : tensor<4x8x16xui8>, tensor<4x8x16xui32>
 }
 
 // -----
@@ -1227,12 +1233,18 @@ nv_tensor_ir.graph @convert_ui8_to_si16(%arg0: tensor<4x8x16xui8>) -> tensor<4x8
 
 // -----
 
+// Equal-width conversion preserves bits; subsequent widening uses the new signedness.
+// For example: 255ui8 -> -1si8 -> -1si32.
 // CHECK-LABEL: entry @convert_ui8_to_si8(
-// CHECK: %[[ARG0:.*]], %{{.*}} = load_view_tko
-// CHECK: store_view_tko weak %[[ARG0]]
-nv_tensor_ir.graph @convert_ui8_to_si8(%arg0: tensor<4x8x16xui8>) -> tensor<4x8x16xsi8> {
+// CHECK: %[[ARG0:.*]], %{{.*}} = load_view_tko {{.*}} -> tile<[[DIMS:.*]]xi8>
+// CHECK-DAG: %[[WIDE:.*]] = exti %[[ARG0]] signed : tile<[[DIMS]]xi8> -> tile<[[DIMS]]xi32>
+// CHECK-DAG: store_view_tko weak %[[ARG0]],
+// CHECK-DAG: store_view_tko weak %[[WIDE]],
+nv_tensor_ir.graph @convert_ui8_to_si8(%arg0: tensor<4x8x16xui8>)
+    -> (tensor<4x8x16xsi8>, tensor<4x8x16xsi32>) {
     %convert = "nv_tensor_ir.convert"(%arg0) : (tensor<4x8x16xui8>) -> tensor<4x8x16xsi8>
-    results %convert : tensor<4x8x16xsi8>
+    %wide = "nv_tensor_ir.convert"(%convert) : (tensor<4x8x16xsi8>) -> tensor<4x8x16xsi32>
+    results %convert, %wide : tensor<4x8x16xsi8>, tensor<4x8x16xsi32>
 }
 
 // -----
