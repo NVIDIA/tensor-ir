@@ -783,6 +783,70 @@ TEST(SimplifiedTensorSizeTest, DerivesByteSizeFromDescriptor) {
   ASSERT_NE(f32->hostPtr(), nullptr);
 }
 
+TEST(SimplifiedTensorSizeTest, RejectsMismatchedShapeAndStrideRanks) {
+  SimplifiedTensor tensor;
+  EXPECT_FALSE(tensor.init("rank_mismatch", /*dims=*/{2, 3}, /*strides=*/{1},
+                           DataType::FLOAT32));
+}
+
+TEST(SimplifiedTensorSizeTest, RejectsNegativeDimension) {
+  SimplifiedTensor tensor;
+  ASSERT_TRUE(tensor.init("negative_dimension", /*dims=*/{-2, 3},
+                          /*strides=*/{3, 1}, DataType::FLOAT32));
+  EXPECT_FALSE(tensor.getSizeInBytes().has_value());
+  EXPECT_FALSE(tensor.getDesc()
+                   .validateStridedOffsetsWithinAllocation(tensor.getName())
+                   .ok());
+}
+
+TEST(SimplifiedTensorSizeTest, RejectsNegativeStride) {
+  SimplifiedTensor tensor;
+  ASSERT_TRUE(tensor.init("negative_stride", /*dims=*/{2, 3},
+                          /*strides=*/{3, -1}, DataType::FLOAT32));
+  EXPECT_FALSE(tensor.getSizeInBytes().has_value());
+  EXPECT_FALSE(tensor.getDesc()
+                   .validateStridedOffsetsWithinAllocation(tensor.getName())
+                   .ok());
+}
+
+TEST(SimplifiedTensorSizeTest, DetectsStorageOffsetOverflowWithoutAllocating) {
+  // On a size_t with N bits, maxStride is 2^(N-1)-1. All shape products
+  // remain small; only the physical strides approach the storage-size limit.
+  const int64_t maxStride = std::numeric_limits<size_t>::max() / 2;
+  struct OverflowCase {
+    const char *name;
+    std::vector<int64_t> dims;
+    std::vector<int64_t> strides;
+  };
+  const OverflowCase cases[] = {
+      {"offset_multiplication", {4}, {maxStride}},
+      {"offset_accumulation", {2, 2, 2}, {maxStride, maxStride, 2}},
+      {"element_count", {2, 2, 2}, {maxStride, maxStride, 1}},
+  };
+  for (const auto &test : cases) {
+    SCOPED_TRACE(test.name);
+    SimplifiedTensor tensor;
+    ASSERT_TRUE(
+        tensor.init(test.name, test.dims, test.strides, DataType::INT8));
+    EXPECT_FALSE(tensor.getSizeInBytes().has_value());
+    EXPECT_FALSE(tensor.getDesc()
+                     .validateStridedOffsetsWithinAllocation(tensor.getName())
+                     .ok());
+  }
+
+  // The last element is at 2*maxStride = SIZE_MAX-1, so SIZE_MAX bytes
+  // are representable. Query this boundary without allocating its storage.
+  SimplifiedTensor representable;
+  ASSERT_TRUE(representable.init("representable", /*dims=*/{3},
+                                 /*strides=*/{maxStride}, DataType::INT8));
+  EXPECT_EQ(representable.getSizeInBytes(),
+            std::optional<size_t>(std::numeric_limits<size_t>::max()));
+  EXPECT_TRUE(
+      representable.getDesc()
+          .validateStridedOffsetsWithinAllocation(representable.getName())
+          .ok());
+}
+
 TEST(SimplifiedTensorTest, FillsAndComparesEveryDataTypeWithExplicitStrides) {
   for (DataType dtype : {DataType::BOOL, DataType::FLOAT32, DataType::FLOAT16,
                          DataType::BFLOAT16, DataType::F8E4M3FN,
@@ -2270,6 +2334,91 @@ TEST(SliceNodeValidationTest, RejectsInvalidSliceParameters) {
                          /*sliceStrides=*/{1, 1})
                    .validate()
                    .ok());
+}
+
+TEST(SliceNodeValidationTest, RejectsInvalidBoundsBeforeWritingOutput) {
+  auto input = makeTensor("input", {4, 5});
+  auto output = makeTensor("output", {2, 2});
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  struct BoundsCase {
+    const char *name;
+    std::vector<int64_t> starts;
+    std::vector<int64_t> limits;
+    const char *expectedError;
+  };
+  const BoundsCase cases[] = {
+      {"negative_start", {-1, 0}, {2, 2}, "non-negative"},
+      {"negative_limit", {0, 0}, {-1, 2}, "non-negative"},
+      {"reversed_bounds", {2, 0}, {1, 2}, "start must not exceed limit"},
+      {"wrong_output_extent", {0, 0}, {3, 2}, "output dimension"},
+      {"empty_interval_with_nonempty_output",
+       {1, 0},
+       {1, 2},
+       "output dimension"},
+  };
+  for (const auto &test : cases) {
+    SCOPED_TRACE(test.name);
+    fillContiguous(output, 10.0f);
+    Status status = SliceNode(input, output, test.starts, test.limits,
+                              /*sliceStrides=*/{1, 1})
+                        .execute();
+    EXPECT_EQ(status.code(), mlir::nv_tensor_ir::StatusCode::kInvalidArgument);
+    EXPECT_NE(status.message().find(test.expectedError), std::string::npos);
+    expectFloatData(output, {10.0f, 11.0f, 12.0f, 13.0f});
+  }
+}
+
+TEST(ReferenceGraphTest, SlicesPaddedStorageWithNonUnitSteps) {
+  const char *source = R"MLIR(
+    nv_tensor_ir.graph @strided_slice(
+        %input: tensor<4x5xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [13, 2]>}
+    ) -> (tensor<2x2xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 4]>}) {
+      %s = slice %input starts = [1, 1] limits = [4, 5] strides = [2, 3]
+          : tensor<4x5xf32> -> tensor<2x2xf32>
+      results %s : tensor<2x2xf32>
+    }
+  )MLIR";
+  mlir::MLIRContext context;
+  context.getOrLoadDialect<mlir::nv_tensor_ir::TensorIRDialect>();
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(source, &context);
+  ASSERT_TRUE(module);
+  ReferenceGraph graph;
+  Status status = graph.buildFromMLIR(*module);
+  ASSERT_TRUE(status.ok()) << status.message();
+  ASSERT_EQ(graph.getInputTensors().size(), 1u);
+  ASSERT_EQ(graph.getOutputTensors().size(), 1u);
+  auto input = graph.getInputTensors().front();
+  auto output = graph.getOutputTensors().front();
+  // Input's last offset is 3*13+4*2=47; output's is 1+4=5.
+  ASSERT_EQ(input->getSizeInBytes(), std::optional<size_t>(48 * sizeof(float)));
+  ASSERT_EQ(output->getSizeInBytes(), std::optional<size_t>(6 * sizeof(float)));
+  float *inputData = hostDataFloat(input);
+  float *outputData = hostDataFloat(output);
+  std::fill_n(inputData, 48, -99.0f);
+  std::fill_n(outputData, 6, -7.0f);
+  for (int64_t row = 0; row < 4; ++row) {
+    for (int64_t col = 0; col < 5; ++col) {
+      inputData[row * 13 + col * 2] = 10 * row + col;
+    }
+  }
+
+  status = graph.execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  // Select coordinates (1,1), (1,4), (3,1), (3,4), at input offsets
+  // 15, 21, 41, 47. Output offsets 0, 4, 1, 5 preserve its padding.
+  const float expectedStorage[] = {11.0f, 31.0f, -7.0f, -7.0f, 14.0f, 34.0f};
+  for (int i = 0; i < 6; ++i) {
+    EXPECT_EQ(outputData[i], expectedStorage[i]) << "storage offset " << i;
+  }
+  const int64_t expectedOffsets[] = {0, 4, 1, 5};
+  const float expectedValues[] = {11.0f, 14.0f, 31.0f, 34.0f};
+  for (int64_t i = 0; i < 4; ++i) {
+    EXPECT_EQ(output->getStorageIndex(i), expectedOffsets[i]);
+    EXPECT_EQ(output->hostElement<float>(i), expectedValues[i]);
+  }
 }
 
 TEST(ReshapeNodeTest, PreservesCanonicalLinearOrder) {
