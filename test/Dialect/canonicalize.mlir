@@ -73,6 +73,105 @@ nv_tensor_ir.graph @keep_lossy_converts(
 
 // -----
 
+// Every ui8 value, including 255, fits in si16 and si32.
+// CHECK-LABEL: nv_tensor_ir.graph @merge_unsigned_to_wider_signed_converts
+// CHECK-SAME:  %[[INPUT:.*]]: tensor<8xui8>
+// CHECK:       %[[RESULT:.*]] = convert %[[INPUT]]
+// CHECK-SAME:    : tensor<8xui8> -> tensor<8xsi32>
+// CHECK-NOT:   convert
+// CHECK:       results %[[RESULT]] : tensor<8xsi32>
+nv_tensor_ir.graph @merge_unsigned_to_wider_signed_converts(
+    %input: tensor<8xui8>) -> tensor<8xsi32> {
+  %wide = convert %input : tensor<8xui8> -> tensor<8xsi16>
+  %result = convert %wide : tensor<8xsi16> -> tensor<8xsi32>
+  results %result : tensor<8xsi32>
+}
+
+// -----
+
+// 255 becomes -1 in si8; direct ui8 to si16 would produce 255.
+// CHECK-LABEL: nv_tensor_ir.graph @keep_equal_width_unsigned_to_signed_converts
+// CHECK-SAME:  %[[INPUT:.*]]: tensor<8xui8>
+// CHECK:       %[[SIGNED:.*]] = convert %[[INPUT]]
+// CHECK-SAME:    : tensor<8xui8> -> tensor<8xsi8>
+// CHECK:       %[[RESULT:.*]] = convert %[[SIGNED]]
+// CHECK-SAME:    : tensor<8xsi8> -> tensor<8xsi16>
+// CHECK:       results %[[RESULT]] : tensor<8xsi16>
+nv_tensor_ir.graph @keep_equal_width_unsigned_to_signed_converts(
+    %input: tensor<8xui8>) -> tensor<8xsi16> {
+  %signed = convert %input : tensor<8xui8> -> tensor<8xsi8>
+  %result = convert %signed : tensor<8xsi8> -> tensor<8xsi16>
+  results %result : tensor<8xsi16>
+}
+
+// -----
+
+// Sign extension preserves every si8 value, including -128.
+// CHECK-LABEL: nv_tensor_ir.graph @merge_signed_widening_converts
+// CHECK-SAME:  %[[INPUT:.*]]: tensor<8xsi8>
+// CHECK:       %[[RESULT:.*]] = convert %[[INPUT]]
+// CHECK-SAME:    : tensor<8xsi8> -> tensor<8xsi32>
+// CHECK-NOT:   convert
+// CHECK:       results %[[RESULT]] : tensor<8xsi32>
+nv_tensor_ir.graph @merge_signed_widening_converts(
+    %input: tensor<8xsi8>) -> tensor<8xsi32> {
+  %wide = convert %input : tensor<8xsi8> -> tensor<8xsi16>
+  %result = convert %wide : tensor<8xsi16> -> tensor<8xsi32>
+  results %result : tensor<8xsi32>
+}
+
+// -----
+
+// -1 becomes 65535 in ui16; direct si8 to si32 would remain -1.
+// CHECK-LABEL: nv_tensor_ir.graph @keep_signed_to_unsigned_converts
+// CHECK-SAME:  %[[INPUT:.*]]: tensor<8xsi8>
+// CHECK:       %[[UNSIGNED:.*]] = convert %[[INPUT]]
+// CHECK-SAME:    : tensor<8xsi8> -> tensor<8xui16>
+// CHECK:       %[[RESULT:.*]] = convert %[[UNSIGNED]]
+// CHECK-SAME:    : tensor<8xui16> -> tensor<8xsi32>
+// CHECK:       results %[[RESULT]] : tensor<8xsi32>
+nv_tensor_ir.graph @keep_signed_to_unsigned_converts(
+    %input: tensor<8xsi8>) -> tensor<8xsi32> {
+  %unsigned = convert %input : tensor<8xsi8> -> tensor<8xui16>
+  %result = convert %unsigned : tensor<8xui16> -> tensor<8xsi32>
+  results %result : tensor<8xsi32>
+}
+
+// -----
+
+// bf16 has 8 significant bits, enough for every ui8 value (0 through 255).
+// CHECK-LABEL: nv_tensor_ir.graph @merge_exact_integer_to_float_converts
+// CHECK-SAME:  %[[INPUT:.*]]: tensor<8xui8>
+// CHECK:       %[[RESULT:.*]] = convert %[[INPUT]]
+// CHECK-SAME:    : tensor<8xui8> -> tensor<8xf32>
+// CHECK-NOT:   convert
+// CHECK:       results %[[RESULT]] : tensor<8xf32>
+nv_tensor_ir.graph @merge_exact_integer_to_float_converts(
+    %input: tensor<8xui8>) -> tensor<8xf32> {
+  %exact = convert %input : tensor<8xui8> -> tensor<8xbf16>
+  %result = convert %exact : tensor<8xbf16> -> tensor<8xf32>
+  results %result : tensor<8xf32>
+}
+
+// -----
+
+// bf16 rounds 257 to 256; direct ui16 to f32 represents 257 exactly.
+// CHECK-LABEL: nv_tensor_ir.graph @keep_rounded_integer_to_float_converts
+// CHECK-SAME:  %[[INPUT:.*]]: tensor<8xui16>
+// CHECK:       %[[ROUNDED:.*]] = convert %[[INPUT]]
+// CHECK-SAME:    : tensor<8xui16> -> tensor<8xbf16>
+// CHECK:       %[[RESULT:.*]] = convert %[[ROUNDED]]
+// CHECK-SAME:    : tensor<8xbf16> -> tensor<8xf32>
+// CHECK:       results %[[RESULT]] : tensor<8xf32>
+nv_tensor_ir.graph @keep_rounded_integer_to_float_converts(
+    %input: tensor<8xui16>) -> tensor<8xf32> {
+  %rounded = convert %input : tensor<8xui16> -> tensor<8xbf16>
+  %result = convert %rounded : tensor<8xbf16> -> tensor<8xf32>
+  results %result : tensor<8xf32>
+}
+
+// -----
+
 // Dynamic shapes do not prevent lossless convert merging.
 // CHECK-LABEL: nv_tensor_ir.graph @merge_dynamic_converts
 // CHECK-SAME:  %[[INPUT:.*]]: tensor<?xf16>
