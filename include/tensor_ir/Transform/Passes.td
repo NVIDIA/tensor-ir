@@ -7,6 +7,7 @@
 #define TENSOR_IR_TRANSFORM_PASSES
 
 include "mlir/Pass/PassBase.td"
+include "tensor_ir/Options/Enums.td"
 
 def EraseShapeAssumptionsPass : Pass<"tir-erase-shape-assumptions"> {
   let summary = "Erase TensorIR shape assumptions";
@@ -437,19 +438,12 @@ def HostToObjectPass : Pass<"tir-host-to-object", "ModuleOp"> {
               "::mlir::nv_tensor_ir::HostArch",
               [{::mlir::nv_tensor_ir::HostArch::Native}],
               "Host architecture. Default is uses host architecture.",
-              [{::llvm::cl::values(
-               clEnumValN(::mlir::nv_tensor_ir::HostArch::Native, "native", "Host architecture"),
-               clEnumValN(::mlir::nv_tensor_ir::HostArch::X86_64, "x86_64", "X86_64 architecture"),
-               clEnumValN(::mlir::nv_tensor_ir::HostArch::AArch64, "aarch64", "AArch64 architecture")
-            )}]>,
+              HostArchEnum.clValues>,
     Option<"hostOS", "host-os",
               "::mlir::nv_tensor_ir::HostOS",
               [{::mlir::nv_tensor_ir::HostOS::Linux}],
               "Host OS. Ignored if 'host-arch=native'.",
-              [{::llvm::cl::values(
-               clEnumValN(::mlir::nv_tensor_ir::HostOS::Linux, "linux", "Linux OS"),
-               clEnumValN(::mlir::nv_tensor_ir::HostOS::Windows, "windows", "Windows OS")
-            )}]>,
+              HostOSEnum.clValues>,
     Option<"dropHostIR", "drop-host-ir", "bool", "false",
            "Drop the host IR after translation. Default is `false`">,
   ];
@@ -459,18 +453,7 @@ class CudaTileRemarkOption<string name, string argument, string defaultValue,
                            string description>
     : Option<name, argument, "::mlir::nv_tensor_ir::RemarkCategory",
              "::mlir::nv_tensor_ir::RemarkCategory::" # defaultValue,
-             description, [{llvm::cl::values(
-               clEnumValN(::mlir::nv_tensor_ir::RemarkCategory::None,
-                          "none", "Disable remarks"),
-               clEnumValN(::mlir::nv_tensor_ir::RemarkCategory::Inherit,
-                          "inherit", "Use the global remark category"),
-               clEnumValN(::mlir::nv_tensor_ir::RemarkCategory::All,
-                          "all", "Enable all categories"),
-               clEnumValN(::mlir::nv_tensor_ir::RemarkCategory::Memory,
-                          "memory", "Memory optimization remarks"),
-               clEnumValN(::mlir::nv_tensor_ir::RemarkCategory::TensorCore,
-                          "tensorcore", "Tensor-core optimization remarks")
-             )}]>;
+             description, RemarkCategoryEnum.clValues>;
 
 def CudaTileToBinaryPass : Pass<"tir-cuda-tile-to-binary", "ModuleOp"> {
   let summary = "Serialize CUDA Tile device code into a module resource";
@@ -491,13 +474,7 @@ def CudaTileToBinaryPass : Pass<"tir-cuda-tile-to-binary", "ModuleOp"> {
     Option<"artifactKind", "artifact-kind",
            "::mlir::nv_tensor_ir::ArtifactKind",
            "::mlir::nv_tensor_ir::ArtifactKind::TileIR", "Device binary format",
-           [{llvm::cl::values(
-             clEnumValN(
-               ::mlir::nv_tensor_ir::ArtifactKind::TileIR, "tileir",
-               "TileIR bytecode"),
-             clEnumValN(
-               ::mlir::nv_tensor_ir::ArtifactKind::Cubin, "cubin",
-               "Cubin with bytecode fallback"))}]>,
+           ArtifactKindEnum.clValues>,
     Option<"tileirasPath", "tileiras-path", "std::string", "\"\"",
            "Path to the tileiras executable">,
     Option<"cudaToolkitPath", "cuda-toolkit-path", "std::string", "\"\"",

@@ -5,7 +5,7 @@ add_tensor_ir_library(NVTensorIRRegistration
 
   EXCLUDE_FROM_LIBMLIR
 
-  LINK_LIBS PUBLIC  
+  LINK_LIBS PUBLIC
   CudaTileDialect
   CudaTileTransforms
 
@@ -17,6 +17,7 @@ add_tensor_ir_library(NVTensorIRRegistration
   MLIRBufferizationTransforms
   MLIRBuiltinToLLVMIRTranslation
   MLIRCastInterfaces
+  MLIRComplexToLLVM
   MLIRControlFlowToLLVM
   MLIRFuncDialect
   MLIRFuncInlinerExtension
@@ -25,6 +26,7 @@ add_tensor_ir_library(NVTensorIRRegistration
   MLIRGPUToGPURuntimeTransforms
   MLIRGPUTransforms
   MLIRIR
+  MLIRIndexToLLVM
   MLIRLinalgDialect
   MLIRLinalgTransforms
   MLIRLLVMDialect
@@ -48,6 +50,7 @@ add_tensor_ir_library(NVTensorIRRegistration
   MLIRTransformTuneExtension
   MLIRTransforms
   MLIRUBDialect
+  MLIRUBToLLVM
   MLIRVectorDialect
   MLIRVectorToLLVM
   MLIRVectorTransforms
@@ -58,5 +61,4 @@ add_tensor_ir_library(NVTensorIRRegistration
   NVTensorIR::ToCudaTileConversion
   NVTensorIR::ToLinalgConversion
   NVTensorIR::Transform
-
 )

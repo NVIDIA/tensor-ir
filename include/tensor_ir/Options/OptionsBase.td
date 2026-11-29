@@ -184,30 +184,61 @@ class ShapeOption<string cppName, string flag, string helpStr,
 class ComponentOptions<string name> {
   string componentName = name;
   string clCategory = "";
-  /// Empty for tool-local components omitted from CompilerInvocation.
+  /// CompilerInvocation field holding this component; components with one are
+  /// stored in definition order. Empty for tool-local components.
   string invocationMember = "";
   list<Option> options = [];
   /// Optional qualified cross-field validator returning an error string.
   string verifyFunction = "";
 }
 
-/// Components stored in CompilerInvocation, each exactly once, in stable order.
-class CompilerInvocationOptions<list<ComponentOptions> comps> {
-  list<ComponentOptions> components = comps;
+/// Appends options to `comp`, after its own options and earlier extensions.
+/// Options that only some build configurations provide are declared this way
+/// in a file of their own.
+class ComponentExtension<ComponentOptions comp, list<Option> opts> {
+  ComponentOptions component = comp;
+  list<Option> options = opts;
 }
 
-/// Selects a component option for a pipeline, with an optional default override.
+/// Selects option `name` of `owner`, including options its extensions add, for
+/// a pipeline, with an optional default override. `owner` must have an
+/// invocationMember.
 class PipelineOption<ComponentOptions owner, string name, string default = ""> {
-  string invocationMember = owner.invocationMember;
-  list<Option> matches = !filter(opt, owner.options, !eq(opt.varName, name));
-  assert !eq(!size(matches), 1), "unknown option field '" # name # "' in component '" # owner.componentName # "'";
-  assert !ne(invocationMember, ""), "pipeline component '" # owner.componentName # "' must have an invocationMember";
+  ComponentOptions component = owner;
+  string optionName = name;
   string defaultValue = default;
 }
 
 /// Generates a PassPipelineOptions struct and its CompilerInvocation adapter.
 class PipelineOptions<list<PipelineOption> opts> {
   list<PipelineOption> options = opts;
+}
+
+/// Appends options to the pipeline `pipeline`, after its own options and
+/// earlier extensions.
+class PipelineOptionsExtension<PipelineOptions pipeline,
+                               list<PipelineOption> opts> {
+  PipelineOptions pipelineOptions = pipeline;
+  list<PipelineOption> options = opts;
+}
+
+/// Exposes option `name` of `owner` as a read/write property of the Python
+/// `CompileOptions`, through its typed C API accessors. The property is named
+/// `pyName`, or the option's flag with '-' replaced by '_' when that is empty.
+/// An enum option needs a PythonEnum for its enum.
+class PythonOption<ComponentOptions owner, string name, string pyName = ""> {
+  ComponentOptions component = owner;
+  string optionName = name;
+  string pythonName = pyName;
+}
+
+/// Exposes the C API enum generated for `enumDef` as the Python enum `pyName`.
+/// Its values are named by the case symbols, upper-cased when `upperCase` is
+/// set.
+class PythonEnum<EnumInfo enumDef, string pyName, bit upperCase = 0> {
+  EnumInfo enumInfo = enumDef;
+  string pythonName = pyName;
+  bit upperCaseValues = upperCase;
 }
 
 #endif // TENSORIR_OPTIONS_OPTIONS_BASE

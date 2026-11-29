@@ -17,12 +17,10 @@ declare_mlir_python_sources(TensorIRPythonPublicSources
     tuner/*.py
 )
 
-set(_tensor_ir_python_dialect_dependencies
-  "${TENSOR_IR_SOURCE_DIR}/include/tensor_ir/Dialect/TensorOps.td"
-  "${TENSOR_IR_SOURCE_DIR}/include/tensor_ir/Dialect/TensorOpsBase.td"
-  "${TENSOR_IR_SOURCE_DIR}/include/tensor_ir/Dialect/TensorAttrs.td"
-  "${TENSOR_IR_SOURCE_DIR}/include/tensor_ir/Dialect/TensorTypes.td"
-)
+# Ninja reads the transitive .td includes from the TableGen depfile; other
+# generators rely on this list.
+file(GLOB _tensor_ir_python_dialect_dependencies
+  "${TENSOR_IR_SOURCE_DIR}/include/tensor_ir/Dialect/*.td")
 
 # GEN_ENUM_BINDINGS_TD_FILE is resolved against ROOT_DIR, so it has to be a
 # relative path. Derive it rather than hand-counting `../`s.

@@ -21,45 +21,6 @@ def DeviceTargetOptions : ComponentOptions<"DeviceTarget"> {
   ];
 }
 
-def OptimizationRemarkOptions : ComponentOptions<"OptimizationRemark"> {
-  let clCategory = "TensorIR Optimization Remark Options";
-  let invocationMember = "optimizationRemarks";
-  let options = [
-    EnumOption<"remarksFilter", "remarks", RemarkCategoryEnum, "None",
-               "Enable optimization remarks by category">,
-    EnumOption<"remarksPassedFilter", "remarks-passed", RemarkCategoryEnum,
-               "Inherit", "Override passed remark category (including none)">,
-    EnumOption<"remarksMissedFilter", "remarks-missed", RemarkCategoryEnum,
-               "Inherit", "Override missed remark category (including none)">,
-    EnumOption<"remarksFailedFilter", "remarks-failed", RemarkCategoryEnum,
-               "Inherit", "Override failed remark category (including none)">,
-    EnumOption<"remarksAnalysisFilter", "remarks-analysis", RemarkCategoryEnum,
-               "Inherit", "Override analysis remark category (including none)">,
-    StringOption<"remarksOutputFile", "remarks-output-file",
-                 "Remark YAML destination; empty uses stderr, - uses stdout">
-  ];
-}
-
-def CompilerDebugOptions : ComponentOptions<"CompilerDebug"> {
-  let clCategory = "TensorIR Compiler Debug Options";
-  let invocationMember = "debug";
-  let options = [
-    FlagOption<"printIRAfterAll", "print-ir-after-all",
-               "Print IR after every pass">,
-    StringOption<"printIRTreeDir", "print-ir-tree-dir",
-               "Directory to print per-pass IR snapshots">,
-    StringOption<"reproducerDir", "reproducer-dir",
-               "Directory to write MLIR pass pipeline crash reproducers">,
-    FlagOption<"enableTiming", "timing", "Enable timing of compilation">,
-    StringOption<"dumpCudaTileIRPath", "dump-ir",
-               "Path to dump CUDA Tile IR">,
-    StringOption<"dumpTileIRBCPath", "dump-tileir-bc",
-               "Path to dump Tile IR bytecode">,
-    FlagOption<"printCudaTileIR", "print-cuda-tile-ir",
-           "Print CUDA Tile IR">,
-  ];
-}
-
 def CudaTileCodegenStrategyOpt
     : EnumOption<"codegenStrategy", "codegen-strategy",
                  CudaTileCodegenStrategyEnum, "LayoutPropagation",
@@ -143,14 +104,44 @@ def CudaTileOptions : ComponentOptions<"CudaTile"> {
        CudaTileCodegenStrategyOpt, CudaTileArtifactKindOpt, PersistenceModeOpt];
 }
 
-def CompilerInvocation
-    : CompilerInvocationOptions<[
-        DeviceTargetOptions,
-        CodegenOptions,
-        CudaTileOptions,
-        CompilerDebugOptions,
-        OptimizationRemarkOptions
-      ]>;
+def CompilerDebugOptions : ComponentOptions<"CompilerDebug"> {
+  let clCategory = "TensorIR Compiler Debug Options";
+  let invocationMember = "debug";
+  let options = [
+    FlagOption<"printIRAfterAll", "print-ir-after-all",
+               "Print IR after every pass">,
+    StringOption<"printIRTreeDir", "print-ir-tree-dir",
+               "Directory to print per-pass IR snapshots">,
+    StringOption<"reproducerDir", "reproducer-dir",
+               "Directory to write MLIR pass pipeline crash reproducers">,
+    FlagOption<"enableTiming", "timing", "Enable timing of compilation">,
+    StringOption<"dumpCudaTileIRPath", "dump-ir",
+               "Path to dump CUDA Tile IR">,
+    StringOption<"dumpTileIRBCPath", "dump-tileir-bc",
+               "Path to dump Tile IR bytecode">,
+    FlagOption<"printCudaTileIR", "print-cuda-tile-ir",
+           "Print CUDA Tile IR">,
+  ];
+}
+
+def OptimizationRemarkOptions : ComponentOptions<"OptimizationRemark"> {
+  let clCategory = "TensorIR Optimization Remark Options";
+  let invocationMember = "optimizationRemarks";
+  let options = [
+    EnumOption<"remarksFilter", "remarks", RemarkCategoryEnum, "None",
+               "Enable optimization remarks by category">,
+    EnumOption<"remarksPassedFilter", "remarks-passed", RemarkCategoryEnum,
+               "Inherit", "Override passed remark category (including none)">,
+    EnumOption<"remarksMissedFilter", "remarks-missed", RemarkCategoryEnum,
+               "Inherit", "Override missed remark category (including none)">,
+    EnumOption<"remarksFailedFilter", "remarks-failed", RemarkCategoryEnum,
+               "Inherit", "Override failed remark category (including none)">,
+    EnumOption<"remarksAnalysisFilter", "remarks-analysis", RemarkCategoryEnum,
+               "Inherit", "Override analysis remark category (including none)">,
+    StringOption<"remarksOutputFile", "remarks-output-file",
+                 "Remark YAML destination; empty uses stderr, - uses stdout">
+  ];
+}
 
 def LayoutPropagationPipelineOptions : PipelineOptions<[
     PipelineOption<DeviceTargetOptions, "kernelTarget", "\"sm_100f\"">,
@@ -161,3 +152,42 @@ def LayoutPropagationPipelineOptions : PipelineOptions<[
     PipelineOption<CudaTileOptions, "smCount">,
     PipelineOption<CudaTileOptions, "occupancy">
 ]>;
+
+/// The Python `CompileOptions` properties and the enums they take.
+def : PythonEnum<CudaTileCodegenStrategyEnum, "CodegenStrategy">;
+def : PythonEnum<ArtifactKindEnum, "CudaTileArtifactKind">;
+def : PythonEnum<RemarkCategoryEnum, "RemarkCategory", /*upperCase=*/1>;
+def : PythonEnum<AutoGdcInsertionEnum, "AutoGdcInsertion", /*upperCase=*/1>;
+def : PythonEnum<HostArchEnum, "HostArch">;
+def : PythonEnum<HostOSEnum, "HostOS">;
+def : PythonEnum<PersistenceModeEnum, "PersistenceMode", /*upperCase=*/1>;
+
+def : PythonOption<CodegenOptions, "ctaCount">;
+def : PythonOption<CodegenOptions, "hostArch">;
+def : PythonOption<CodegenOptions, "hostOS">;
+def : PythonOption<CodegenOptions, "cudaToolkitPath">;
+def : PythonOption<CodegenOptions, "tileirasPath">;
+def : PythonOption<CudaTileOptions, "warpCount">;
+def : PythonOption<CudaTileOptions, "reductionTileSize">;
+def : PythonOption<CudaTileOptions, "maxTileCandidates">;
+def : PythonOption<CudaTileOptions, "occupancy">;
+def : PythonOption<CudaTileOptions, "smCount">;
+def : PythonOption<CudaTileOptions, "autoGdcInsertion">;
+def : PythonOption<CudaTileOptions, "codegenStrategy">;
+def : PythonOption<CudaTileOptions, "artifactKind">;
+def : PythonOption<CudaTileOptions, "persistenceMode">;
+def : PythonOption<CompilerDebugOptions, "printIRAfterAll">;
+def : PythonOption<CompilerDebugOptions, "printIRTreeDir">;
+def : PythonOption<CompilerDebugOptions, "reproducerDir">;
+def : PythonOption<CompilerDebugOptions, "enableTiming", "enable_timing">;
+def : PythonOption<CompilerDebugOptions, "dumpCudaTileIRPath",
+                   "dump_cuda_tile_ir_path">;
+def : PythonOption<CompilerDebugOptions, "dumpTileIRBCPath",
+                   "dump_tileir_bc_path">;
+def : PythonOption<CompilerDebugOptions, "printCudaTileIR">;
+def : PythonOption<OptimizationRemarkOptions, "remarksFilter">;
+def : PythonOption<OptimizationRemarkOptions, "remarksPassedFilter">;
+def : PythonOption<OptimizationRemarkOptions, "remarksMissedFilter">;
+def : PythonOption<OptimizationRemarkOptions, "remarksFailedFilter">;
+def : PythonOption<OptimizationRemarkOptions, "remarksAnalysisFilter">;
+def : PythonOption<OptimizationRemarkOptions, "remarksOutputFile">;

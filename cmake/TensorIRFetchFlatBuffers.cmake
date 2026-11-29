@@ -44,6 +44,15 @@ function(tensor_ir_fetch_flatbuffers)
     FETCH_CONTENT_ARGS
       URL "${source_url}"
       URL_HASH "SHA256=${TENSOR_IR_PINNED_FLATBUFFERS_ARCHIVE_SHA256}")
+
+  # FlatBuffers defines global objects; exempt it from
+  # -Werror=global-constructors.
+  foreach(target flatbuffers flatc)
+    if(TARGET ${target})
+      target_compile_options(${target} PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wno-global-constructors>)
+    endif()
+  endforeach()
 endfunction()
 
 # Resolves how to invoke flatc: the `flatc` target if one exists, else a

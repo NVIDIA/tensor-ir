@@ -43,7 +43,7 @@ config.test_source_root = os.path.dirname(__file__)
 # test_exec_root: The root path where tests should be run.
 config.test_exec_root = os.path.join(config.tensor_ir_obj_root, "test")
 
-config.excludes = config.tensor_ir_excludes
+config.excludes = set(config.tensor_ir_excludes)
 
 # Individual tests set this variable when needed. Do not let a developer's
 # shell alter command lines throughout the suite.
@@ -140,6 +140,7 @@ if cuda_tile_translate:
     tools.append(ToolSubst("cuda-tile-translate", cuda_tile_translate))
 
 tileiras_search_path = config.environment["PATH"]
+
 tileiras = shutil.which("tileiras", path=tileiras_search_path)
 if tileiras:
     config.available_features.add("tensor-ir-tileiras")

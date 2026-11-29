@@ -49,8 +49,13 @@ def BackendOptions : ComponentOptions<"Backend"> {
     Option<"enabled", "backend-enabled", "bool", "false", "Enable backend">
   ];
 }
-def CompilerInvocation
-    : CompilerInvocationOptions<[FrontendOptions, BackendOptions]>;
+def : PythonEnum<ModeEnum, "Mode", /*upperCase=*/1>;
+def : PythonOption<FrontendOptions, "optLevel">;
+def : PythonOption<FrontendOptions, "inputDialect", "dialect">;
+def : PythonOption<FrontendOptions, "mode">;
+def : ComponentExtension<BackendOptions, [
+  Option<"level", "backend-level", "int32_t", "0", "Backend level">
+]>;
 
 // CORE:      TableGen'erated file
 // CORE:      TensorIR Component Options
@@ -58,6 +63,7 @@ def CompilerInvocation
 // CORE:      #ifdef GEN_OPTIONS_DECLS
 // CORE:      struct BackendOptions {
 // CORE:        bool enabled = false;
+// CORE:        int32_t level = 0;
 // CORE:      struct FrontendOptions {
 // CORE:        unsigned optLevel = 2;
 // CORE:        std::string inputDialect = "tensor";
@@ -99,6 +105,7 @@ def CompilerInvocation
 // CORE:      CompilerInvocationComponents::print(
 // CORE:        os << "opt-level=";
 // CORE:        os << " backend-enabled=";
+// CORE:        os << " backend-level=";
 // CORE:      CompilerInvocationComponents::parseFromString(
 // CORE:        CompilerInvocationComponents parsed = *this;
 // CORE:        parseFrontendOptsOption(
@@ -146,6 +153,7 @@ def CompilerInvocation
 // CORE:      mlirTensorIRCompilerInvocationSetMode(
 // CORE:      mlirTensorIRCompilerInvocationSetFallbackMode(
 // CORE:      mlirTensorIRCompilerInvocationSetEnabled(
+// CORE:      mlirTensorIRCompilerInvocationSetLevel(
 // CORE:      #undef GEN_COMPILERINVOCATION_CAPI_DECLS
 // CORE-NEXT: #endif // GEN_COMPILERINVOCATION_CAPI_DECLS
 
@@ -159,3 +167,26 @@ def CompilerInvocation
 // CORE:      opts->frontend.optLevel
 // CORE:      #undef GEN_COMPILERINVOCATION_CAPI_IMPL
 // CORE-NEXT: #endif // GEN_COMPILERINVOCATION_CAPI_IMPL
+
+// CORE:      #ifdef GEN_COMPILERINVOCATION_PYTHON_BINDINGS
+// CORE:      static void bindCompilerInvocationPythonOptions(nanobind::module_ &m,
+// CORE:        nanobind::enum_<MlirTensorIRCustomMode>(m, "Mode")
+// CORE-NEXT:       .value("AUTO",
+// CORE-NEXT:              MlirTensorIRCustomModeAuto)
+// CORE-NEXT:       .value("FAST",
+// CORE-NEXT:              MlirTensorIRCustomModeFast)
+// CORE-NEXT:       .value("_2D",
+// CORE-NEXT:              MlirTensorIRCustomMode_2D);
+// CORE-NEXT:   bindOption<unsigned>(
+// CORE-NEXT:       cls, "opt_level",
+// CORE-NEXT:       mlirTensorIRCompilerInvocationGetOptLevel,
+// CORE-NEXT:       mlirTensorIRCompilerInvocationSetOptLevel);
+// CORE-NEXT:   bindStringOption(cls, "dialect",
+// CORE-NEXT:                    mlirTensorIRCompilerInvocationGetInputDialect,
+// CORE-NEXT:                    mlirTensorIRCompilerInvocationSetInputDialect);
+// CORE-NEXT:   bindOption<MlirTensorIRCustomMode>(
+// CORE-NEXT:       cls, "mode",
+// CORE-NEXT:       mlirTensorIRCompilerInvocationGetMode,
+// CORE-NEXT:       mlirTensorIRCompilerInvocationSetMode);
+// CORE-NEXT: }
+// CORE:      #undef GEN_COMPILERINVOCATION_PYTHON_BINDINGS

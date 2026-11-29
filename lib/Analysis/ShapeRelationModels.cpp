@@ -51,20 +51,15 @@ SmallVector<PolyExpr> ShapeRelationBuilder::getShape(Value value) {
 
 std::optional<std::pair<Value, int64_t>>
 nv_tensor_ir::detail::matchConstantDim(Operation *op) {
-  if (auto dim = dyn_cast<DimOp>(op)) {
-    return std::make_pair(dim.getInput(), int64_t(dim.getDimension()));
+  auto dim = dyn_cast<ShapedDimOpInterface>(op);
+  if (!dim) {
+    return std::nullopt;
   }
-  if (auto dim = dyn_cast<tensor::DimOp>(op)) {
-    if (auto index = dim.getConstantIndex()) {
-      return std::make_pair(dim.getSource(), *index);
-    }
+  std::optional<int64_t> index = getConstantIntValue(dim.getDimension());
+  if (!index) {
+    return std::nullopt;
   }
-  if (auto dim = dyn_cast<memref::DimOp>(op)) {
-    if (auto index = dim.getConstantIndex()) {
-      return std::make_pair(dim.getSource(), *index);
-    }
-  }
-  return std::nullopt;
+  return std::make_pair(dim.getShapedValue(), *index);
 }
 
 /// Equates the extents of two ranked shaped values dimension by dimension.
@@ -341,7 +336,7 @@ void nv_tensor_ir::detail::populateShapeRelations(
             return true;
           })
           // A dimension query shares its source extent's column.
-          .Case<DimOp, tensor::DimOp, memref::DimOp>([&](Operation *dim) {
+          .Case([&](ShapedDimOpInterface dim) {
             (void)builder.getExpr(dim->getResult(0));
             return true;
           })

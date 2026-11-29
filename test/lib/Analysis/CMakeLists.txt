@@ -1,14 +1,10 @@
-set(TENSOR_IR_TEST_ANALYSIS_SOURCES
+add_tensor_ir_test_library(NVTensorIRTestAnalysis
   TestControlFlowInterface.cpp
   TestLayoutPropagation.cpp
   TestShapeOracle.cpp
   TestTileAnalyzer.cpp
   TestTilingEnumerator.cpp
   TestTilingEvaluator.cpp
-)
-
-add_tensor_ir_test_library(NVTensorIRTestAnalysis
-  ${TENSOR_IR_TEST_ANALYSIS_SOURCES}
 
   LINK_LIBS PUBLIC
   MLIRAnalysis

@@ -5,12 +5,10 @@
 
 from __future__ import annotations
 
-import os
 import re
-import shutil
-from pathlib import Path
 
 import pytest
+from artifact_test_utils import ARTIFACT_TEST_MODULE, compile_cubin_artifact
 
 from nv_tensor_ir import runtime as tensor_ir_runtime
 from nv_tensor_ir._mlir import ir
@@ -81,6 +79,7 @@ def test_runtime_all_exports_only_public_api() -> None:
         "analyze_module",
         "HostArch",
         "HostOS",
+        "PersistenceMode",
         "can_compile",
         "compile",
         "parse_compile_options",
@@ -154,9 +153,14 @@ def test_make_compile_options_from_kwargs(monkeypatch) -> None:
         codegen_strategy=tensor_ir_runtime.CodegenStrategy.LayoutPropagation,
         bytecode_version=tensor_ir_runtime.BytecodeVersion.compatibility(),
         tile_sizes=(2, 4, 8),
+        reduction_tile_size=32,
         print_ir_after_all=True,
         cuda_toolkit_path="/custom/toolkit",
         tileiras_path="/custom/bin/tileiras",
+        persistence_mode=tensor_ir_runtime.PersistenceMode.STATIC,
+        sm_count=4,
+        occupancy=2,
+        reproducer_dir="/custom/reproducers",
     )
 
     assert options.compute_capability == 120
@@ -168,12 +172,22 @@ def test_make_compile_options_from_kwargs(monkeypatch) -> None:
     )
     assert options.bytecode_version == tensor_ir_runtime.BytecodeVersion.compatibility()
     assert options.tile_sizes == [2, 4, 8]
+    assert options.reduction_tile_size == 32
     assert options.print_ir_after_all is True
     assert options.cuda_toolkit_path == "/custom/toolkit"
     assert options.tileiras_path == "/custom/bin/tileiras"
+    assert options.persistence_mode == tensor_ir_runtime.PersistenceMode.STATIC
+    assert options.sm_count == 4
+    assert options.occupancy == 2
+    assert options.reproducer_dir == "/custom/reproducers"
     parsed = tensor_ir_runtime.parse_compile_options(str(options))
+    assert parsed.reduction_tile_size == 32
     assert parsed.cuda_toolkit_path == options.cuda_toolkit_path
     assert parsed.tileiras_path == options.tileiras_path
+    assert parsed.persistence_mode == options.persistence_mode
+    assert parsed.sm_count == options.sm_count
+    assert parsed.occupancy == options.occupancy
+    assert parsed.reproducer_dir == options.reproducer_dir
 
 
 def test_make_compile_options_accepts_int_enum_values() -> None:
@@ -351,17 +365,6 @@ def test_site_initializer_registers_tensor_ir_dialect() -> None:
     assert descriptor.namespace == "nv_tensor_ir"
 
 
-_ARTIFACT_TEST_MODULE = """
-module {
-  nv_tensor_ir.graph @artifact_test(
-    %a: tensor<8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>},
-    %b: tensor<8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>}
-  ) -> (tensor<8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>}) {
-    %result = add %a, %b : tensor<8xf32>
-    results %result : tensor<8xf32>
-  }
-}
-"""
 
 
 @pytest.mark.parametrize("target", ["sm_90a", "sm_100a"])
@@ -400,109 +403,13 @@ def test_auto_gdc_accepts_compatible_options(target, mode, version):
     )
     options.tile_sizes = [8]
     with ir.Context(), ir.Location.unknown():
-        module = ir.Module.parse(_ARTIFACT_TEST_MODULE)
+        module = ir.Module.parse(ARTIFACT_TEST_MODULE)
         assert tensor_ir_runtime.can_compile(module, options=options)
-
-
-def _install_fake_tileiras(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    versions: str | None = None,
-) -> Path:
-    """Generate a fake `tileiras` executable and put it first on PATH."""
-    argv_log = tmp_path / "tileiras-argv.txt"
-    tileiras = tmp_path / "tileiras"
-    tileiras.write_text(
-        """#!/bin/sh
-set -eu
-: "${TENSOR_IR_TEST_TILEIRAS_ARGV_LOG:?}"
-: "${TENSOR_IR_TEST_TILEIRAS_VERSIONS:?}"
-printf '%s\\n' "$@" >> "$TENSOR_IR_TEST_TILEIRAS_ARGV_LOG"
-if [ "$1" = "--list-versions" ]; then
-  for version in $TENSOR_IR_TEST_TILEIRAS_VERSIONS; do
-    printf '%s\\n' "$version"
-  done
-  exit 0
-fi
-output=
-for arg in "$@"; do
-  case "$arg" in
-    --output-file=*) output=${arg#--output-file=} ;;
-  esac
-done
-if [ -z "$output" ]; then
-  printf 'missing --output-file\\n' >&2
-  exit 2
-fi
-printf 'fake-cubin' > "$output"
-"""
-    )
-    tileiras.chmod(0o755)
-    if versions is None:
-        versions = str(tensor_ir_runtime.BytecodeVersion.default())
-    monkeypatch.setenv("TENSOR_IR_TEST_TILEIRAS_ARGV_LOG", str(argv_log))
-    monkeypatch.setenv("TENSOR_IR_TEST_TILEIRAS_VERSIONS", versions)
-    monkeypatch.setenv(
-        "PATH", f"{tileiras.parent}{os.pathsep}{os.environ.get('PATH', '')}"
-    )
-    assert shutil.which("tileiras") == str(tileiras)
-    return argv_log
-
-
-def _compile_artifact_test(
-    arch_portability: tensor_ir_runtime.ArchPortability,
-) -> bytes:
-    with ir.Context() as context, ir.Location.unknown(context):
-        nv_tensor_ir.register_dialect(context, load=True)
-        module = ir.Module.parse(_ARTIFACT_TEST_MODULE)
-        with tensor_ir_runtime.compile(
-            module,
-            tile_sizes=[8],
-            compute_capability=100,
-            arch_portability=arch_portability,
-            artifact_kind=(tensor_ir_runtime.CudaTileArtifactKind.Cubin),
-        ) as program:
-            return program.get_bytecode()
-
-
-def test_cubin_artifact_request_assembles_when_available(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    argv_log = _install_fake_tileiras(tmp_path, monkeypatch)
-    artifact = _compile_artifact_test(
-        tensor_ir_runtime.ArchPortability.arch_conditional
-    )
-
-    argv = argv_log.read_text().splitlines()
-    assert argv[0] == "--list-versions"
-    assert "--gpu-name=sm_100" in argv
-    assert artifact == b"fake-cubin"
 
 
 def test_cubin_artifact_request_rejects_portable_target() -> None:
     with pytest.raises(RuntimeError, match="arch-conditional target"):
-        _compile_artifact_test(tensor_ir_runtime.ArchPortability.family_portable)
-
-
-def test_cubin_artifact_request_without_executable_falls_back_to_tileir(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("PATH", str(tmp_path))
-    artifact = _compile_artifact_test(
-        tensor_ir_runtime.ArchPortability.arch_conditional
-    )
-    assert artifact.startswith(b"\x7fTileIR\0")
-
-
-def test_cubin_artifact_request_handles_incompatible_executable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    argv_log = _install_fake_tileiras(tmp_path, monkeypatch, versions="0.0")
-    artifact = _compile_artifact_test(
-        tensor_ir_runtime.ArchPortability.arch_conditional
-    )
-    assert argv_log.read_text().splitlines() == ["--list-versions"]
-    assert artifact.startswith(b"\x7fTileIR\0")
+        compile_cubin_artifact(tensor_ir_runtime.ArchPortability.family_portable)
 
 
 def test_debug_option_properties_round_trip():
@@ -521,7 +428,7 @@ def test_debug_option_properties_round_trip():
 @pytest.mark.parametrize("use_options", [False, True])
 def test_analyze_module_generates_candidates(use_options):
     with ir.Context(), ir.Location.unknown():
-        module = ir.Module.parse(_ARTIFACT_TEST_MODULE)
+        module = ir.Module.parse(ARTIFACT_TEST_MODULE)
         kwargs = dict(compute_capability=100, max_tile_candidates=3)
         if use_options:
             kwargs = dict(options=tensor_ir_runtime._make_compile_options(**kwargs))
@@ -542,7 +449,7 @@ def test_analyze_module_generates_candidates(use_options):
 )
 def test_analyze_module_preserves_tile_hints(hint, expected):
     with ir.Context(), ir.Location.unknown():
-        source = _ARTIFACT_TEST_MODULE.replace(
+        source = ARTIFACT_TEST_MODULE.replace(
             ") -> (tensor<8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>}) {",
             ") -> (tensor<8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1]>}) attributes {"
             + hint
@@ -559,7 +466,7 @@ def test_analyze_module_preserves_tile_hints(hint, expected):
 
 def test_analyze_module_explicit_tile_sizes():
     with ir.Context(), ir.Location.unknown():
-        module = ir.Module.parse(_ARTIFACT_TEST_MODULE)
+        module = ir.Module.parse(ARTIFACT_TEST_MODULE)
         assert (
             tensor_ir_runtime.analyze_module(
                 module, compute_capability=100, tile_sizes=[8]
@@ -572,7 +479,7 @@ def test_analyze_module_errors():
     with ir.Context(), ir.Location.unknown():
         with pytest.raises(RuntimeError, match="expected exactly one graph op"):
             tensor_ir_runtime.analyze_module(ir.Module.parse("module {}"))
-        module = ir.Module.parse(_ARTIFACT_TEST_MODULE)
+        module = ir.Module.parse(ARTIFACT_TEST_MODULE)
         with pytest.raises(RuntimeError, match="maxTileCandidates must be > 0"):
             tensor_ir_runtime.analyze_module(module, max_tile_candidates=0)
         options = tensor_ir_runtime.CompileOptions()
@@ -583,7 +490,7 @@ def test_analyze_module_errors():
 
 def test_artifact_outlives_compilation_context():
     with ir.Context(), ir.Location.unknown():
-        module = ir.Module.parse(_ARTIFACT_TEST_MODULE)
+        module = ir.Module.parse(ARTIFACT_TEST_MODULE)
         artifact = tensor_ir_runtime.compile(
             module, compute_capability=100, tile_sizes=[8]
         )
@@ -618,7 +525,7 @@ def test_host_compile_options():
 )
 def test_native_host_artifact_round_trip(codegen_strategy):
     with ir.Context(), ir.Location.unknown():
-        module = ir.Module.parse(_ARTIFACT_TEST_MODULE)
+        module = ir.Module.parse(ARTIFACT_TEST_MODULE)
         with tensor_ir_runtime.compile(
             module,
             compute_capability=100,

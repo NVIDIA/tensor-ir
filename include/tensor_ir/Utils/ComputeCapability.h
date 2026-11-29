@@ -74,29 +74,6 @@ private:
   SmTarget(ComputeCapability computeCapability, ArchPortability portability)
       : computeCapability(computeCapability), portability(portability) {}
 };
-
-/// Returns true if \p cc belongs to the sm_100f family.
-inline bool isSm100fFamily(ComputeCapability cc) {
-  bool isFamily =
-      cc == ComputeCapability::Sm100 || cc == ComputeCapability::Sm103;
-  return isFamily;
-}
-
-/// Returns true if \p cc belongs to the sm_120f family.
-inline bool isSm120fFamily(ComputeCapability cc) {
-  bool isFamily =
-      cc == ComputeCapability::Sm120 || cc == ComputeCapability::Sm121;
-  return isFamily;
-}
-
-/// Returns true if \p cc belongs to the Blackwell family.
-inline bool isBlackwellFamily(ComputeCapability cc) {
-  bool isFamily =
-      cc == ComputeCapability::Sm100 || cc == ComputeCapability::Sm103 ||
-      cc == ComputeCapability::Sm110 || cc == ComputeCapability::Sm120 ||
-      cc == ComputeCapability::Sm121;
-  return isFamily;
-}
 } // namespace mlir::nv_tensor_ir
 
 #endif // TENSOR_IR_INCLUDE_UTILS_COMPUTECAPABILITY_H_

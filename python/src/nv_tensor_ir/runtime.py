@@ -18,6 +18,7 @@ CudaTileArtifactKind = _tensor_ir_module.CudaTileArtifactKind
 RemarkCategory = _tensor_ir_module.RemarkCategory
 HostArch = _tensor_ir_module.HostArch
 HostOS = _tensor_ir_module.HostOS
+PersistenceMode = _tensor_ir_module.PersistenceMode
 
 __all__ = [
     "ArchPortability",
@@ -33,6 +34,7 @@ __all__ = [
     "analyze_module",
     "HostArch",
     "HostOS",
+    "PersistenceMode",
     "can_compile",
     "compile",
     "parse_compile_options",
@@ -209,28 +211,7 @@ _REMARK_OPTION_NAMES = (
 )
 
 _COMPILE_OPTION_NAMES = frozenset(
-    {
-        "compute_capability",
-        "arch_portability",
-        "cta_count",
-        "warp_count",
-        "tile_sizes",
-        "host_arch",
-        "host_os",
-        "codegen_strategy",
-        "max_tile_candidates",
-        "dump_cuda_tile_ir_path",
-        "dump_tileir_bc_path",
-        "print_ir_tree_dir",
-        "print_ir_after_all",
-        "enable_timing",
-        "bytecode_version",
-        "artifact_kind",
-        "cuda_toolkit_path",
-        "tileiras_path",
-        *_REMARK_OPTION_NAMES,
-        "remarks_output_file",
-    }
+    name for name, value in vars(CompileOptions).items() if isinstance(value, property)
 )
 
 _ENUM_OPTIONS_BY_NAME = {

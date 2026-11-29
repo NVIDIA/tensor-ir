@@ -23,20 +23,11 @@ using namespace mlir;
 
 #include "tensor_ir/Options/PipelineOptions.h.inc"
 
-static nv_tensor_ir::Status buildTensorToCudaTileConversionPassPipeline(
-    OpPassManager &pm,
-    const nv_tensor_ir::LayoutPropagationPipelineOptions &opts) {
-  TIR_ASSIGN_OR_RETURN(auto options, opts.getCompilerInvocation());
-  options.cudaTile.codegenStrategy =
-      nv_tensor_ir::CudaTileCodegenStrategy::LayoutPropagation;
-  nv_tensor_ir::buildTensorToCudaTileConversionPipeline(pm, options);
-  return nv_tensor_ir::Status::Ok();
-}
-
 template <typename Options>
 static void registerCheckedPipeline(
     StringRef name, StringRef description,
-    nv_tensor_ir::Status (*builder)(OpPassManager &, const Options &)) {
+    nv_tensor_ir::Status (*builder)(OpPassManager &,
+                                    const nv_tensor_ir::CompilerInvocation &)) {
   registerPassPipeline(
       name, description,
       [builder](OpPassManager &pm, StringRef text,
@@ -45,7 +36,11 @@ static void registerCheckedPipeline(
         if (failed(options.parseFromString(text))) {
           return failure();
         }
-        auto status = builder(pm, options);
+        auto invocation = options.getCompilerInvocation();
+        if (!invocation.ok()) {
+          return errorHandler(invocation.status().message());
+        }
+        auto status = builder(pm, *invocation);
         if (!status.ok()) {
           return errorHandler(status.message());
         }
@@ -71,7 +66,10 @@ void registerTestLoweringPipelines() {
   registerCheckedPipeline<LayoutPropagationPipelineOptions>(
       "layout-propagation-pipeline",
       "Pipeline to convert TensorIR to CudaTile using layout propagation",
-      buildTensorToCudaTileConversionPassPipeline);
+      [](OpPassManager &pm, const CompilerInvocation &options) {
+        buildTensorToCudaTileConversionPipeline(pm, options);
+        return Status::Ok();
+      });
 }
 } // namespace mlir::nv_tensor_ir::test
 

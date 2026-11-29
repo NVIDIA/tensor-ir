@@ -7,6 +7,7 @@
 #define TENSOR_IR_CONVERSION_TENSORTOCUDATILE_PASSES
 
 include "mlir/Pass/PassBase.td"
+include "tensor_ir/Options/Enums.td"
 
 def CudaTileTypePreflightPass
     : Pass<"cuda-tile-type-preflight", "nv_tensor_ir::GraphOp"> {
@@ -74,18 +75,7 @@ def TensorToCudaTileConversionPass : Pass<"convert-tensor-to-cuda-tile", "mlir::
            "mlir::nv_tensor_ir::PersistenceMode",
            /*default=*/"mlir::nv_tensor_ir::PersistenceMode::None",
            "Kernel persistence mode for affine-map conversion.",
-           [{llvm::cl::values(
-               clEnumValN(mlir::nv_tensor_ir::PersistenceMode::None,
-                          "none",
-                          "Normal kernel launch, one CTA per tile, CTAs "
-                          "terminate after processing."),
-               clEnumValN(mlir::nv_tensor_ir::PersistenceMode::Static,
-                          "static",
-                          "Static persistent kernel (Ampere+): launches fixed "
-                          "grid (sm_count * occupancy CTAs) that loops over "
-                          "all tiles; falls back to normal mode when grid "
-                          "size >= total tiles.")
-           )}]>,
+           PersistenceModeEnum.clValues>,
     Option<"sm_count", "sm-count", "int32_t", /*default=*/"0",
            "Runtime SM count for affine-map persistent kernels. Required for static persistence mode.">,
     ListOption<"tile_size", "tile-size", "int32_t",

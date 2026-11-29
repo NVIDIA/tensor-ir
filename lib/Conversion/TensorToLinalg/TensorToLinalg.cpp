@@ -583,7 +583,7 @@ public:
   matchAndRewrite(DimOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     rewriter.replaceOpWithNewOp<tensor::DimOp>(
-        op, adaptor.getInput(), static_cast<int64_t>(op.getDimension()));
+        op, adaptor.getInput(), static_cast<int64_t>(op.getIndex()));
     return success();
   }
 };

@@ -27,6 +27,7 @@ def SecondOptions : ComponentOptions<"Second"> {
     Option<"same", "shared", "unsigned", "2", "Second shared option">
   ];
 }
-
-def CompilerInvocation
-    : CompilerInvocationOptions<[FirstOptions, SecondOptions]>;
+def : ComponentExtension<SecondOptions, [
+  // CHECK-DAG: error: option field 'same' occurs more than once in component 'Second'
+  Option<"same", "extended", "unsigned", "3", "Extension option">
+]>;

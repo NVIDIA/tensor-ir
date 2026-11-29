@@ -20,6 +20,7 @@
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Interfaces/InferTypeOpInterface.h"
+#include "mlir/Interfaces/ShapedOpInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Interfaces/ValueBoundsOpInterface.h"
 #include "mlir/Interfaces/ViewLikeInterface.h"
@@ -76,9 +77,6 @@ LogicalResult appendKernelABIType(Type type, SmallVectorImpl<Type> &parameters);
 FailureOr<SmallVector<int64_t>>
 getScanSliceInputAxes(ArrayRef<int64_t> carryShape,
                       ArrayRef<int64_t> sliceShape);
-
-/// Returns true if `value` is a block argument of a TensorIR graph.
-bool isGraphInput(Value value);
 
 /// Returns true if `value` is consumed by a TensorIR graph results operation.
 bool isGraphOutput(Value value);

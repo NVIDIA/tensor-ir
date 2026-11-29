@@ -15,10 +15,15 @@ class CompilerOptionEnumCase<string sym, int val, string str = sym,
   string help = helpStr;
 }
 
-class CompilerOptionEnum<string name, string summary, list<EnumCase> cases>
+class CompilerOptionEnum<string name, string summary,
+                         list<CompilerOptionEnumCase> cases>
     : I32Enum<name, summary, cases> {
   let cppNamespace = "::mlir::nv_tensor_ir";
   let underlyingType = "int";
+  /// `llvm::cl::values` for MLIR pass options of this enum type.
+  string clValues = "::llvm::cl::values(" # !interleave(
+      !foreach(c, cases, "clEnumValN(" # cppType # "::" # c.symbol # ", \"" #
+                         c.str # "\", \"" # c.help # "\")"), ", ") # ")";
 }
 
 def CompilerBackendEnum : CompilerOptionEnum<
@@ -32,12 +37,12 @@ def HostArchEnum : CompilerOptionEnum<
     "HostArch", "Host architecture",
     [CompilerOptionEnumCase<"Native", 0, "native", "current process architecture">,
      CompilerOptionEnumCase<"X86_64", 1, "x86_64", "x86_64">,
-     CompilerOptionEnumCase<"AArch64", 2, "aarch64">]>;
+     CompilerOptionEnumCase<"AArch64", 2, "aarch64", "aarch64">]>;
 
 def HostOSEnum : CompilerOptionEnum<
     "HostOS", "Host operating system",
-    [CompilerOptionEnumCase<"Windows", 0, "windows">,
-     CompilerOptionEnumCase<"Linux", 1, "linux">]>;
+    [CompilerOptionEnumCase<"Windows", 0, "windows", "Windows">,
+     CompilerOptionEnumCase<"Linux", 1, "linux", "Linux">]>;
 
 def CudaTileCodegenStrategyEnum : CompilerOptionEnum<
     "CudaTileCodegenStrategy", "TensorIR-to-CUDA-Tile lowering strategy",
@@ -64,8 +69,11 @@ def RemarkCategoryEnum : CompilerOptionEnum<
 
 def PersistenceModeEnum : CompilerOptionEnum<
     "PersistenceMode", "Kernel persistence mode",
-    [CompilerOptionEnumCase<"None", 0, "none">,
-     CompilerOptionEnumCase<"Static", 1, "static">,
+    [CompilerOptionEnumCase<"None", 0, "none",
+                            "Normal kernel launch, one CTA per tile">,
+     CompilerOptionEnumCase<"Static", 1, "static",
+                            "Static persistent kernel (Ampere+): a fixed grid of "
+                            "sm_count * occupancy CTAs loops over all tiles">,
     ]> {
 }
 

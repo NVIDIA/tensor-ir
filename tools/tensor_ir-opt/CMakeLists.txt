@@ -9,13 +9,6 @@ get_property(TENSOR_IR_LIBS GLOBAL PROPERTY TENSOR_IR_LIBS)
 set(TENSOR_IR_OPT_LIBS
   ${TENSOR_IR_LIBS}
 
-  # TensorIR libraries
-  NVTensorIR::CudaTilePipelines
-  NVTensorIR::Dialect
-  NVTensorIR::Support
-  NVTensorIR::Transform
-  NVTensorIR::ToCudaTileConversion
-
   # MLIR core
   MLIRArithDialect
   MLIRFuncDialect

@@ -89,8 +89,7 @@ void checkCAPIResult(MlirLogicalResult result, llvm::StringRef api,
   }
 }
 
-/// Shared ownership for the opaque invocation used by CompileOptions and its
-/// InternalOptions view.
+/// Owns the opaque invocation behind a CompileOptions.
 struct InvocationStorage {
   InvocationStorage() : value(mlirTensorIRCompilerInvocationCreate()) {}
   ~InvocationStorage() { mlirTensorIRCompilerInvocationDestroy(value); }
@@ -107,7 +106,7 @@ struct InvocationStorage {
 /// the target and for the two (a version and a list) that do not.
 class CompileOptions {
 public:
-  CompileOptions() : invocation(std::make_shared<InvocationStorage>()) {
+  CompileOptions() : invocation(std::make_unique<InvocationStorage>()) {
     mlirTensorIRCompilerInvocationSetCompilerBackend(
         handle(), MlirTensorIRCodegenCompilerBackendCudaTile);
     mlirTensorIRCompilerInvocationSetBytecodeVersion(
@@ -153,7 +152,7 @@ public:
   }
 
 private:
-  std::shared_ptr<InvocationStorage> invocation;
+  std::unique_ptr<InvocationStorage> invocation;
 };
 
 /// Retargets `options`, reporting a compute capability and portability pair no
@@ -763,6 +762,9 @@ private:
 
 } // namespace
 
+#define GEN_COMPILERINVOCATION_PYTHON_BINDINGS
+#include "tensor_ir/Options/CompilerOptions.h.inc"
+
 NB_MODULE(_tensor_ir, m) {
   m.def(
       "register_dialect",
@@ -791,36 +793,6 @@ NB_MODULE(_tensor_ir, m) {
       .value("portable", MlirTensorIRArchPortabilityPortable)
       .value("family_portable", MlirTensorIRArchPortabilityFamilyPortable)
       .value("arch_conditional", MlirTensorIRArchPortabilityArchConditional);
-
-  nb::enum_<MlirTensorIRCudaTileCodegenStrategy>(m, "CodegenStrategy")
-      .value("AffineMap", MlirTensorIRCudaTileCodegenStrategyAffineMap)
-      .value("LayoutPropagation",
-             MlirTensorIRCudaTileCodegenStrategyLayoutPropagation);
-
-  nb::enum_<MlirTensorIRCudaTileArtifactKind>(m, "CudaTileArtifactKind")
-      .value("TileIR", MlirTensorIRCudaTileArtifactKindTileIR)
-      .value("Cubin", MlirTensorIRCudaTileArtifactKindCubin);
-
-  nb::enum_<MlirTensorIROptimizationRemarkRemarkCategory>(m, "RemarkCategory")
-      .value("NONE", MlirTensorIROptimizationRemarkRemarkCategoryNone)
-      .value("INHERIT", MlirTensorIROptimizationRemarkRemarkCategoryInherit)
-      .value("ALL", MlirTensorIROptimizationRemarkRemarkCategoryAll)
-      .value("MEMORY", MlirTensorIROptimizationRemarkRemarkCategoryMemory)
-      .value("TENSORCORE",
-             MlirTensorIROptimizationRemarkRemarkCategoryTensorCore)
-      ;
-
-  nb::enum_<MlirTensorIRCudaTileAutoGdcInsertion>(m, "AutoGdcInsertion")
-      .value("NONE", MlirTensorIRCudaTileAutoGdcInsertionNone)
-      .value("CONSERVATIVE", MlirTensorIRCudaTileAutoGdcInsertionConservative);
-
-  nb::enum_<MlirTensorIRCodegenHostArch>(m, "HostArch")
-      .value("Native", MlirTensorIRCodegenHostArchNative)
-      .value("X86_64", MlirTensorIRCodegenHostArchX86_64)
-      .value("AArch64", MlirTensorIRCodegenHostArchAArch64);
-  nb::enum_<MlirTensorIRCodegenHostOS>(m, "HostOS")
-      .value("Windows", MlirTensorIRCodegenHostOSWindows)
-      .value("Linux", MlirTensorIRCodegenHostOSLinux);
 
   nb::class_<PyBytecodeVersion>(m, "BytecodeVersion")
       .def_static("current",
@@ -858,6 +830,7 @@ NB_MODULE(_tensor_ir, m) {
           .def_static("parse", &CompileOptions::parse, nb::arg("text"))
           .def("__str__", &CompileOptions::toString)
           .def("has_remarks", &CompileOptions::hasRemarks);
+  bindCompilerInvocationPythonOptions(m, compileOptions);
 
   // The target reaches Python as the compute capability and portability pair a
   // caller chooses; the invocation stores the `kernel-target` spelling they name.
@@ -910,47 +883,6 @@ NB_MODULE(_tensor_ir, m) {
         mlirTensorIRCompilerInvocationSetTileSizes(options, sizes.data(),
                                                    sizes.size());
       });
-
-#define TIR_BIND_OPTION(type, name, field)                                     \
-  bindOption<type>(compileOptions, name,                                       \
-                   mlirTensorIRCompilerInvocationGet##field,                   \
-                   mlirTensorIRCompilerInvocationSet##field)
-#define TIR_BIND_STRING_OPTION(name, field)                                    \
-  bindStringOption(compileOptions, name,                                       \
-                   mlirTensorIRCompilerInvocationGet##field,                   \
-                   mlirTensorIRCompilerInvocationSet##field)
-  TIR_BIND_OPTION(int32_t, "cta_count", CtaCount);
-  TIR_BIND_OPTION(int32_t, "warp_count", WarpCount);
-  TIR_BIND_OPTION(MlirTensorIRCodegenHostArch, "host_arch", HostArch);
-  TIR_BIND_OPTION(MlirTensorIRCodegenHostOS, "host_os", HostOS);
-  TIR_BIND_OPTION(int32_t, "max_tile_candidates", MaxTileCandidates);
-  TIR_BIND_OPTION(MlirTensorIRCudaTileAutoGdcInsertion, "auto_gdc_insertion",
-                  AutoGdcInsertion);
-  TIR_BIND_OPTION(MlirTensorIRCudaTileCodegenStrategy, "codegen_strategy",
-                  CodegenStrategy);
-  TIR_BIND_OPTION(MlirTensorIRCudaTileArtifactKind, "artifact_kind",
-                  ArtifactKind);
-  TIR_BIND_OPTION(MlirTensorIROptimizationRemarkRemarkCategory, "remarks",
-                  RemarksFilter);
-  TIR_BIND_OPTION(MlirTensorIROptimizationRemarkRemarkCategory,
-                  "remarks_passed", RemarksPassedFilter);
-  TIR_BIND_OPTION(MlirTensorIROptimizationRemarkRemarkCategory,
-                  "remarks_missed", RemarksMissedFilter);
-  TIR_BIND_OPTION(MlirTensorIROptimizationRemarkRemarkCategory,
-                  "remarks_failed", RemarksFailedFilter);
-  TIR_BIND_OPTION(MlirTensorIROptimizationRemarkRemarkCategory,
-                  "remarks_analysis", RemarksAnalysisFilter);
-  TIR_BIND_STRING_OPTION("remarks_output_file", RemarksOutputFile);
-  TIR_BIND_OPTION(bool, "print_ir_after_all", PrintIRAfterAll);
-  TIR_BIND_OPTION(bool, "enable_timing", EnableTiming);
-  TIR_BIND_OPTION(bool, "print_cuda_tile_ir", PrintCudaTileIR);
-  TIR_BIND_STRING_OPTION("cuda_toolkit_path", CudaToolkitPath);
-  TIR_BIND_STRING_OPTION("tileiras_path", TileirasPath);
-  TIR_BIND_STRING_OPTION("dump_cuda_tile_ir_path", DumpCudaTileIRPath);
-  TIR_BIND_STRING_OPTION("dump_tileir_bc_path", DumpTileIRBCPath);
-  TIR_BIND_STRING_OPTION("print_ir_tree_dir", PrintIRTreeDir);
-#undef TIR_BIND_STRING_OPTION
-#undef TIR_BIND_OPTION
 
   nb::class_<PyRuntimeKernel>(m, "_RuntimeKernel")
       .def("unload", &PyRuntimeKernel::unload)

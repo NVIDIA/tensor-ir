@@ -150,16 +150,6 @@ mlir::nv_tensor_ir::getScanSliceInputAxes(ArrayRef<int64_t> carryShape,
   return axes;
 }
 
-bool mlir::nv_tensor_ir::isGraphInput(Value value) {
-  auto blockArg = dyn_cast<BlockArgument>(value);
-  if (!blockArg) {
-    return false;
-  }
-  Operation *parent = blockArg.getOwner()->getParentOp();
-  bool isGraph = isa<GraphOp>(parent);
-  return isGraph;
-}
-
 bool mlir::nv_tensor_ir::isGraphOutput(Value value) {
   return llvm::any_of(value.getUsers(),
                       [](Operation *user) { return isa<ResultsOp>(user); });
@@ -1543,7 +1533,7 @@ LogicalResult ConstantOp::inferReturnTypes(
 }
 
 LogicalResult DimOp::verify() {
-  int64_t dimension = getDimension();
+  int64_t dimension = getIndex();
   if (dimension < 0 || dimension >= getInput().getType().getRank()) {
     return emitOpError() << "dimension " << dimension
                          << " is out of bounds for tensor rank "
@@ -1556,7 +1546,7 @@ void DimOp::populateBoundsForIndexValue(Value value,
                                         ValueBoundsConstraintSet &cstr) {
   assert(value == getSize() && "expected the dim result");
   (void)value;
-  cstr.bound(getSize()) == cstr.getExpr(getInput(), getDimension());
+  cstr.bound(getSize()) == cstr.getExpr(getInput(), getIndex());
 }
 
 SmallVector<OpFoldResult> AssumeShapeOp::getMixedSizes() {

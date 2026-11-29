@@ -383,15 +383,9 @@ public:
 
   void runOnOperation() override {
     LLVM_DEBUG({
-      llvm::dbgs() << "Running TensorToCudaTileConversionPass\n"
-                   << "  num_ctas: " << num_ctas << "\n"
-                   << "  occupancy: " << occupancy << "\n"
-                   << "  num_warps: " << num_warps << "\n"
-                   << "  persistence: "
-                   << static_cast<int>(
-                          static_cast<PersistenceMode>(persistence))
-                   << "\n"
-                   << "  sm_count: " << sm_count << "\n";
+      llvm::dbgs() << "Running ";
+      printAsTextualPipeline(llvm::dbgs());
+      llvm::dbgs() << "\n";
     });
 
     // Verify the pass options and the IR state.
@@ -469,19 +463,11 @@ public:
       return signalPassFailure();
     }
 
-    CodegenOptions codegenOptions;
-    codegenOptions.tileSize.assign(tile_size.begin(), tile_size.end());
-    codegenOptions.ctaCount = num_ctas;
-    CudaTileOptions cudaTileOptions;
-    cudaTileOptions.bytecodeVersion = targetBytecodeVersion;
-    cudaTileOptions.warpCount = num_warps;
-    cudaTileOptions.occupancy = occupancy;
-    cudaTileOptions.smCount = sm_count;
-    cudaTileOptions.persistenceMode = persistence;
-    cudaTileOptions.codegenStrategy = CudaTileCodegenStrategy::AffineMap;
     std::unique_ptr<tensor_to_cuda_tile::AffineMapConversionState> state =
-        tensor_to_cuda_tile::createAffineMapConversionState(ctx, codegenOptions,
-                                                            cudaTileOptions);
+        tensor_to_cuda_tile::createAffineMapConversionState(
+            ctx, tile_size, num_ctas, occupancy, num_warps, sm_count,
+            persistence, minCTAsPerSM, enableExperimentalCudaTileOps,
+            *resolvedBytecodeVersion);
 
     // Convert all graph operations.
     auto result = getOperation()->walk([&](GraphOp graphOp) {

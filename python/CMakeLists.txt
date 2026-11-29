@@ -32,16 +32,25 @@ set(_tensor_ir_python_package_dir
 add_subdirectory(src)
 add_subdirectory(bindings)
 
-################################################################################
-# One common C API DSO for every extension in the package
-################################################################################
-
-set(_tensor_ir_python_capi_sources
-  MLIRPythonExtension.Core
+# The common C API DSO embeds the C API libraries of every extension in this
+# list, and the package is assembled from the same list.
+set(_tensor_ir_python_sources
+  MLIRPythonSources.Core
+  MLIRPythonSources.Dialects.arith
+  MLIRPythonSources.Dialects.builtin
+  MLIRPythonSources.Dialects.transform
+  MLIRPythonSources.Dialects.transform.extras
+  MLIRPythonSources.Dialects.transform.interpreter
+  MLIRPythonSources.Dialects.structured_transform
+  MLIRPythonSources.Dialects.transform_tune_extension
   MLIRPythonExtension.Dialects.Transform.Nanobind
   MLIRPythonExtension.TransformInterpreter
   TensorIRPythonSources
 )
+
+################################################################################
+# One common C API DSO for every extension in the package
+################################################################################
 
 add_mlir_python_common_capi_library(NVTensorIRPythonCAPI
   INSTALL_COMPONENT TensorIRPythonModules
@@ -51,7 +60,7 @@ add_mlir_python_common_capi_library(NVTensorIRPythonCAPI
   DECLARED_HEADERS
     MLIRPythonCAPI.HeaderSources
   DECLARED_SOURCES
-    ${_tensor_ir_python_capi_sources}
+    ${_tensor_ir_python_sources}
   EMBED_LIBS
     # Static C API archives belong here, not in COMMON_CAPI_LINK_LIBS, so MLIR
     # TypeID and registry state is present exactly once in the package.
@@ -65,19 +74,6 @@ tensor_ir_register_library(NVTensorIRPythonCAPI)
 # Package assembly
 ################################################################################
 
-set(_tensor_ir_python_module_sources
-  MLIRPythonSources.Core
-  MLIRPythonSources.Dialects.arith
-  MLIRPythonSources.Dialects.transform
-  MLIRPythonSources.Dialects.transform.extras
-  MLIRPythonSources.Dialects.transform.interpreter
-  MLIRPythonSources.Dialects.structured_transform
-  MLIRPythonSources.Dialects.transform_tune_extension
-  MLIRPythonExtension.Dialects.Transform.Nanobind
-  MLIRPythonExtension.TransformInterpreter
-  TensorIRPythonSources
-)
-
 if(NOT COMMAND add_project_mlir_python_modules)
   macro(add_project_mlir_python_modules)
     add_mlir_python_modules(${ARGV})
@@ -88,7 +84,7 @@ add_project_mlir_python_modules(TensorIRPythonMLIRModules
   ROOT_PREFIX "${_tensor_ir_python_package_dir}/_mlir"
   INSTALL_PREFIX "python_packages/nv_tensor_ir/_mlir"
   MLIR_BINDINGS_PYTHON_NB_DOMAIN nv_tensor_ir
-  DECLARED_SOURCES ${_tensor_ir_python_module_sources}
+  DECLARED_SOURCES ${_tensor_ir_python_sources}
   COMMON_CAPI_LINK_LIBS NVTensorIR::PythonCAPI
 )
 

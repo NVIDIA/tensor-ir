@@ -18,6 +18,12 @@ def ExtraPipelineOptions : PipelineOptions<[
     PipelineOption<Extra, "extraTiles">, PipelineOption<CodegenOptions, "ctaCount", "8">,
     PipelineOption<CodegenOptions, "tileSize", "{128, 128, 64}">
 ]>;
+def : ComponentExtension<Extra, [
+  Option<"level", "extra-level", "int32_t", "0", "Extra level">
+]>;
+def : PipelineOptionsExtension<ExtraPipelineOptions, [
+  PipelineOption<Extra, "level", "3">
+]>;
 #ifdef UNKNOWN
 def InvalidPipeline : PipelineOptions<[PipelineOption<CodegenOptions, "missing">]>;
 #endif
@@ -31,6 +37,7 @@ def InvalidPipeline : PipelineOptions<[
 // CHECK: llvm::cl::desc("Name with \"quotes\"")
 // CHECK: llvm::cl::init("default")
 // CHECK: llvm::cl::init(8)
+// CHECK: llvm::cl::init(3)
 // CHECK: options.extra.name = name.getValue()
 // CHECK: optd::parseShapeExtent
 // CHECK: llvm::StringRef value = extraTiles.getValue()
@@ -40,10 +47,11 @@ def InvalidPipeline : PipelineOptions<[
 // CHECK: value.contains('x') && value.contains(',')
 // CHECK: optd::kShapeSeparators
 // CHECK: invalid value for 'tile-size'
+// CHECK: options.extra.level = level.getValue()
 // CHECK-LABEL: struct LayoutPropagationPipelineOptions
 // CHECK: PassOptions::Option<int64_t> reductionTileSize
 // CHECK: llvm::cl::init(128)
 // CHECK: PersistenceMode::None
 // CHECK: clEnumValN({{.*}}PersistenceMode::Static, "static"
-// UNKNOWN: error: {{.*}}missing
+// UNKNOWN: error: unknown option field 'missing' in component 'Codegen'
 // DUPLICATE: error: {{.*}}ctaCount

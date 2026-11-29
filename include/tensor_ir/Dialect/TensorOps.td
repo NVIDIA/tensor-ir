@@ -5,6 +5,7 @@
 #define TENSORIR_DIALECT_TENSOROPS_TD
 
 include "tensor_ir/Dialect/TensorOpsBase.td"
+include "mlir/Interfaces/ShapedOpInterfaces.td"
 include "mlir/Interfaces/ValueBoundsOpInterface.td"
 
 //===----------------------------------------------------------------------===//
@@ -1168,6 +1169,7 @@ def TensorIR_MatmulOp : TensorIR_Op<"matmul", [
 }
 
 def TensorIR_DimOp : TensorIR_Op<"dim", [Pure, OpAsmOpInterface,
+    ShapedDimOpInterface,
     DeclareOpInterfaceMethods<ValueBoundsOpInterface,
                               ["populateBoundsForIndexValue"]>]> {
   let summary = "Return a tensor dimension extent";
@@ -1180,11 +1182,18 @@ def TensorIR_DimOp : TensorIR_Op<"dim", [Pure, OpAsmOpInterface,
     %rows = nv_tensor_ir.dim %input dimension = 0 : tensor<?x32xf32>
     ```
   }];
-  let arguments = (ins TensorIR_TensorType:$input, I64Attr:$dimension);
+  let arguments = (ins TensorIR_TensorType:$input, I64Attr:$index);
   let results = (outs Index:$size);
   let assemblyFormat =
-      "$input `dimension` `=` $dimension attr-dict `:` type($input)";
+      "$input `dimension` `=` $index attr-dict `:` type($input)";
   let hasVerifier = 1;
+  let extraClassDeclaration = [{
+    /// Interface method of ShapedDimOpInterface: Return the source tensor.
+    Value getShapedValue() { return getInput(); }
+
+    /// Interface method of ShapedDimOpInterface: Return the dimension.
+    OpFoldResult getDimension() { return getIndexAttr(); }
+  }];
 }
 
 def TensorIR_AssumeShapeOp : TensorIR_Op<"assume_shape"> {

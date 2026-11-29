@@ -50,7 +50,7 @@ def TensorIR_Dialect : Dialect {
     apply to their element type, and `matmul` accumulates in its result type.
   }];
 
-  let extraClassDeclaration = [{
+  defvar publicDecls = [{
     void registerTypes();
 
     /// EntrypointMetadataAttr preserving a host function's logical signature.
@@ -136,11 +136,10 @@ def TensorIR_Dialect : Dialect {
       return "tile_candidates";
     }
   }];
+  let extraClassDeclaration = publicDecls;
 
   // Add this line when we define attributes in this dialect.
   let useDefaultAttributePrinterParser = 1;
-  // OSS has no dialect-defined types, so TableGen emits no type parser/printer
-  // bodies. Only declare the overrides when their type definitions are present.
   let hasOperationAttrVerify = 1;
   let hasRegionArgAttrVerify = 1;
   let hasRegionResultAttrVerify = 1;

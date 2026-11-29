@@ -59,10 +59,12 @@ protected:
 /// ----- Implemented in `LegacyAffineMap.cpp` ---------------------------------
 
 /// State factory for the `affine_map` codegen strategy.
-std::unique_ptr<AffineMapConversionState>
-createAffineMapConversionState(MLIRContext *context,
-                               const CodegenOptions &codegenOptions,
-                               const CudaTileOptions &cudaTileOptions);
+std::unique_ptr<AffineMapConversionState> createAffineMapConversionState(
+    MLIRContext *context, ArrayRef<int32_t> tileSize, int32_t numCTAs,
+    int32_t occupancy, int32_t numWarps, int32_t smCount,
+    PersistenceMode persistence, int32_t minCTAsPerSM,
+    bool enableExperimentalCudaTileOps,
+    cuda_tile::BytecodeVersion targetBytecodeVersion);
 
 /// ----- Implemented in `LegacyAffineMapPointwiseOps.cpp` ---------------------
 

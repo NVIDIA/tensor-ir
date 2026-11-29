@@ -8,6 +8,7 @@
 #include "mlir/TableGen/GenInfo.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
@@ -201,15 +202,23 @@ static LogicalResult validateOption(const OptionInfo &opt) {
   }
   return failure(anyError);
 }
+/// Returns the definitions deriving from \p className in definition order.
+static SmallVector<const Record *>
+getDefinitionsInOrder(const RecordKeeper &records, StringRef className) {
+  SmallVector<const Record *> defs(records.getAllDerivedDefinitions(className));
+  llvm::sort(defs, [](const Record *lhs, const Record *rhs) {
+    return lhs->getID() < rhs->getID();
+  });
+  return defs;
+}
 static FailureOr<std::vector<ComponentInfo>>
 buildAndValidateAll(const RecordKeeper &records) {
   std::vector<ComponentInfo> comps;
   bool anyError = false;
   StringMap<StringRef> componentNames;
-  StringMap<StringRef> globalFlags;
   for (const Record *rec :
        records.getAllDerivedDefinitions("ComponentOptions")) {
-    ComponentInfo comp(rec);
+    ComponentInfo &comp = comps.emplace_back(rec);
     auto [componentIt, componentInserted] =
         componentNames.try_emplace(comp.name, rec->getName());
     if (!componentInserted) {
@@ -217,9 +226,25 @@ buildAndValidateAll(const RecordKeeper &records) {
                "component name '" + comp.name + "' is used by both '" +
                    componentIt->second + "' and '" + rec->getName() + "'");
     }
-    StringSet<> optionNames;
     for (const Record *optRec : rec->getValueAsListOfDefs("options")) {
-      OptionInfo &opt = comp.options.emplace_back(optRec);
+      comp.options.emplace_back(optRec);
+    }
+  }
+  for (const Record *extension :
+       getDefinitionsInOrder(records, "ComponentExtension")) {
+    const Record *componentRec = extension->getValueAsDef("component");
+    auto it = llvm::find_if(comps, [&](const ComponentInfo &comp) {
+      return comp.rec == componentRec;
+    });
+    assert(it != comps.end() && "TableGen type guarantees a component record");
+    for (const Record *optRec : extension->getValueAsListOfDefs("options")) {
+      it->options.emplace_back(optRec);
+    }
+  }
+  StringMap<StringRef> globalFlags;
+  for (const ComponentInfo &comp : comps) {
+    StringSet<> optionNames;
+    for (const OptionInfo &opt : comp.options) {
       anyError |= failed(validateOption(opt));
       if (!optionNames.insert(opt.varName).second) {
         diagnose(anyError, opt.rec->getLoc(),
@@ -227,8 +252,6 @@ buildAndValidateAll(const RecordKeeper &records) {
                      "' occurs more than once in component '" + comp.name +
                      "'");
       }
-    }
-    for (const OptionInfo &opt : comp.options) {
       auto [it, inserted] = globalFlags.try_emplace(opt.argName, comp.name);
       if (!inserted) {
         diagnose(anyError, opt.rec->getLoc(),
@@ -237,64 +260,72 @@ buildAndValidateAll(const RecordKeeper &records) {
                      comp.name + "'");
       }
     }
-    comps.push_back(std::move(comp));
   }
   if (anyError) {
     return failure();
   }
   return comps;
 }
-static FailureOr<SmallVector<const ComponentInfo *>>
-buildInvocationComponents(const RecordKeeper &records,
-                          ArrayRef<ComponentInfo> comps) {
-  ArrayRef<const Record *> configs =
-      records.getAllDerivedDefinitions("CompilerInvocationOptions");
-  if (configs.size() != 1) {
-    PrintError("expected exactly one CompilerInvocationOptions definition");
-    return failure();
+/// Returns the component and option that \p selection, a PipelineOption or
+/// PythonOption, names. The component must be stored in the compiler
+/// invocation.
+static std::pair<const ComponentInfo *, const OptionInfo *>
+lookupSelectedOption(ArrayRef<ComponentInfo> comps, const Record *selection) {
+  const Record *componentRec = selection->getValueAsDef("component");
+  StringRef name = selection->getValueAsString("optionName");
+  const ComponentInfo *comp =
+      llvm::find_if(comps, [&](const ComponentInfo &candidate) {
+        return candidate.rec == componentRec;
+      });
+  assert(comp != comps.end() && "TableGen type guarantees a component record");
+  if (comp->invocationMember.empty()) {
+    PrintFatalError(selection->getLoc(), "component '" + comp->name +
+                                             "' of option '" + name +
+                                             "' must have an invocationMember");
   }
+  auto opt = llvm::find_if(comp->options, [&](const OptionInfo &candidate) {
+    return candidate.varName == name;
+  });
+  if (opt == comp->options.end()) {
+    PrintFatalError(selection->getLoc(), "unknown option field '" + name +
+                                             "' in component '" + comp->name +
+                                             "'");
+  }
+  return {comp, &*opt};
+}
+static FailureOr<SmallVector<const ComponentInfo *>>
+buildInvocationComponents(ArrayRef<ComponentInfo> comps) {
+  SmallVector<const ComponentInfo *> invocationComps;
+  for (const ComponentInfo &comp : comps) {
+    if (!comp.invocationMember.empty()) {
+      invocationComps.push_back(&comp);
+    }
+  }
+  llvm::sort(invocationComps,
+             [](const ComponentInfo *lhs, const ComponentInfo *rhs) {
+               return lhs->rec->getID() < rhs->rec->getID();
+             });
   bool anyError = false;
-  StringSet<> listedComponents;
   StringMap<StringRef> invocationMembers;
   StringMap<std::string> capiAccessors;
   StringMap<const Record *> capiEnums;
-  SmallVector<const ComponentInfo *> invocationComps;
-  for (const Record *componentRec :
-       configs.front()->getValueAsListOfDefs("components")) {
-    auto it = llvm::find_if(comps, [&](const ComponentInfo &comp) {
-      return comp.rec == componentRec;
-    });
-    assert(it != comps.end() && "TableGen type guarantees a component record");
-    if (!listedComponents.insert(it->name).second) {
-      diagnose(anyError, componentRec->getLoc(),
-               "component '" + it->name +
-                   "' occurs more than once in CompilerInvocationOptions");
-      continue;
-    }
-    if (it->invocationMember.empty()) {
-      diagnose(anyError, componentRec->getLoc(),
-               "component '" + it->name +
-                   "' is listed in CompilerInvocationOptions but has no "
-                   "invocationMember");
-      continue;
-    }
+  for (const ComponentInfo *comp : invocationComps) {
     auto [memberIt, memberInserted] =
-        invocationMembers.try_emplace(it->invocationMember, it->name);
+        invocationMembers.try_emplace(comp->invocationMember, comp->name);
     if (!memberInserted) {
-      diagnose(anyError, componentRec->getLoc(),
-               "invocation member '" + it->invocationMember +
+      diagnose(anyError, comp->rec->getLoc(),
+               "invocation member '" + comp->invocationMember +
                    "' is used by both components '" + memberIt->second +
-                   "' and '" + it->name + "'");
+                   "' and '" + comp->name + "'");
     }
-    invocationComps.push_back(&*it);
-    for (const OptionInfo &opt : it->options) {
+    for (const OptionInfo &opt : comp->options) {
       if (!opt.emitTypedCAPI) {
         continue;
       }
       std::string accessor =
           convertToCamelFromSnakeCase(opt.varName, /*capitalizeFirst=*/true);
       std::string member =
-          (Twine(it->invocationMember) + "." + opt.varName).str();
+          (Twine(comp->invocationMember) + "." + opt.varName).str();
       auto [accessorIt, inserted] = capiAccessors.try_emplace(accessor, member);
       if (!inserted) {
         diagnose(anyError, opt.rec->getLoc(),
@@ -303,7 +334,7 @@ buildInvocationComponents(const RecordKeeper &records,
                      "' and '" + member + "'");
       }
       if (opt.kind == OptionInfo::Kind::Enum) {
-        std::string type = it->capiEnumType(opt);
+        std::string type = comp->capiEnumType(opt);
         const Record *enumDef = opt.rec->getValueAsDef("enumInfo");
         auto [enumIt, enumInserted] = capiEnums.try_emplace(type, enumDef);
         if (!enumInserted && enumIt->second != enumDef) {
@@ -313,15 +344,6 @@ buildInvocationComponents(const RecordKeeper &records,
                        enumDef->getName() + "'");
         }
       }
-    }
-  }
-  for (const ComponentInfo &comp : comps) {
-    if (!comp.invocationMember.empty() &&
-        !listedComponents.contains(comp.name)) {
-      diagnose(anyError, comp.rec->getLoc(),
-               "component '" + comp.name +
-                   "' has an invocationMember but is not listed in "
-                   "CompilerInvocationOptions");
     }
   }
   if (anyError) {
@@ -778,13 +800,107 @@ static void emitInvocationCAPIImpl(ArrayRef<const ComponentInfo *> comps,
   forEachCAPIOption(
       comps, [&](const CAPIOption &capi) { emitCAPIAccessorImpl(capi, os); });
 }
+static void emitInvocationPythonBindings(
+    const RecordKeeper &records, ArrayRef<ComponentInfo> comps,
+    ArrayRef<const ComponentInfo *> invocationComps, raw_ostream &os) {
+  DenseMap<const Record *, std::string> capiEnumTypes;
+  forEachCAPIOption(invocationComps, [&](const CAPIOption &capi) {
+    if (capi.opt.kind == OptionInfo::Kind::Enum) {
+      capiEnumTypes.try_emplace(capi.opt.rec->getValueAsDef("enumInfo"),
+                                capi.type);
+    }
+  });
+  os << "/// Binds the Python enums and `CompileOptions` properties that the\n"
+        "/// schema selects. The includer defines `bindOption` and\n"
+        "/// `bindStringOption`.\n"
+        "template <typename Class>\n"
+        "static void bindCompilerInvocationPythonOptions(nanobind::module_ "
+        "&m,\n"
+        "                                                Class &cls) {\n";
+  DenseMap<const Record *, StringRef> boundEnums;
+  for (const Record *pyEnum : getDefinitionsInOrder(records, "PythonEnum")) {
+    const Record *enumDef = pyEnum->getValueAsDef("enumInfo");
+    auto typeIt = capiEnumTypes.find(enumDef);
+    if (typeIt == capiEnumTypes.end()) {
+      PrintFatalError(pyEnum->getLoc(),
+                      "enum '" + enumDef->getName() +
+                          "' has no C API type: no typed C API option uses it");
+    }
+    if (!boundEnums.try_emplace(enumDef, typeIt->second).second) {
+      PrintFatalError(pyEnum->getLoc(), "enum '" + enumDef->getName() +
+                                            "' has more than one PythonEnum");
+    }
+    bool upperCase = pyEnum->getValueAsBit("upperCaseValues");
+    os << formatv("  nanobind::enum_<{0}>(m, \"{1}\")", typeIt->second,
+                  pyEnum->getValueAsString("pythonName"));
+    for (const EnumCase &c : EnumInfo(enumDef).getAllCases()) {
+      std::string symbol = makeIdentifier(c.getSymbol());
+      os << formatv("\n      .value(\"{0}\",\n              {1}{2})",
+                    upperCase ? StringRef(symbol).upper() : symbol,
+                    typeIt->second, symbol);
+    }
+    os << ";\n";
+  }
+  StringSet<> pythonNames;
+  for (const Record *pyOption :
+       getDefinitionsInOrder(records, "PythonOption")) {
+    auto [comp, opt] = lookupSelectedOption(comps, pyOption);
+    if (!opt->emitTypedCAPI) {
+      PrintFatalError(pyOption->getLoc(), "option '" + opt->varName +
+                                              "' has no typed C API accessor");
+    }
+    std::string name = pyOption->getValueAsString("pythonName").str();
+    if (name.empty()) {
+      name = opt->argName.str();
+      llvm::replace(name, '-', '_');
+    }
+    if (!pythonNames.insert(name).second) {
+      PrintFatalError(pyOption->getLoc(),
+                      "Python option '" + name + "' is bound more than once");
+    }
+    std::string accessor =
+        convertToCamelFromSnakeCase(opt->varName, /*capitalizeFirst=*/true);
+    std::string getter = (Twine(kInvocationFn) + "Get" + accessor).str();
+    std::string setter = (Twine(kInvocationFn) + "Set" + accessor).str();
+    if (opt->kind == OptionInfo::Kind::Enum) {
+      auto enumIt = boundEnums.find(opt->rec->getValueAsDef("enumInfo"));
+      if (enumIt == boundEnums.end()) {
+        PrintFatalError(pyOption->getLoc(), "enum of Python option '" + name +
+                                                "' has no PythonEnum");
+      }
+      if (enumIt->second != comp->capiEnumType(*opt)) {
+        PrintFatalError(pyOption->getLoc(),
+                        "Python option '" + name + "' has C API enum type '" +
+                            comp->capiEnumType(*opt) +
+                            "', but its PythonEnum binds '" + enumIt->second +
+                            "'");
+      }
+    }
+    if (opt->cppType == "std::string") {
+      os << formatv("  bindStringOption(cls, \"{0}\",\n"
+                    "                   {1},\n"
+                    "                   {2});\n",
+                    name, getter, setter);
+      continue;
+    }
+    std::string type = opt->kind == OptionInfo::Kind::Enum
+                           ? comp->capiEnumType(*opt)
+                           : capiScalarType(opt->cppType)->str();
+    os << formatv("  bindOption<{0}>(\n"
+                  "      cls, \"{1}\",\n"
+                  "      {2},\n"
+                  "      {3});\n",
+                  type, name, getter, setter);
+  }
+  os << "}\n";
+}
 static bool emitComponentOptions(const RecordKeeper &records, raw_ostream &os) {
   FailureOr<std::vector<ComponentInfo>> comps = buildAndValidateAll(records);
   if (failed(comps)) {
     return true;
   }
   FailureOr<SmallVector<const ComponentInfo *>> invocationComps =
-      buildInvocationComponents(records, *comps);
+      buildInvocationComponents(*comps);
   if (failed(invocationComps)) {
     return true;
   }
@@ -835,6 +951,11 @@ static bool emitComponentOptions(const RecordKeeper &records, raw_ostream &os) {
     IfDefEmitter guard(os, "GEN_COMPILERINVOCATION_CAPI_IMPL",
                        /*LateUndef=*/true);
     emitInvocationCAPIImpl(*invocationComps, os);
+  }
+  {
+    IfDefEmitter guard(os, "GEN_COMPILERINVOCATION_PYTHON_BINDINGS",
+                       /*LateUndef=*/true);
+    emitInvocationPythonBindings(records, *comps, *invocationComps, os);
   }
   return false;
 }
@@ -889,17 +1010,29 @@ static void emitPipelineAssignment(StringRef invocationMember,
 }
 
 static bool emitPipelineOptions(const RecordKeeper &records, raw_ostream &os) {
-  if (failed(buildAndValidateAll(records))) {
+  FailureOr<std::vector<ComponentInfo>> comps = buildAndValidateAll(records);
+  if (failed(comps)) {
     return true;
   }
+  SmallVector<const Record *> extensions =
+      getDefinitionsInOrder(records, "PipelineOptionsExtension");
   emitSourceFileHeader("TensorIR Pipeline Options", os, records);
   NamespaceEmitter ns(os, kCppNamespace);
   for (const Record *pipeline :
        records.getAllDerivedDefinitions("PipelineOptions")) {
+    std::vector<const Record *> selections =
+        pipeline->getValueAsListOfDefs("options");
+    for (const Record *extension : extensions) {
+      if (extension->getValueAsDef("pipelineOptions") == pipeline) {
+        llvm::append_range(selections,
+                           extension->getValueAsListOfDefs("options"));
+      }
+    }
     SmallVector<std::pair<StringRef, OptionInfo>> options;
     StringSet<> fields;
-    for (const Record *selection : pipeline->getValueAsListOfDefs("options")) {
-      OptionInfo opt(selection->getValueAsListOfDefs("matches").front());
+    for (const Record *selection : selections) {
+      auto [comp, selected] = lookupSelectedOption(*comps, selection);
+      OptionInfo opt = *selected;
       if (!fields.insert(opt.varName).second) {
         PrintFatalError(selection->getLoc(),
                         "duplicate pipeline option '" + opt.varName + "'");
@@ -908,8 +1041,7 @@ static bool emitPipelineOptions(const RecordKeeper &records, raw_ostream &os) {
       if (!defaultValue.empty()) {
         opt.defaultValue = defaultValue;
       }
-      options.emplace_back(selection->getValueAsString("invocationMember"),
-                           opt);
+      options.emplace_back(comp->invocationMember, opt);
     }
     os << formatv("struct {0} : public ::mlir::PassPipelineOptions<{0}> {{\n",
                   pipeline->getName());

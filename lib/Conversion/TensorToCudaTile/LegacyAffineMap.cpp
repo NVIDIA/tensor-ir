@@ -11,7 +11,6 @@
 #include "tensor_ir/Conversion/TensorToCudaTile/TensorToCudaTileInternal.h"
 #include "tensor_ir/Dialect/TensorIR.h"
 #include "tensor_ir/Dialect/TensorIRAttrs.h"
-#include "tensor_ir/Options/BytecodeVersionOptions.h"
 #include "tensor_ir/Utils/Utils.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -3260,7 +3259,7 @@ public:
           op, "extents are available for graph inputs only");
     }
     ArrayRef<int64_t> sizes = descriptor->getStaticSizes();
-    int64_t dimension = op.getDimension();
+    int64_t dimension = op.getIndex();
     if (sizes[dimension] == cuda_tile::TensorViewType::kDynamic) {
       int64_t position = llvm::count(sizes.take_front(dimension),
                                      cuda_tile::TensorViewType::kDynamic);
@@ -3945,22 +3944,23 @@ LogicalResult validateAffineMapTileShapes(GraphOp graphOp,
   return initializeAffineMapConversionState(graphOp, state);
 }
 
-std::unique_ptr<AffineMapConversionState>
-createAffineMapConversionState(MLIRContext *context,
-                               const CodegenOptions &codegenOptions,
-                               const CudaTileOptions &cudaTileOptions) {
-
-  auto targetBytecodeVersion = backend::cuda_tile::resolveBytecodeVersion(
-      cudaTileOptions.bytecodeVersion);
-  assert(targetBytecodeVersion.ok() && "expected validated bytecode version");
-
-  TensorToCudaTileConversionState state =
-      createAffineMapConversionStateData(codegenOptions, cudaTileOptions);
-
-  bool enableExperimentalCudaTileOps = false;
+std::unique_ptr<AffineMapConversionState> createAffineMapConversionState(
+    MLIRContext *context, ArrayRef<int32_t> tileSize, int32_t numCTAs,
+    int32_t occupancy, int32_t numWarps, int32_t smCount,
+    PersistenceMode persistence, int32_t minCTAsPerSM,
+    bool enableExperimentalCudaTileOps,
+    cuda_tile::BytecodeVersion targetBytecodeVersion) {
+  TensorToCudaTileConversionState state;
+  state.tileSize.assign(tileSize.begin(), tileSize.end());
+  state.numCTAs = numCTAs;
+  state.occupancy = occupancy;
+  state.numWarps = numWarps;
+  state.smCount = smCount;
+  state.persistence = persistence;
+  state.minCTAsPerSM = minCTAsPerSM;
   return std::make_unique<ConversionStateImpl>(context, std::move(state),
                                                enableExperimentalCudaTileOps,
-                                               *targetBytecodeVersion);
+                                               targetBytecodeVersion);
 }
 
 } // namespace tensor_to_cuda_tile

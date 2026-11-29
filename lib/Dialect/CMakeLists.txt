@@ -25,6 +25,7 @@ add_tensor_ir_dialect_library(NVTensorIRDialect
   MLIRInferTypeOpInterface
   MLIRIR
   MLIRPtrDialect
+  MLIRShapedOpInterfaces
   MLIRTensorDialect
   MLIRValueBoundsOpInterface
   MLIRViewLikeInterface

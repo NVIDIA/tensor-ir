@@ -47,8 +47,7 @@ void ResolveDimQueriesPass::runOnOperation() {
   }
   SmallVector<PolyExpr> expressions;
   for (DimOp op : queries) {
-    FailureOr<PolyExpr> extent =
-        oracle.getExtent(op.getInput(), op.getDimension());
+    FailureOr<PolyExpr> extent = oracle.getExtent(op.getInput(), op.getIndex());
     if (failed(extent)) {
       op.emitOpError("cannot determine queried extent");
       return signalPassFailure();
@@ -76,7 +75,7 @@ void ResolveDimQueriesPass::runOnOperation() {
     if (region != &graph.getGraphBody()) {
       std::optional<int64_t> constant = expression.getConstantInt64();
       if (!constant) {
-        op.emitOpError() << "cannot express dimension " << op.getDimension()
+        op.emitOpError() << "cannot express dimension " << op.getIndex()
                          << " as a constant in an isolated region";
         return signalPassFailure();
       }
@@ -92,7 +91,7 @@ void ResolveDimQueriesPass::runOnOperation() {
     FailureOr<OpFoldResult> extent =
         oracle.materialize(rewriter, op.getLoc(), expression, cache);
     if (failed(extent)) {
-      op.emitOpError() << "cannot express dimension " << op.getDimension()
+      op.emitOpError() << "cannot express dimension " << op.getIndex()
                        << " using graph arguments";
       return signalPassFailure();
     }

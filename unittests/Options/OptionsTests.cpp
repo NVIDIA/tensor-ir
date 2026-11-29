@@ -183,6 +183,7 @@ TEST(CompilerInvocation, ShaderNameSuffixIgnoresDebugAndRemarks) {
       std::string::npos);
 
   options.debug.enableTiming = true;
+  options.debug.reproducerDir = "different-debug-directory";
   options.debug.printIRAfterAll = true;
   EXPECT_EQ(expected, options.toShaderNameSuffix());
   options.optimizationRemarks.remarksFilter = RemarkCategory::Memory;

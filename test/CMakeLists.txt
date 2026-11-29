@@ -51,10 +51,7 @@ if(TENSOR_IR_INCLUDE_TESTS)
   endif()
 
   if(TENSOR_IR_ENABLE_BINDINGS_PYTHON)
-
-    list(APPEND MLIR_TEST_DEPENDS
-      TensorIRPythonModules
-    )
+    list(APPEND MLIR_TEST_DEPENDS TensorIRPythonModules)
   endif()
 
   # This target can be used to just build the dependencies

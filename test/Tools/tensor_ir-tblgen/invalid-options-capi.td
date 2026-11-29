@@ -27,6 +27,3 @@ def BackendOptions : ComponentOptions<"Backend"> {
     Option<"enabled", "backend-enabled", "bool", "false", "Enable backend">
   ];
 }
-
-def CompilerInvocation
-    : CompilerInvocationOptions<[FrontendOptions, BackendOptions]>;

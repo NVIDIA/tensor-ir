@@ -80,8 +80,8 @@ static LogicalResult verifyTensorSignatureAttribute(Operation *op, Type type,
                                                     bool isInput) {
   StringRef attrName = attr.getName().strref();
   StringRef displayName = attrName.rsplit('.').second;
-  auto tensorType = dyn_cast<RankedTensorType>(type);
 
+  auto tensorType = dyn_cast<RankedTensorType>(type);
   auto requireTensorType = [&]() -> LogicalResult {
     if (tensorType) {
       return success();

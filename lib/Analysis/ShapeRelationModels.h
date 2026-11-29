@@ -56,8 +56,8 @@ public:
 /// Records the shape relations of `op`.
 void populateShapeRelations(Operation *op, ShapeRelationBuilder &builder);
 
-/// Source and index of a `DimOp`, `tensor.dim`, or `memref.dim` with a
-/// constant index, without range checks.
+/// Source and index of a `ShapedDimOpInterface` operation with a constant
+/// index, without range checks.
 std::optional<std::pair<Value, int64_t>> matchConstantDim(Operation *op);
 
 } // namespace mlir::nv_tensor_ir::detail

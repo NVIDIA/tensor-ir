@@ -13,21 +13,11 @@ constexpr int32_t kFirstFamilyPortableCc = 100;
 
 bool isFamilyTargetCompatible(ComputeCapability cc,
                               ComputeCapability targetComputeCapability) {
-  // Family-specific targets are only defined from compute capability 10.0.
+  // Family-specific targets are only defined from compute capability 10.0,
+  // and a family is the set of compute capabilities sharing a major version.
   const int32_t ccVersion = toCcInt(cc);
   const int32_t targetCc = toCcInt(targetComputeCapability);
-  if (ccVersion < 100 || targetCc < 100) {
-    return false;
-  }
-
-  if (isSm100fFamily(cc)) {
-    return isSm100fFamily(targetComputeCapability);
-  }
-  if (isSm120fFamily(cc)) {
-    return isSm120fFamily(targetComputeCapability);
-  }
-  // Unknown family: require exact match to avoid false positives.
-  return targetComputeCapability == cc;
+  return ccVersion >= 100 && targetCc >= 100 && ccVersion / 10 == targetCc / 10;
 }
 
 bool isPortabilitySupported(ComputeCapability cc, ArchPortability portability) {
