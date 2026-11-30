@@ -3,6 +3,7 @@
 
 #include "tensor_ir/Reference/ReferenceNode.h"
 
+#include "mlir/IR/BuiltinTypeInterfaces.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/ArrayRef.h"
@@ -157,6 +158,10 @@ static bool isSupportedConstantDataType(DataType dtype) {
   case DataType::UINT32:
   case DataType::INT8:
   case DataType::UINT8:
+  case DataType::INT64:
+  case DataType::UINT64:
+  case DataType::INT16:
+  case DataType::UINT16:
     return true;
   case DataType::BOOL:
   case DataType::F4E2M1FN:
@@ -181,6 +186,10 @@ static bool isSupportedIotaDataType(DataType dtype) {
   case DataType::UINT32:
   case DataType::INT8:
   case DataType::UINT8:
+  case DataType::INT64:
+  case DataType::UINT64:
+  case DataType::INT16:
+  case DataType::UINT16:
     return true;
   case DataType::BOOL:
   case DataType::F4E2M1FN:
@@ -724,6 +733,17 @@ Status ConstantNode::computeValidated() {
 
   return dispatchDataType(dtype, [&](auto typeTag) {
     using T = typename decltype(typeTag)::Type;
+    if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
+      if (integerValue) {
+        StatusOr<T> exact = detail::convertIntegerConstantToInteger<T>(
+            *integerValue, getEnumName(dtype));
+        if (!exact.ok()) {
+          return exact.status();
+        }
+        fillStridedReferenceTensor(*outputTensor, *exact);
+        return Status::Ok();
+      }
+    }
     if constexpr (std::is_integral_v<T>) {
       StatusOr<T> intValue = detail::convertFiniteConstantToInteger<T>(
           scalarValue, getEnumName(dtype));
@@ -930,8 +950,24 @@ Status ConcatenateNode::computeValidated() {
   return Status::Ok();
 }
 
+static StatusOr<int64_t> readIndex(const SimplifiedTensor &tensor,
+                                   llvm::ArrayRef<int64_t> coord);
+
 Status SliceNode::validate() const {
   TIR_RETURN_IF_ERROR(validateTensors({{"Input", input}, {"Output", output}}));
+  const size_t dynamicCount =
+      static_cast<size_t>(llvm::count(starts, mlir::ShapedType::kDynamic));
+  if (dynamicStarts.size() != dynamicCount) {
+    return Status::InvalidArgument(
+        "Slice expects one tensor per dynamic start");
+  }
+  for (const auto &start : dynamicStarts) {
+    TIR_RETURN_IF_ERROR(validateTensors({{"Dynamic start", start}}));
+    if (start->getTotalElements() != 1) {
+      return Status::InvalidArgument(
+          "Slice dynamic starts must be one-element tensors");
+    }
+  }
 
   TIR_RETURN_IF_ERROR(validateSameType({{"Input", input}, {"Output", output}}));
   if (getDataTypeSize(input->getDataType()) == 0) {
@@ -949,14 +985,17 @@ Status SliceNode::validate() const {
   }
 
   for (size_t dim = 0; dim < rank; ++dim) {
-    if (starts[dim] < 0 || limits[dim] < 0) {
+    // The limit of a dynamic start is counted from a start of zero; the
+    // start is checked when the node runs.
+    int64_t start = starts[dim] == mlir::ShapedType::kDynamic ? 0 : starts[dim];
+    if (start < 0 || limits[dim] < 0) {
       return Status::InvalidArgument(
           "Slice starts and limits must be non-negative");
     }
     if (sliceStrides[dim] <= 0) {
       return Status::InvalidArgument("Slice strides must be positive");
     }
-    if (starts[dim] > limits[dim]) {
+    if (start > limits[dim]) {
       return Status::InvalidArgument("Slice start must not exceed limit");
     }
     if (limits[dim] > inputDims[dim]) {
@@ -965,8 +1004,8 @@ Status SliceNode::validate() const {
     }
 
     int64_t expectedExtent = 0;
-    if (limits[dim] > starts[dim]) {
-      expectedExtent = 1 + (limits[dim] - 1 - starts[dim]) / sliceStrides[dim];
+    if (limits[dim] > start) {
+      expectedExtent = 1 + (limits[dim] - 1 - start) / sliceStrides[dim];
     }
     if (outputDims[dim] != expectedExtent) {
       return Status::InvalidArgument(
@@ -979,7 +1018,32 @@ Status SliceNode::validate() const {
 
 Status SliceNode::computeValidated() {
   const size_t elementSize = getDataTypeSize(output->getDataType());
+  const auto &inputDims = input->getDims();
   const auto &outputDims = output->getDims();
+  // Resolve the dynamic starts. Keeping the slice in bounds is a
+  // precondition of the operation, which the reference checks.
+  std::vector<int64_t> resolved(starts);
+  auto dynamicStart = dynamicStarts.begin();
+  for (size_t dim = 0; dim < resolved.size(); ++dim) {
+    if (resolved[dim] != mlir::ShapedType::kDynamic) {
+      continue;
+    }
+    const SimplifiedTensor &tensor = **dynamicStart++;
+    TIR_ASSIGN_OR_RETURN(
+        resolved[dim],
+        readIndex(tensor, std::vector<int64_t>(tensor.getDims().size(), 0)));
+    // The last element read is at the start plus the extent of the slice,
+    // which validate() bounds by the input extent; compare the start with the
+    // room left so that a huge start does not overflow.
+    if (resolved[dim] < 0 ||
+        (outputDims[dim] > 0 &&
+         resolved[dim] >
+             inputDims[dim] - 1 - (outputDims[dim] - 1) * sliceStrides[dim])) {
+      return Status::InvalidArgument(
+          "Slice dynamic start " + std::to_string(resolved[dim]) +
+          " is out of bounds in dimension " + std::to_string(dim));
+    }
+  }
   const auto *inputPtr = static_cast<const char *>(input->hostPtr());
   auto *outputPtr = static_cast<char *>(output->hostPtr());
 
@@ -988,7 +1052,7 @@ Status SliceNode::computeValidated() {
     std::vector<int64_t> outputCoord = unravelIndex(linearIndex, outputDims);
     std::vector<int64_t> inputCoord(outputCoord.size(), 0);
     for (size_t dim = 0; dim < outputCoord.size(); ++dim) {
-      inputCoord[dim] = starts[dim] + outputCoord[dim] * sliceStrides[dim];
+      inputCoord[dim] = resolved[dim] + outputCoord[dim] * sliceStrides[dim];
     }
 
     int64_t sourceOffset = input->getStorageIndex(inputCoord);
@@ -998,6 +1062,61 @@ Status SliceNode::computeValidated() {
   }
 
   return Status::Ok();
+}
+
+// ============================================================================
+// ToIndex Node
+// ============================================================================
+
+/// The integer element of \p tensor at \p coord.
+static StatusOr<int64_t> readIndex(const SimplifiedTensor &tensor,
+                                   llvm::ArrayRef<int64_t> coord) {
+  int64_t value = 0;
+  TIR_RETURN_IF_ERROR(
+      dispatchDataType(tensor.getDataType(), [&](auto tag) -> Status {
+        using T = typename decltype(tag)::Type;
+        if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
+          value = static_cast<int64_t>(tensor.hostElement<T>(coord));
+          return Status::Ok();
+        } else {
+          return Status::InvalidArgument("indices must have an integer type");
+        }
+      }));
+  return value;
+}
+
+/// Writes \p value to the integer element of \p tensor at \p coord.
+static Status writeIndex(SimplifiedTensor &tensor,
+                         llvm::ArrayRef<int64_t> coord, int64_t value) {
+  return dispatchDataType(tensor.getDataType(), [&](auto tag) -> Status {
+    using T = typename decltype(tag)::Type;
+    if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
+      tensor.hostElement<T>(coord) = static_cast<T>(value);
+      return Status::Ok();
+    } else {
+      return Status::InvalidArgument("indices must have an integer type");
+    }
+  });
+}
+
+Status ToIndexNode::validate() const {
+  TIR_RETURN_IF_ERROR(validateTensors({{"Input", input}, {"Output", output}}));
+  if (input->getTotalElements() != 1 || output->getTotalElements() != 1) {
+    return Status::InvalidArgument(
+        "to_index input and output must have one element");
+  }
+  if (output->getDataType() != DataType::INT64) {
+    return Status::InvalidArgument("to_index output must be INT64");
+  }
+  return Status::Ok();
+}
+
+Status ToIndexNode::computeValidated() {
+  TIR_ASSIGN_OR_RETURN(
+      int64_t value,
+      readIndex(*input, std::vector<int64_t>(input->getDims().size(), 0)));
+  return writeIndex(*output, std::vector<int64_t>(output->getDims().size(), 0),
+                    value);
 }
 
 Status ReshapeNode::validate() const {
@@ -1851,11 +1970,23 @@ static bool isFloatComparator(Comparator comparator) {
 
 template <typename T>
 static bool evaluateComparator(T lhsRaw, T rhsRaw, Comparator comparator) {
-  // All supported integer types are exactly representable as double, so this
-  // conversion preserves their comparison semantics.
-  const double lhs = NumericConverter<double, T>::convert(lhsRaw);
-  const double rhs = NumericConverter<double, T>::convert(rhsRaw);
-  const bool unordered = std::isnan(lhs) || std::isnan(rhs);
+  // Integers compare as they are: a 64-bit integer is not exactly
+  // representable as double. Floating-point types compare as double, which
+  // represents all of them exactly.
+  using CompareT = std::conditional_t<std::is_integral_v<T>, T, double>;
+  CompareT lhs;
+  CompareT rhs;
+  if constexpr (std::is_integral_v<T>) {
+    lhs = lhsRaw;
+    rhs = rhsRaw;
+  } else {
+    lhs = NumericConverter<double, T>::convert(lhsRaw);
+    rhs = NumericConverter<double, T>::convert(rhsRaw);
+  }
+  bool unordered = false;
+  if constexpr (!std::is_integral_v<T>) {
+    unordered = std::isnan(lhs) || std::isnan(rhs);
+  }
 
   switch (comparator) {
   case Comparator::eq:

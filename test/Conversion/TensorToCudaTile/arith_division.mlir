@@ -121,3 +121,22 @@ module {
     }
   }
 }
+
+// -----
+
+// index_castui zero-extends to wider integers and truncates to narrower ones.
+module {
+  gpu.module @kernels {
+    func.func @index_castui(%wide: i64, %short: i16) attributes {gpu.kernel} {
+      // CHECK-LABEL: entry @index_castui(
+      // CHECK-SAME: %[[WIDE:[^:]+]]: tile<i64>, %[[SHORT:[^:]+]]: tile<i16>
+      // CHECK: %[[FROM_WIDE:.*]] = trunci %[[WIDE]] : tile<i64> -> tile<i32>
+      %from_wide = arith.index_castui %wide : i64 to index
+      // CHECK: %[[FROM_SHORT:.*]] = exti %[[SHORT]] unsigned : tile<i16> -> tile<i32>
+      %from_short = arith.index_castui %short : i16 to index
+      // CHECK: addi %[[FROM_WIDE]], %[[FROM_SHORT]] : tile<i32>
+      %sum = arith.addi %from_wide, %from_short : index
+      return
+    }
+  }
+}

@@ -50,6 +50,14 @@ Status dispatchDataType(DataType dtype, Callback &&callback) {
     return std::forward<Callback>(callback)(DataTypeTag<uint8_t>{});
   case DataType::DOUBLE:
     return std::forward<Callback>(callback)(DataTypeTag<double>{});
+  case DataType::INT64:
+    return std::forward<Callback>(callback)(DataTypeTag<int64_t>{});
+  case DataType::UINT64:
+    return std::forward<Callback>(callback)(DataTypeTag<uint64_t>{});
+  case DataType::INT16:
+    return std::forward<Callback>(callback)(DataTypeTag<int16_t>{});
+  case DataType::UINT16:
+    return std::forward<Callback>(callback)(DataTypeTag<uint16_t>{});
   }
   return Status::InvalidArgument("Unsupported data type " +
                                  std::string(getEnumName(dtype)) +

@@ -37,7 +37,11 @@ enum class DataType {
   UINT32,
   INT8,
   UINT8,
-  DOUBLE
+  DOUBLE,
+  INT64,
+  UINT64,
+  INT16,
+  UINT16
 };
 
 /// Returns whether \p dtype represents an integer or boolean value.

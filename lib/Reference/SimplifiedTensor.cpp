@@ -35,6 +35,10 @@ bool isIntegerDataType(DataType dtype) {
   case DataType::UINT32:
   case DataType::INT8:
   case DataType::UINT8:
+  case DataType::INT64:
+  case DataType::UINT64:
+  case DataType::INT16:
+  case DataType::UINT16:
     return true;
   default:
     return false;
@@ -42,7 +46,8 @@ bool isIntegerDataType(DataType dtype) {
 }
 
 bool isUnsignedIntegerDataType(DataType dtype) {
-  return dtype == DataType::UINT8 || dtype == DataType::UINT32;
+  return dtype == DataType::UINT8 || dtype == DataType::UINT16 ||
+         dtype == DataType::UINT32 || dtype == DataType::UINT64;
 }
 
 bool isFloatDataType(DataType dtype) {
@@ -96,6 +101,14 @@ size_t getDataTypeSize(DataType dtype) {
     return ElementType::UI8;
   case DataType::DOUBLE:
     return ElementType::F64;
+  case DataType::INT64:
+    return ElementType::SI64;
+  case DataType::UINT64:
+    return ElementType::UI64;
+  case DataType::INT16:
+    return ElementType::SI16;
+  case DataType::UINT16:
+    return ElementType::UI16;
   }
   llvm_unreachable("unhandled reference data type");
 }
@@ -126,6 +139,14 @@ const char *getEnumName(DataType dtype) {
     return "UINT8";
   case DataType::DOUBLE:
     return "DOUBLE";
+  case DataType::INT64:
+    return "INT64";
+  case DataType::UINT64:
+    return "UINT64";
+  case DataType::INT16:
+    return "INT16";
+  case DataType::UINT16:
+    return "UINT16";
   default:
     return "UNKNOWN";
   }
@@ -450,31 +471,27 @@ bool SimplifiedTensor::fillRandom(float minVal, float maxVal,
     if constexpr (std::is_same_v<T, bool>) {
       std::bernoulli_distribution boolDis(0.5);
       generateLogicalElements<T>(*this, [&]() { return boolDis(gen); });
-    } else if constexpr (std::is_same_v<T, uint32_t>) {
-      const double lower =
-          std::max(std::ceil(static_cast<double>(minVal)), 0.0);
-      const double upper =
-          std::min(std::floor(static_cast<double>(maxVal)),
-                   static_cast<double>(std::numeric_limits<T>::max()));
-      if (lower > upper) {
-        return Status::InvalidArgument();
-      }
-      std::uniform_int_distribution<T> intDis(static_cast<T>(lower),
-                                              static_cast<T>(upper));
-      generateLogicalElements<T>(*this, [&]() { return intDis(gen); });
     } else if constexpr (std::is_integral_v<T>) {
-      auto lower = static_cast<int32_t>(std::ceil(minVal));
-      auto upper = static_cast<int32_t>(std::floor(maxVal));
-      if constexpr (std::is_same_v<T, int8_t>) {
-        lower = std::max(lower,
-                         static_cast<int32_t>(std::numeric_limits<T>::min()));
-        upper = std::min(upper,
-                         static_cast<int32_t>(std::numeric_limits<T>::max()));
-      }
-      if (lower > upper) {
+      // The integers in [minVal, maxVal] that `T` can represent. The limits
+      // of T are compared as doubles: its lowest value and 2^digits, one past
+      // its highest, are exact, so values outside the range clamp without a
+      // double-to-integer conversion that would overflow.
+      const double low = std::ceil(static_cast<double>(minVal));
+      const double high = std::floor(static_cast<double>(maxVal));
+      const double typeLow = static_cast<double>(std::numeric_limits<T>::min());
+      const double typeEnd = std::ldexp(1.0, std::numeric_limits<T>::digits);
+      if (low > high || high < typeLow || low >= typeEnd) {
         return Status::InvalidArgument();
       }
-      std::uniform_int_distribution<int32_t> intDis(lower, upper);
+      const T lower =
+          low <= typeLow ? std::numeric_limits<T>::min() : static_cast<T>(low);
+      const T upper = high >= typeEnd ? std::numeric_limits<T>::max()
+                                      : static_cast<T>(high);
+      // uniform_int_distribution does not take character types.
+      using DistT = std::conditional_t<
+          (sizeof(T) < sizeof(int32_t)),
+          std::conditional_t<std::is_signed_v<T>, int32_t, uint32_t>, T>;
+      std::uniform_int_distribution<DistT> intDis(lower, upper);
       generateLogicalElements<T>(*this,
                                  [&]() { return static_cast<T>(intDis(gen)); });
     } else {

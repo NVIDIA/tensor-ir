@@ -6,6 +6,8 @@
 
 #include "tensor_ir/Support/Status.h"
 
+#include "llvm/ADT/APInt.h"
+
 #include <cmath>
 #include <limits>
 #include <string>
@@ -25,14 +27,37 @@ StatusOr<T> convertFiniteConstantToInteger(double value, const char *typeName) {
         std::string("Constant value must be finite for ") + typeName);
   }
 
+  // The lowest value and 2^digits, one past the highest, are exact doubles;
+  // the highest value of a 64-bit type is not, and rounds up to 2^digits.
   const double lowest = static_cast<double>(std::numeric_limits<T>::lowest());
-  const double highest = static_cast<double>(std::numeric_limits<T>::max());
-  if (value < lowest || value > highest) {
+  const double end = std::ldexp(1.0, std::numeric_limits<T>::digits);
+  if (value < lowest || value >= end) {
     return Status::InvalidArgument(
         std::string("Constant value out of range for ") + typeName);
   }
 
   return static_cast<T>(std::trunc(value));
+}
+
+/// Converts an exact integer constant to `T`, interpreting `value` with the
+/// signedness of `T`. Values outside the range of `T` are rejected.
+template <typename T>
+StatusOr<T> convertIntegerConstantToInteger(const llvm::APInt &value,
+                                            const char *typeName) {
+  static_assert(std::is_integral_v<T>, "destination type must be integral");
+  constexpr unsigned bitWidth =
+      std::numeric_limits<T>::digits + (std::is_signed_v<T> ? 1 : 0);
+  const bool fits = std::is_signed_v<T> ? value.isSignedIntN(bitWidth)
+                                        : value.isIntN(bitWidth);
+  if (!fits) {
+    return Status::InvalidArgument(
+        std::string("Constant value out of range for ") + typeName);
+  }
+  if constexpr (std::is_signed_v<T>) {
+    return static_cast<T>(value.getSExtValue());
+  } else {
+    return static_cast<T>(value.getZExtValue());
+  }
 }
 
 } // namespace mlir::nv_tensor_ir::reference::detail

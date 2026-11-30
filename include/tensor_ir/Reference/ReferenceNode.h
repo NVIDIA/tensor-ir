@@ -8,7 +8,10 @@
 #include "tensor_ir/Reference/SimplifiedTensor.h"
 #include "tensor_ir/Support/Status.h"
 
+#include "llvm/ADT/APInt.h"
+
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -82,6 +85,17 @@ public:
       : Node("constant", mlirOp), outputTensor(std::move(output)),
         scalarValue(literalValue) {}
 
+  /// Construct a ConstantNode for an integer tensor from an exact integer,
+  /// which a double cannot hold beyond 53 bits.
+  ///
+  /// \param literalValue Integer to fill the tensor with, interpreted with the
+  ///        signedness of the tensor's element type
+  /// \param mlirOp Original MLIR operation string (optional)
+  ConstantNode(std::shared_ptr<SimplifiedTensor> output,
+               llvm::APInt literalValue, const std::string &mlirOp = "")
+      : Node("constant", mlirOp), outputTensor(std::move(output)),
+        scalarValue(0.0), integerValue(std::move(literalValue)) {}
+
   Status validate() const override;
 
 private:
@@ -89,6 +103,7 @@ private:
 
   std::shared_ptr<SimplifiedTensor> outputTensor;
   double scalarValue;
+  std::optional<llvm::APInt> integerValue;
 };
 
 // ============================================================================
@@ -245,17 +260,24 @@ class SliceNode : public Node {
 public:
   /// Construct a SliceNode
   ///
-  /// \param starts Per-dimension inclusive start indices
+  /// \param starts Per-dimension inclusive start indices; a dynamic start is
+  ///        `ShapedType::kDynamic` and its value is the next tensor of
+  ///        `dynamicStarts`, and its limit is counted from a start of zero
   /// \param limits Per-dimension exclusive limit indices
   /// \param sliceStrides Per-dimension slice strides
+  /// \param dynamicStarts One-element integer tensors holding the values of
+  ///        the dynamic starts, in dimension order
   /// \param mlirOp Original MLIR operation string (optional)
   SliceNode(std::shared_ptr<SimplifiedTensor> input,
             std::shared_ptr<SimplifiedTensor> output,
             std::vector<int64_t> starts, std::vector<int64_t> limits,
-            std::vector<int64_t> sliceStrides, const std::string &mlirOp = "")
+            std::vector<int64_t> sliceStrides,
+            std::vector<std::shared_ptr<SimplifiedTensor>> dynamicStarts = {},
+            const std::string &mlirOp = "")
       : Node("slice", mlirOp), input(std::move(input)),
         output(std::move(output)), starts(std::move(starts)),
-        limits(std::move(limits)), sliceStrides(std::move(sliceStrides)) {}
+        limits(std::move(limits)), sliceStrides(std::move(sliceStrides)),
+        dynamicStarts(std::move(dynamicStarts)) {}
 
   Status validate() const override;
 
@@ -267,6 +289,30 @@ private:
   std::vector<int64_t> starts;
   std::vector<int64_t> limits;
   std::vector<int64_t> sliceStrides;
+  std::vector<std::shared_ptr<SimplifiedTensor>> dynamicStarts;
+};
+
+// ============================================================================
+// ToIndex Node
+// ============================================================================
+
+/// Node for to_index: the only element of an integer tensor, converted by
+/// value to a one-element INT64 tensor that stands for the `index` result.
+class ToIndexNode : public Node {
+public:
+  ToIndexNode(std::shared_ptr<SimplifiedTensor> input,
+              std::shared_ptr<SimplifiedTensor> output,
+              const std::string &mlirOp = "")
+      : Node("to_index", mlirOp), input(std::move(input)),
+        output(std::move(output)) {}
+
+  Status validate() const override;
+
+private:
+  Status computeValidated() override;
+
+  std::shared_ptr<SimplifiedTensor> input;
+  std::shared_ptr<SimplifiedTensor> output;
 };
 
 // ============================================================================

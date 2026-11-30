@@ -86,3 +86,11 @@ nv_tensor_ir.graph @copy(
 ) -> (tensor<4x32x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1024, 32, 1]>}) {
   results %input : tensor<4x32x32xf32>
 }
+
+// -----
+
+// 64-bit integer tensors are generated and compared by the reference.
+nv_tensor_ir.graph @transpose_si64(%a: tensor<16x8xsi64>) -> tensor<8x16xsi64> {
+  %0 = transpose %a permutation = [1, 0] : tensor<16x8xsi64> -> tensor<8x16xsi64>
+  results %0 : tensor<8x16xsi64>
+}

@@ -1635,6 +1635,65 @@ def TensorIR_IotaOp : TensorIR_Op<"iota", [
   }];
 }
 
+//===----------------------------------------------------------------------===//
+// ToIndexOp
+//===----------------------------------------------------------------------===//
+
+def TensorIR_SingleElementIntTensor
+    : ConfinedType<
+          TensorIR_IntTensor,
+          [CPred<"::llvm::all_of("
+                 "::llvm::cast<::mlir::ShapedType>($_self).getShape(), "
+                 "[](int64_t extent) { return extent == 1; })">],
+          "TensorIR integer tensor with a single element">;
+
+def TensorIR_ToIndexOp : TensorIR_Op<"to_index", [
+    Pure,
+    OpAsmOpInterface
+  ]> {
+  let summary = "Convert the single element of an integer tensor to an index";
+  let description = [{
+    Returns the only element of `src` as an `index` scalar. `src` has any rank,
+    including 0, and every extent is the static extent 1. Its element type is
+    a signed or unsigned integer type.
+
+    The element is converted by value, as `arith.index_cast` does for a signed
+    type and `arith.index_castui` does for an unsigned type: a signed element
+    is sign-extended or truncated, and an unsigned element is zero-extended or
+    truncated. The result is the value of the element if `index` can represent
+    it.
+
+    Use it to pass a value that was computed as a tensor to an operation that
+    takes `index` operands, such as the starts of `slice`.
+
+    Examples:
+    ```mlir
+    %row = nv_tensor_ir.to_index %position : tensor<si32>
+    %rows = nv_tensor_ir.slice %table starts = [%row, 0] limits = [2, 128]
+            strides = [1, 1] : tensor<8x128xf32> -> tensor<2x128xf32>
+
+    // Any rank is allowed, as long as there is a single element.
+    %n = nv_tensor_ir.to_index %count : tensor<1x1xui64>
+    ```
+  }];
+
+  let arguments = (ins
+    Arg<TensorIR_SingleElementIntTensor, "Tensor with a single element">:$src
+  );
+  let results = (outs Index:$result);
+
+  let assemblyFormat = [{
+    $src attr-dict `:` type($src)
+  }];
+  let extraClassDeclaration = [{
+    /// Uses operation name as the base for SSA result value names in the
+    /// printed textual IR.
+    void getAsmResultNames(function_ref<void(Value, StringRef)> setNameFn) {
+      setNameFn(getResult(), "index");
+    }
+  }];
+}
+
 include "tensor_ir/Dialect/CodegenOps.td"
 
 #endif // TENSORIR_DIALECT_TENSOROPS_TD

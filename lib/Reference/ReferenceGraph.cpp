@@ -21,6 +21,7 @@
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <optional>
 #include <random>
 #include <utility>
 
@@ -54,6 +55,22 @@ static StatusOr<double> getScalarConstantValue(mlir::Attribute attr,
                : static_cast<double>(intValue.getSExtValue());
   }
   return Status::InvalidArgument("Unsupported constant attribute");
+}
+
+/// The integer of an integer scalar or splat constant, or std::nullopt for
+/// any other constant.
+static std::optional<llvm::APInt>
+getScalarIntegerConstant(mlir::Attribute attr) {
+  if (auto denseAttr = llvm::dyn_cast<mlir::DenseElementsAttr>(attr)) {
+    if (!denseAttr.isSplat()) {
+      return std::nullopt;
+    }
+    attr = denseAttr.getSplatValue<Attribute>();
+  }
+  if (auto intAttr = llvm::dyn_cast<mlir::IntegerAttr>(attr)) {
+    return intAttr.getValue();
+  }
+  return std::nullopt;
 }
 
 void ReferenceGraph::clear() {
@@ -109,7 +126,7 @@ std::vector<int64_t> parseTensorShape(mlir::Type mlirType) {
   }
   // Scalar constants are represented as one-element internal tensors in the
   // reference graph because SimplifiedTensor does not model rank-0 buffers.
-  else if (mlirType.isIntOrFloat()) {
+  else if (mlirType.isIntOrFloat() || llvm::isa<mlir::IndexType>(mlirType)) {
     dims.push_back(1);
   }
   return dims;
@@ -125,7 +142,11 @@ StatusOr<DataType> parseDataType(mlir::Type mlirType) {
     elementType = mlirType;
   }
 
-  // Map MLIR types to DataType enum.
+  // Map MLIR types to DataType enum. An index value, such as the result of
+  // to_index, is a one-element INT64 tensor.
+  if (llvm::isa<mlir::IndexType>(elementType)) {
+    return DataType::INT64;
+  }
   if (elementType.isF32()) {
     return DataType::FLOAT32;
   }
@@ -156,6 +177,12 @@ StatusOr<DataType> parseDataType(mlir::Type mlirType) {
     }
     if (integerType.getWidth() == 32) {
       return integerType.isUnsigned() ? DataType::UINT32 : DataType::INT32;
+    }
+    if (integerType.getWidth() == 64) {
+      return integerType.isUnsigned() ? DataType::UINT64 : DataType::INT64;
+    }
+    if (integerType.getWidth() == 16) {
+      return integerType.isUnsigned() ? DataType::UINT16 : DataType::INT16;
     }
   }
 
@@ -374,6 +401,15 @@ NodeResult makeNode(Operation *op, const NodeFactory &factory) {
       .Case<BinarySelectOp>(
           [&](auto) { return factory.make<BinarySelectNode, 3>(); })
       .Case<ConstantOp>([&](auto constant) -> NodeResult {
+        // Integer constants of integer tensors stay exact: a double rounds
+        // integers beyond 53 bits.
+        DataType dtype = factory.tensors.back()->getDataType();
+        if (isIntegerDataType(dtype) && dtype != DataType::BOOL) {
+          if (std::optional<llvm::APInt> exact =
+                  getScalarIntegerConstant(constant.getValue())) {
+            return factory.make<ConstantNode, 0>(*exact);
+          }
+        }
         TIR_ASSIGN_OR_RETURN(
             double value,
             getScalarConstantValue(constant.getValue(),
@@ -396,13 +432,21 @@ NodeResult makeNode(Operation *op, const NodeFactory &factory) {
         return factory.make<CompareNode, 2>(cmp.getComparator());
       })
       .Case<SliceOp>([&](auto slice) -> NodeResult {
-        if (slice.hasDynamicStarts()) {
-          return Status::NotSupported("dynamic slice starts are not supported");
+        // The tensors are the input, the dynamic starts, then the result.
+        ArrayRef<TensorPtr> tensors = factory.tensors;
+        if (tensors.size() != slice->getNumOperands() + 1) {
+          return Status::InvalidArgument(
+              "slice operation expects " +
+              std::to_string(slice->getNumOperands()) + " operands");
         }
-        return factory.make<SliceNode, 1>(copyIndices(slice.getStarts()),
-                                          copyIndices(slice.getLimits()),
-                                          copyIndices(slice.getStrides()));
+        std::vector<TensorPtr> dynamicStarts(tensors.begin() + 1,
+                                             tensors.end() - 1);
+        return std::unique_ptr<Node>(std::make_unique<SliceNode>(
+            tensors.front(), tensors.back(), copyIndices(slice.getStarts()),
+            copyIndices(slice.getLimits()), copyIndices(slice.getStrides()),
+            std::move(dynamicStarts), factory.operation));
       })
+      .Case<ToIndexOp>([&](auto) { return factory.make<ToIndexNode, 1>(); })
       .Case<TransposeOp>([&](auto transpose) {
         return factory.make<TransposeNode, 1>(
             copyIndices(transpose.getPermutation()));

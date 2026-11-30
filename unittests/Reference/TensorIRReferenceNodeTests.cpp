@@ -5,6 +5,7 @@
 #include "tensor_ir/Reference/ReferenceNode.h"
 #include "tensor_ir/Reference/TensorMemory.h"
 
+#include "mlir/IR/BuiltinTypeInterfaces.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/Parser/Parser.h"
 
@@ -21,6 +22,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -142,6 +144,14 @@ double roundToDataType(double value, DataType dtype) {
     return static_cast<double>(static_cast<int8_t>(std::trunc(value)));
   case DataType::UINT8:
     return static_cast<double>(static_cast<uint8_t>(std::trunc(value)));
+  case DataType::INT64:
+    return static_cast<double>(static_cast<int64_t>(std::trunc(value)));
+  case DataType::UINT64:
+    return static_cast<double>(static_cast<uint64_t>(std::trunc(value)));
+  case DataType::INT16:
+    return static_cast<double>(static_cast<int16_t>(std::trunc(value)));
+  case DataType::UINT16:
+    return static_cast<double>(static_cast<uint16_t>(std::trunc(value)));
   }
   return 0.0;
 }
@@ -204,6 +214,20 @@ void writeValue(const std::shared_ptr<SimplifiedTensor> &tensor, int64_t idx,
   case DataType::UINT8:
     tensor->hostElement<uint8_t>(idx) = static_cast<uint8_t>(std::trunc(value));
     return;
+  case DataType::INT64:
+    tensor->hostElement<int64_t>(idx) = static_cast<int64_t>(std::trunc(value));
+    return;
+  case DataType::UINT64:
+    tensor->hostElement<uint64_t>(idx) =
+        static_cast<uint64_t>(std::trunc(value));
+    return;
+  case DataType::INT16:
+    tensor->hostElement<int16_t>(idx) = static_cast<int16_t>(std::trunc(value));
+    return;
+  case DataType::UINT16:
+    tensor->hostElement<uint16_t>(idx) =
+        static_cast<uint16_t>(std::trunc(value));
+    return;
   }
 }
 
@@ -237,6 +261,14 @@ double readValue(const std::shared_ptr<SimplifiedTensor> &tensor, int64_t idx) {
     return static_cast<double>(tensor->hostElement<int8_t>(idx));
   case DataType::UINT8:
     return static_cast<double>(tensor->hostElement<uint8_t>(idx));
+  case DataType::INT64:
+    return static_cast<double>(tensor->hostElement<int64_t>(idx));
+  case DataType::UINT64:
+    return static_cast<double>(tensor->hostElement<uint64_t>(idx));
+  case DataType::INT16:
+    return static_cast<double>(tensor->hostElement<int16_t>(idx));
+  case DataType::UINT16:
+    return static_cast<double>(tensor->hostElement<uint16_t>(idx));
   }
   return 0.0;
 }
@@ -1086,6 +1118,29 @@ TEST(SimplifiedTensorFillRandomTest, ClampsUint32RangeToRepresentableValues) {
   EXPECT_FALSE(tensor->fillRandom(-5.0f, -1.0f, gen));
 }
 
+TEST(SimplifiedTensorFillRandomTest, Builds64BitBoundsWithoutOverflow) {
+  std::mt19937 gen(7);
+  auto i64 = makeTensor("i64", {64}, DataType::INT64);
+  ASSERT_NE(i64, nullptr);
+  // A range beyond 32 bits is kept for 64-bit integers.
+  ASSERT_TRUE(i64->fillRandom(3e9f, 4e9f, gen));
+  for (int64_t idx = 0; idx < i64->getTotalElements(); ++idx) {
+    EXPECT_GE(i64->hostElement<int64_t>(idx), int64_t{3000000000});
+    EXPECT_LE(i64->hostElement<int64_t>(idx), int64_t{4000000000});
+  }
+
+  // Ranges beyond the type clamp to its limits, whose doubles are rounded.
+  auto u64 = makeTensor("u64", {64}, DataType::UINT64);
+  ASSERT_NE(u64, nullptr);
+  EXPECT_TRUE(u64->fillRandom(0.0f, 1e20f, gen));
+  EXPECT_TRUE(i64->fillRandom(-1e20f, 1e20f, gen));
+
+  // A range entirely outside the type is rejected.
+  auto i32 = makeTensor("i32", {8}, DataType::INT32);
+  ASSERT_NE(i32, nullptr);
+  EXPECT_FALSE(i32->fillRandom(3e9f, 4e9f, gen));
+}
+
 TEST(SimplifiedTensorFillRandomTest, SupportsFullF4RepresentableRange) {
   auto tensor = makeTensor("f4", {4}, DataType::F4E2M1FN);
   ASSERT_NE(tensor, nullptr);
@@ -1351,6 +1406,35 @@ TEST(Uint32PlumbingTest, SupportsTensorRuntime) {
   for (int64_t idx = 0; idx < tensor->getTotalElements(); ++idx) {
     EXPECT_EQ(tensor->hostElement<uint32_t>(idx),
               std::numeric_limits<uint32_t>::max());
+  }
+}
+
+TEST(Int64PlumbingTest, SupportsTensorRuntime) {
+  for (auto [dtype, name, isUnsigned] :
+       {std::tuple{DataType::INT64, "INT64", false},
+        std::tuple{DataType::UINT64, "UINT64", true}}) {
+    EXPECT_TRUE(isIntegerDataType(dtype));
+    EXPECT_FALSE(isFloatDataType(dtype));
+    EXPECT_EQ(isUnsignedIntegerDataType(dtype), isUnsigned);
+    EXPECT_EQ(getDataTypeSize(dtype), sizeof(int64_t));
+    EXPECT_STREQ(getEnumName(dtype), name);
+  }
+
+  // Random values stay in the requested range, which for unsigned types is
+  // clipped at zero.
+  std::mt19937 gen(0);
+  auto signedTensor = makeTensor("i64", {64}, DataType::INT64);
+  ASSERT_NE(signedTensor, nullptr);
+  ASSERT_TRUE(signedTensor->fillRandom(-3.0f, 3.0f, gen));
+  for (int64_t idx = 0; idx < signedTensor->getTotalElements(); ++idx) {
+    EXPECT_GE(signedTensor->hostElement<int64_t>(idx), -3);
+    EXPECT_LE(signedTensor->hostElement<int64_t>(idx), 3);
+  }
+  auto unsignedTensor = makeTensor("u64", {64}, DataType::UINT64);
+  ASSERT_NE(unsignedTensor, nullptr);
+  ASSERT_TRUE(unsignedTensor->fillRandom(-3.0f, 3.0f, gen));
+  for (int64_t idx = 0; idx < unsignedTensor->getTotalElements(); ++idx) {
+    EXPECT_LE(unsignedTensor->hostElement<uint64_t>(idx), 3u);
   }
 }
 
@@ -2121,6 +2205,30 @@ TEST(CompareNodeTest, HandlesInt32Predicates) {
   }
 }
 
+TEST(CompareNodeTest, ComparesInt64Exactly) {
+  // 2^53 and 2^53 + 1 round to the same double.
+  auto lhs = makeTensor("lhs", {2}, DataType::INT64);
+  auto rhs = makeTensor("rhs", {2}, DataType::INT64);
+  auto output = makeTensor("output", {2}, DataType::BOOL);
+  ASSERT_NE(lhs, nullptr);
+  ASSERT_NE(rhs, nullptr);
+  ASSERT_NE(output, nullptr);
+  lhs->hostElement<int64_t>(0) = int64_t{9007199254740992};
+  rhs->hostElement<int64_t>(0) = int64_t{9007199254740993};
+  lhs->hostElement<int64_t>(1) = std::numeric_limits<int64_t>::max();
+  rhs->hostElement<int64_t>(1) = std::numeric_limits<int64_t>::max() - 1;
+
+  Status status = CompareNode(lhs, rhs, output, Comparator::eq).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  EXPECT_FALSE(hostDataBool(output)[0]);
+  EXPECT_FALSE(hostDataBool(output)[1]);
+
+  status = CompareNode(lhs, rhs, output, Comparator::lt).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  EXPECT_TRUE(hostDataBool(output)[0]);
+  EXPECT_FALSE(hostDataBool(output)[1]);
+}
+
 TEST(CompareNodeTest, HandlesFloatOrderedAndUnorderedPredicates) {
   auto lhs = makeTensor("lhs", {2, 3}, DataType::FLOAT32);
   auto rhs = makeTensor("rhs", {2, 3}, DataType::FLOAT32);
@@ -2368,6 +2476,229 @@ TEST(SliceNodeValidationTest, RejectsInvalidBoundsBeforeWritingOutput) {
     EXPECT_NE(status.message().find(test.expectedError), std::string::npos);
     expectFloatData(output, {10.0f, 11.0f, 12.0f, 13.0f});
   }
+}
+
+TEST(SliceNodeTest, ReadsDynamicStartsFromTensors) {
+  auto input = makeTensor("input", {4, 5});
+  auto start = makeTensor("start", {}, DataType::INT32);
+  auto output = makeTensor("output", {2, 2});
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(start, nullptr);
+  ASSERT_NE(output, nullptr);
+  fillContiguous(input, 0.0f);
+  writeValue(start, 0, 2.0);
+
+  // The limit of the dynamic column start is counted from zero.
+  Status status =
+      SliceNode(input, output,
+                /*starts=*/{1, mlir::ShapedType::kDynamic}, /*limits=*/{3, 2},
+                /*sliceStrides=*/{1, 1}, /*dynamicStarts=*/{start})
+          .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  expectFloatData(output, {7.0f, 8.0f, 12.0f, 13.0f});
+}
+
+TEST(SliceNodeValidationTest, RejectsOutOfBoundsDynamicStart) {
+  auto input = makeTensor("input", {4, 5});
+  auto start = makeTensor("start", {1}, DataType::INT64);
+  auto output = makeTensor("output", {4, 2});
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(start, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  for (double value : {-1.0, 4.0}) {
+    SCOPED_TRACE(value);
+    writeValue(start, 0, value);
+    Status status =
+        SliceNode(input, output, /*starts=*/{0, mlir::ShapedType::kDynamic},
+                  /*limits=*/{4, 2}, /*sliceStrides=*/{1, 1},
+                  /*dynamicStarts=*/{start})
+            .execute();
+    EXPECT_EQ(status.code(), mlir::nv_tensor_ir::StatusCode::kInvalidArgument);
+    EXPECT_NE(status.message().find("out of bounds"), std::string::npos);
+  }
+  // A dynamic start needs its tensor.
+  EXPECT_FALSE(SliceNode(input, output,
+                         /*starts=*/{0, mlir::ShapedType::kDynamic},
+                         /*limits=*/{4, 2}, /*sliceStrides=*/{1, 1})
+                   .validate()
+                   .ok());
+}
+
+TEST(SliceNodeValidationTest, RejectsHugeDynamicStartWithoutOverflow) {
+  auto input = makeTensor("input", {5});
+  auto start = makeTensor("start", {1}, DataType::INT64);
+  auto output = makeTensor("output", {2});
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(start, nullptr);
+  ASSERT_NE(output, nullptr);
+  fillContiguous(input, 0.0f);
+
+  start->hostElement<int64_t>(0) = std::numeric_limits<int64_t>::max();
+  Status status =
+      SliceNode(input, output, /*starts=*/{mlir::ShapedType::kDynamic},
+                /*limits=*/{2}, /*sliceStrides=*/{1},
+                /*dynamicStarts=*/{start})
+          .execute();
+  EXPECT_EQ(status.code(), mlir::nv_tensor_ir::StatusCode::kInvalidArgument);
+  EXPECT_NE(status.message().find("out of bounds"), std::string::npos);
+
+  // The last valid start reads the last two elements.
+  start->hostElement<int64_t>(0) = 3;
+  status = SliceNode(input, output, /*starts=*/{mlir::ShapedType::kDynamic},
+                     /*limits=*/{2}, /*sliceStrides=*/{1},
+                     /*dynamicStarts=*/{start})
+               .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  expectFloatData(output, {3.0f, 4.0f});
+}
+
+TEST(SliceNodeValidationTest, RejectsUnallocatedDynamicStart) {
+  auto input = makeTensor("input", {5});
+  // A one-element start without storage.
+  auto start = std::make_shared<SimplifiedTensor>();
+  ASSERT_TRUE(start->init("start", {1}, DataType::INT64));
+  auto output = makeTensor("output", {2});
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+  Status status =
+      SliceNode(input, output, /*starts=*/{mlir::ShapedType::kDynamic},
+                /*limits=*/{2}, /*sliceStrides=*/{1},
+                /*dynamicStarts=*/{start})
+          .execute();
+  EXPECT_FALSE(status.ok());
+}
+
+TEST(ConstantNodeTest, RejectsDoublesPastTheLargest64BitInteger) {
+  // The largest 64-bit integers round up to 2^63 and 2^64 as doubles, which
+  // are out of range.
+  auto output = makeTensor("output", {1}, DataType::INT64);
+  auto unsignedOutput = makeTensor("unsigned", {1}, DataType::UINT64);
+  ASSERT_NE(output, nullptr);
+  ASSERT_NE(unsignedOutput, nullptr);
+  EXPECT_FALSE(ConstantNode(output, std::ldexp(1.0, 63)).execute().ok());
+  EXPECT_FALSE(
+      ConstantNode(unsignedOutput, std::ldexp(1.0, 64)).execute().ok());
+
+  // The largest doubles below them convert exactly.
+  const double belowSigned = std::nextafter(std::ldexp(1.0, 63), 0.0);
+  Status status = ConstantNode(output, belowSigned).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  EXPECT_EQ(output->hostElement<int64_t>(0), static_cast<int64_t>(belowSigned));
+  const double belowUnsigned = std::nextafter(std::ldexp(1.0, 64), 0.0);
+  status = ConstantNode(unsignedOutput, belowUnsigned).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  EXPECT_EQ(unsignedOutput->hostElement<uint64_t>(0),
+            static_cast<uint64_t>(belowUnsigned));
+}
+
+TEST(ConstantNodeTest, KeepsInt64ConstantsExact) {
+  auto output = makeTensor("output", {2}, DataType::INT64);
+  ASSERT_NE(output, nullptr);
+  Status status =
+      ConstantNode(output, llvm::APInt(64, 9007199254740993ULL)).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  EXPECT_EQ(output->hostElement<int64_t>(0), int64_t{9007199254740993});
+  EXPECT_EQ(output->hostElement<int64_t>(1), int64_t{9007199254740993});
+
+  auto unsignedOutput = makeTensor("unsigned", {1}, DataType::UINT64);
+  ASSERT_NE(unsignedOutput, nullptr);
+  status = ConstantNode(unsignedOutput, llvm::APInt::getMaxValue(64)).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  EXPECT_EQ(unsignedOutput->hostElement<uint64_t>(0),
+            std::numeric_limits<uint64_t>::max());
+
+  // A value that does not fit the element type is rejected.
+  auto narrow = makeTensor("narrow", {1}, DataType::INT8);
+  ASSERT_NE(narrow, nullptr);
+  EXPECT_FALSE(ConstantNode(narrow, llvm::APInt(64, 300)).execute().ok());
+}
+
+TEST(ReferenceGraphTest, KeepsInt64ConstantsExact) {
+  const char *source = R"MLIR(
+    nv_tensor_ir.graph @large_constant() -> tensor<2xsi64> {
+      %0 = constant dense<9007199254740993> : tensor<2xsi64>
+      results %0 : tensor<2xsi64>
+    }
+  )MLIR";
+  mlir::MLIRContext context;
+  context.getOrLoadDialect<mlir::nv_tensor_ir::TensorIRDialect>();
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(source, &context);
+  ASSERT_TRUE(module);
+  ReferenceGraph graph;
+  Status status = graph.buildFromMLIR(*module);
+  ASSERT_TRUE(status.ok()) << status.message();
+  status = graph.execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  auto output = graph.getOutputTensors().front();
+  EXPECT_EQ(output->hostElement<int64_t>(0), int64_t{9007199254740993});
+  EXPECT_EQ(output->hostElement<int64_t>(1), int64_t{9007199254740993});
+}
+
+TEST(ToIndexNodeTest, ConvertsTheElementByValue) {
+  struct Case {
+    DataType type;
+    double value;
+    int64_t expected;
+  };
+  // Signed elements are sign-extended, unsigned ones zero-extended.
+  const Case cases[] = {{DataType::INT8, -3.0, -3},
+                        {DataType::UINT8, 255.0, 255},
+                        {DataType::INT16, -300.0, -300},
+                        {DataType::UINT16, 65535.0, 65535},
+                        {DataType::UINT32, 4294967295.0, 4294967295},
+                        {DataType::INT32, 17.0, 17}};
+  for (const Case &test : cases) {
+    SCOPED_TRACE(test.value);
+    auto input = makeTensor("input", {1, 1}, test.type);
+    auto output = makeTensor("output", {1}, DataType::INT64);
+    ASSERT_NE(input, nullptr);
+    ASSERT_NE(output, nullptr);
+    writeValue(input, 0, test.value);
+    Status status = ToIndexNode(input, output).execute();
+    ASSERT_TRUE(status.ok()) << status.message();
+    EXPECT_EQ(output->hostElement<int64_t>(0), test.expected);
+  }
+}
+
+// The reference builds to_index for every integer width the op accepts,
+// including 16 bits.
+TEST(ReferenceGraphTest, BuildsToIndexOf16BitIntegers) {
+  const char *source = R"MLIR(
+    nv_tensor_ir.graph @rows(%table: tensor<8x4xf32>, %a: tensor<1xsi16>,
+                             %b: tensor<1xui16>) -> (tensor<1x4xf32>, tensor<1x4xf32>) {
+      %i = to_index %a : tensor<1xsi16>
+      %j = to_index %b : tensor<1xui16>
+      %0 = slice %table starts = [%i, 0] limits = [1, 4] strides = [1, 1]
+          : tensor<8x4xf32> -> tensor<1x4xf32>
+      %1 = slice %table starts = [%j, 0] limits = [1, 4] strides = [1, 1]
+          : tensor<8x4xf32> -> tensor<1x4xf32>
+      results %0, %1 : tensor<1x4xf32>, tensor<1x4xf32>
+    }
+  )MLIR";
+  mlir::MLIRContext context;
+  context.getOrLoadDialect<mlir::nv_tensor_ir::TensorIRDialect>();
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(source, &context);
+  ASSERT_TRUE(module);
+  ReferenceGraph graph;
+  Status status = graph.buildFromMLIR(*module);
+  ASSERT_TRUE(status.ok()) << status.message();
+  ASSERT_EQ(graph.getInputTensors().size(), 3u);
+  fillContiguous(graph.getInputTensors()[0], 0.0f);
+  graph.getInputTensors()[1]->hostElement<int16_t>(0) = 2;
+  graph.getInputTensors()[2]->hostElement<uint16_t>(0) = 5;
+  status = graph.execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  expectFloatData(graph.getOutputTensors()[0], {8.0f, 9.0f, 10.0f, 11.0f});
+  expectFloatData(graph.getOutputTensors()[1], {20.0f, 21.0f, 22.0f, 23.0f});
+}
+
+TEST(ToIndexNodeTest, RejectsMultipleElements) {
+  auto input = makeTensor("input", {2}, DataType::INT32);
+  auto output = makeTensor("output", {1}, DataType::INT64);
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+  EXPECT_FALSE(ToIndexNode(input, output).validate().ok());
 }
 
 TEST(ReferenceGraphTest, SlicesPaddedStorageWithNonUnitSteps) {

@@ -609,17 +609,21 @@ public:
 };
 
 /// `index` converts to `i32`, so `arith.index_cast` sign-extends to wider
-/// integers, truncates to narrower ones and is the identity on `i32`.
-class IndexCastConversion : public OpConversionPattern<arith::IndexCastOp> {
+/// integers, truncates to narrower ones and is the identity on `i32`;
+/// `arith.index_castui` zero-extends instead.
+template <typename CastOp, cuda_tile::Signedness signedness>
+class IndexCastConversion : public OpConversionPattern<CastOp> {
 public:
-  using OpConversionPattern::OpConversionPattern;
+  using OpConversionPattern<CastOp>::OpConversionPattern;
+  using OpAdaptor = typename CastOp::Adaptor;
 
   LogicalResult
-  matchAndRewrite(arith::IndexCastOp op, OpAdaptor adaptor,
+  matchAndRewrite(CastOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Value input = adaptor.getIn();
     auto resultType =
-        typeConverter->convertType<cuda_tile::TileType>(op.getType());
+        this->getTypeConverter()->template convertType<cuda_tile::TileType>(
+            op.getType());
     if (!resultType) {
       return failure();
     }
@@ -629,8 +633,8 @@ public:
     if (inputWidth == resultWidth) {
       rewriter.replaceOp(op, input);
     } else if (inputWidth < resultWidth) {
-      rewriter.replaceOpWithNewOp<cuda_tile::ExtIOp>(
-          op, resultType, input, cuda_tile::Signedness::Signed);
+      rewriter.replaceOpWithNewOp<cuda_tile::ExtIOp>(op, resultType, input,
+                                                     signedness);
     } else {
       rewriter.replaceOpWithNewOp<cuda_tile::TruncIOp>(op, resultType, input);
     }
@@ -911,14 +915,16 @@ LogicalResult convertKernels(ModuleOp module,
 
   RewritePatternSet patterns(context);
   patterns.add<KernelFuncConversion>(typeConverter, context, optimizationHints);
-  patterns.add<ReturnConversion, UnrealizedCastConversion,
-               TiledMemoryConversion<LoadOp>, TiledMemoryConversion<StoreOp>,
-               BlockIdConversion, GridDimConversion, ForConversion,
-               IfConversion, YieldConversion, ArithConstantConversion,
-               IndexCastConversion, SIToFPConversion, UIToFPConversion,
-               DimConversion, ExtractStridedMetadataConversion,
-               ReinterpretCastConversion, ModuleConversion>(typeConverter,
-                                                            context);
+  patterns.add<
+      ReturnConversion, UnrealizedCastConversion, TiledMemoryConversion<LoadOp>,
+      TiledMemoryConversion<StoreOp>, BlockIdConversion, GridDimConversion,
+      ForConversion, IfConversion, YieldConversion, ArithConstantConversion,
+      IndexCastConversion<arith::IndexCastOp, cuda_tile::Signedness::Signed>,
+      IndexCastConversion<arith::IndexCastUIOp,
+                          cuda_tile::Signedness::Unsigned>,
+      SIToFPConversion, UIToFPConversion, DimConversion,
+      ExtractStridedMetadataConversion, ReinterpretCastConversion,
+      ModuleConversion>(typeConverter, context);
 
   registerComputePatterns(patterns, typeConverter,
                           enableExperimentalCudaTileOps, targetBytecodeVersion);
