@@ -316,6 +316,42 @@ private:
 };
 
 // ============================================================================
+// UpdateSlice Node
+// ============================================================================
+
+/// Node for update_slice: a copy of `dest` with the window that starts at
+/// `starts` and has the shape of `update` replaced by `update`. Each start is
+/// clamped so that the window fits in `dest`.
+class UpdateSliceNode : public Node {
+public:
+  /// \param starts Per-dimension start indices; a dynamic start is
+  ///        `ShapedType::kDynamic` and its value is the next tensor of
+  ///        `dynamicStarts`
+  /// \param dynamicStarts One-element integer tensors holding the values of
+  ///        the dynamic starts, in dimension order
+  UpdateSliceNode(std::shared_ptr<SimplifiedTensor> dest,
+                  std::shared_ptr<SimplifiedTensor> update,
+                  std::shared_ptr<SimplifiedTensor> output,
+                  std::vector<int64_t> starts,
+                  std::vector<std::shared_ptr<SimplifiedTensor>> dynamicStarts,
+                  const std::string &mlirOp = "")
+      : Node("update_slice", mlirOp), dest(std::move(dest)),
+        update(std::move(update)), output(std::move(output)),
+        starts(std::move(starts)), dynamicStarts(std::move(dynamicStarts)) {}
+
+  Status validate() const override;
+
+private:
+  Status computeValidated() override;
+
+  std::shared_ptr<SimplifiedTensor> dest;
+  std::shared_ptr<SimplifiedTensor> update;
+  std::shared_ptr<SimplifiedTensor> output;
+  std::vector<int64_t> starts;
+  std::vector<std::shared_ptr<SimplifiedTensor>> dynamicStarts;
+};
+
+// ============================================================================
 // Reshape Node
 // ============================================================================
 

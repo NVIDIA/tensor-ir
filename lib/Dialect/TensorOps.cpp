@@ -2570,3 +2570,45 @@ LogicalResult NegIOp::verify() {
   }
   return success();
 }
+
+//===----------------------------------------------------------------------===//
+// UpdateSliceOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult UpdateSliceOp::verify() {
+  RankedTensorType destType = getDest().getType();
+  RankedTensorType updateType = getUpdate().getType();
+  // The ranks of the destination and the update are equal by the op's traits.
+  int64_t rank = destType.getRank();
+
+  ArrayRef<int64_t> starts = getStarts();
+  if (static_cast<int64_t>(starts.size()) != rank) {
+    return emitOpError() << "expects starts to have length equal to tensor "
+                            "rank ("
+                         << rank << ")";
+  }
+  if (failed(verifyListOfOperandsOrIntegers(getOperation(), "starts", rank,
+                                            starts, getDynamicStarts()))) {
+    return failure();
+  }
+  if (llvm::any_of(starts, [](int64_t start) {
+        return !ShapedType::isDynamic(start) && start < 0;
+      })) {
+    return emitOpError("starts must be non-negative");
+  }
+
+  for (int64_t dim = 0; dim < rank; ++dim) {
+    int64_t extent = destType.getDimSize(dim);
+    int64_t window = updateType.getDimSize(dim);
+    if (ShapedType::isDynamic(extent) || ShapedType::isDynamic(window)) {
+      continue;
+    }
+    if (window > extent) {
+      return emitOpError() << "expects the update extent " << window
+                           << " in dimension #" << dim
+                           << " not to exceed the destination extent "
+                           << extent;
+    }
+  }
+  return success();
+}

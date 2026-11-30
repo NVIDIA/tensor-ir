@@ -1119,6 +1119,86 @@ Status ToIndexNode::computeValidated() {
                     value);
 }
 
+// ============================================================================
+// UpdateSlice Node
+// ============================================================================
+
+Status UpdateSliceNode::validate() const {
+  TIR_RETURN_IF_ERROR(validateTensors(
+      {{"Dest", dest}, {"Update", update}, {"Output", output}}));
+  TIR_RETURN_IF_ERROR(validateSameType(
+      {{"Dest", dest}, {"Update", update}, {"Output", output}}));
+  TIR_RETURN_IF_ERROR(validateSameShape({{"Dest", dest}, {"Output", output}}));
+  if (getDataTypeSize(dest->getDataType()) == 0) {
+    return unsupportedDataType(dest->getDataType(), "update_slice");
+  }
+  const auto &destDims = dest->getDims();
+  const auto &updateDims = update->getDims();
+  if (updateDims.size() != destDims.size() ||
+      starts.size() != destDims.size()) {
+    return Status::InvalidArgument(
+        "Update slice dest, update, and starts must have the same rank");
+  }
+  for (size_t dim = 0; dim < destDims.size(); ++dim) {
+    if (updateDims[dim] > destDims[dim]) {
+      return Status::InvalidArgument(
+          "Update slice update exceeds the dest in dimension " +
+          std::to_string(dim));
+    }
+  }
+  if (dynamicStarts.size() !=
+      static_cast<size_t>(llvm::count(starts, mlir::ShapedType::kDynamic))) {
+    return Status::InvalidArgument(
+        "Update slice expects one tensor per dynamic start");
+  }
+  for (const auto &start : dynamicStarts) {
+    TIR_RETURN_IF_ERROR(validateTensors({{"Dynamic start", start}}));
+    if (start->getTotalElements() != 1) {
+      return Status::InvalidArgument(
+          "Update slice dynamic starts must be one-element tensors");
+    }
+  }
+  return Status::Ok();
+}
+
+Status UpdateSliceNode::computeValidated() {
+  const size_t elementSize = getDataTypeSize(output->getDataType());
+  const auto &destDims = dest->getDims();
+  const auto &updateDims = update->getDims();
+  // Resolve the starts and clamp them so that the window fits.
+  std::vector<int64_t> resolved(starts);
+  auto dynamicStart = dynamicStarts.begin();
+  for (size_t dim = 0; dim < resolved.size(); ++dim) {
+    if (resolved[dim] == mlir::ShapedType::kDynamic) {
+      const SimplifiedTensor &tensor = **dynamicStart++;
+      TIR_ASSIGN_OR_RETURN(
+          resolved[dim],
+          readIndex(tensor, std::vector<int64_t>(tensor.getDims().size(), 0)));
+    }
+    resolved[dim] =
+        std::clamp<int64_t>(resolved[dim], 0, destDims[dim] - updateDims[dim]);
+  }
+  const auto *destPtr = static_cast<const char *>(dest->hostPtr());
+  const auto *updatePtr = static_cast<const char *>(update->hostPtr());
+  auto *outputPtr = static_cast<char *>(output->hostPtr());
+  for (int64_t linearIndex = 0; linearIndex < output->getTotalElements();
+       ++linearIndex) {
+    std::vector<int64_t> coord = unravelIndex(linearIndex, destDims);
+    std::vector<int64_t> updateCoord(coord.size());
+    bool inside = true;
+    for (size_t dim = 0; dim < coord.size(); ++dim) {
+      updateCoord[dim] = coord[dim] - resolved[dim];
+      inside &= updateCoord[dim] >= 0 && updateCoord[dim] < updateDims[dim];
+    }
+    const char *source =
+        inside ? updatePtr + update->getStorageIndex(updateCoord) * elementSize
+               : destPtr + dest->getStorageIndex(coord) * elementSize;
+    std::memcpy(outputPtr + output->getStorageIndex(coord) * elementSize,
+                source, elementSize);
+  }
+  return Status::Ok();
+}
+
 Status ReshapeNode::validate() const {
   TIR_RETURN_IF_ERROR(validateTensors({{"Input", input}, {"Output", output}}));
 

@@ -1477,12 +1477,13 @@ using ReductionBodyNegF =
     SimpleArithmeticConversion<arith::NegFOp, cuda_tile::NegFOp>;
 using ReductionBodyRemF =
     SimpleArithmeticConversion<arith::RemFOp, cuda_tile::RemFOp>;
+// Also used outside reductions, on the index values of grid formation.
 using ReductionBodyMaxSI =
     SignedArithmeticConversion<arith::MaxSIOp, cuda_tile::MaxIOp,
-                               cuda_tile::Signedness::Signed>;
+                               cuda_tile::Signedness::Signed, false>;
 using ReductionBodyMinSI =
     SignedArithmeticConversion<arith::MinSIOp, cuda_tile::MinIOp,
-                               cuda_tile::Signedness::Signed>;
+                               cuda_tile::Signedness::Signed, false>;
 
 using MaxUIConversion =
     SignedArithmeticConversion<arith::MaxUIOp, cuda_tile::MaxIOp,

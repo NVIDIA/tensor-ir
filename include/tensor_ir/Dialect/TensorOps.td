@@ -1694,6 +1694,82 @@ def TensorIR_ToIndexOp : TensorIR_Op<"to_index", [
   }];
 }
 
+//===----------------------------------------------------------------------===//
+// UpdateSliceOp
+//===----------------------------------------------------------------------===//
+
+def TensorIR_UpdateSliceOp : TensorIR_Op<"update_slice", [
+    Pure,
+    OpAsmOpInterface,
+    AllTypesMatch<["dest", "result"]>,
+    AllElementTypesMatch<["dest", "update"]>,
+    AllRanksMatch<["dest", "update"]>
+  ]> {
+  let summary = "Write a tensor into a window of another tensor";
+  let description = [{
+    Returns a copy of `dest` in which the window that starts at `starts` and
+    has the shape of `update` is replaced by `update`:
+
+    ```text
+    result[starts + w] = update[w]    for every position w of update
+    result[i] = dest[i]               for every position i outside the window
+    ```
+
+    This is `scatter` with one window, the `replace` combiner, and the `clamp`
+    mode, and it inverts `slice` with unit strides.
+
+    `starts` is given as for `slice`. Each start is either a non-negative
+    constant or an `index` SSA value. A dynamic start is stored as
+    `ShapedType::kDynamic` in `starts`, and its value is the next
+    `dynamic_starts` operand. `starts` has one entry per dimension. If both
+    extents are static, an extent of `update` is at most the extent of `dest`.
+
+    A window that does not lie fully inside `dest` is clamped, as for
+    `dynamic_update_slice` of StableHLO: each start is moved the least amount
+    that makes the window fit, so a negative start becomes 0 and a start that
+    is too large becomes the extent of `dest` minus the extent of `update`.
+    The window is always written.
+
+    Examples:
+    ```mlir
+    // Write a 2x3 window at row 1, column 2.
+    %0 = nv_tensor_ir.update_slice %dest, %update starts = [1, 2]
+         : tensor<4x6xf32>, tensor<2x3xf32> -> tensor<4x6xf32>
+
+    // Write at a dynamic row. A row above 2 is clamped to 2.
+    %1 = nv_tensor_ir.update_slice %dest, %update starts = [%row, 0]
+         : tensor<4x6xf32>, tensor<2x6xf32> -> tensor<4x6xf32>
+    ```
+  }];
+
+  let arguments = (ins
+    Arg<TensorIR_TensorType, "Tensor to write into">:$dest,
+    Arg<TensorIR_TensorType, "Values of the window">:$update,
+    Variadic<Index>:$dynamic_starts,
+    DenseI64ArrayAttr:$starts
+  );
+  let results = (outs
+    Arg<TensorIR_TensorType, "Tensor with the window written">:$result
+  );
+
+  let assemblyFormat = [{
+    $dest `,` $update `starts` `=`
+    custom<DynamicIndexList>($dynamic_starts, $starts) attr-dict
+    `:` type($dest) `,` type($update) `->` type($result)
+  }];
+  let hasVerifier = 1;
+  let extraClassDeclaration = [{
+    /// Returns whether any start is an SSA value rather than a constant.
+    bool hasDynamicStarts() { return !getDynamicStarts().empty(); }
+
+    /// Uses operation name as the base for SSA result value names in the
+    /// printed textual IR.
+    void getAsmResultNames(function_ref<void(Value, StringRef)> setNameFn) {
+      setNameFn(getResult(), getOperation()->getName().stripDialect());
+    }
+  }];
+}
+
 include "tensor_ir/Dialect/CodegenOps.td"
 
 #endif // TENSORIR_DIALECT_TENSOROPS_TD

@@ -447,6 +447,22 @@ NodeResult makeNode(Operation *op, const NodeFactory &factory) {
             std::move(dynamicStarts), factory.operation));
       })
       .Case<ToIndexOp>([&](auto) { return factory.make<ToIndexNode, 1>(); })
+      .Case<UpdateSliceOp>([&](auto update) -> NodeResult {
+        // The tensors are the dest, the update, the dynamic starts, then the
+        // result.
+        ArrayRef<TensorPtr> tensors = factory.tensors;
+        if (tensors.size() != update->getNumOperands() + 1) {
+          return Status::InvalidArgument(
+              "update_slice operation expects " +
+              std::to_string(update->getNumOperands()) + " operands");
+        }
+        std::vector<TensorPtr> dynamicStarts(tensors.begin() + 2,
+                                             tensors.end() - 1);
+        return std::unique_ptr<Node>(std::make_unique<UpdateSliceNode>(
+            tensors[0], tensors[1], tensors.back(),
+            copyIndices(update.getStarts()), std::move(dynamicStarts),
+            factory.operation));
+      })
       .Case<TransposeOp>([&](auto transpose) {
         return factory.make<TransposeNode, 1>(
             copyIndices(transpose.getPermutation()));

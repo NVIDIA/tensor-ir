@@ -140,3 +140,22 @@ module {
     }
   }
 }
+
+// -----
+
+// maxsi and minsi on index values, such as clamped window starts, are signed.
+module {
+  gpu.module @kernels {
+    func.func @index_clamp(%value: index, %high: index) attributes {gpu.kernel} {
+      // CHECK-LABEL: entry @index_clamp(
+      // CHECK-SAME: %[[VALUE:[^:]+]]: tile<i32>, %[[HIGH:[^:]+]]: tile<i32>
+      // CHECK: %[[ZERO:.*]] = constant <i32: 0> : tile<i32>
+      // CHECK: %[[BELOW:.*]] = mini %[[VALUE]], %[[HIGH]] signed : tile<i32>
+      // CHECK: %[[CLAMPED:.*]] = maxi %[[BELOW]], %[[ZERO]] signed : tile<i32>
+      %zero = arith.constant 0 : index
+      %below = arith.minsi %value, %high : index
+      %clamped = arith.maxsi %below, %zero : index
+      return
+    }
+  }
+}

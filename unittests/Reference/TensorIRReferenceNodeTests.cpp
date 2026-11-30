@@ -2701,6 +2701,113 @@ TEST(ToIndexNodeTest, RejectsMultipleElements) {
   EXPECT_FALSE(ToIndexNode(input, output).validate().ok());
 }
 
+TEST(UpdateSliceNodeTest, ClampsStartsSoThatTheWindowFits) {
+  struct Case {
+    double start;
+    int64_t clamped;
+  };
+  // A negative start becomes 0, and a start past the end the extent of the
+  // dest minus that of the update.
+  const Case cases[] = {{1.0, 1}, {-3.0, 0}, {7.0, 2}};
+  for (const Case &test : cases) {
+    SCOPED_TRACE(test.start);
+    auto dest = makeTensor("dest", {4, 3});
+    auto update = makeTensor("update", {2, 3});
+    auto start = makeTensor("start", {}, DataType::INT32);
+    auto output = makeTensor("output", {4, 3});
+    ASSERT_NE(dest, nullptr);
+    ASSERT_NE(update, nullptr);
+    ASSERT_NE(start, nullptr);
+    ASSERT_NE(output, nullptr);
+    fillContiguous(dest, 0.0f);
+    fillContiguous(update, 100.0f);
+    writeValue(start, 0, test.start);
+
+    Status status = UpdateSliceNode(dest, update, output,
+                                    /*starts=*/{mlir::ShapedType::kDynamic, 0},
+                                    /*dynamicStarts=*/{start})
+                        .execute();
+    ASSERT_TRUE(status.ok()) << status.message();
+    std::vector<float> expected = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+    for (int64_t row = 0; row < 2; ++row) {
+      for (int64_t col = 0; col < 3; ++col) {
+        expected[(test.clamped + row) * 3 + col] = 100.0f + row * 3 + col;
+      }
+    }
+    expectFloatData(output, expected);
+  }
+}
+
+TEST(UpdateSliceNodeValidationTest, RejectsAnUpdateLargerThanTheDest) {
+  auto dest = makeTensor("dest", {2, 3});
+  auto update = makeTensor("update", {3, 3});
+  auto output = makeTensor("output", {2, 3});
+  ASSERT_NE(dest, nullptr);
+  ASSERT_NE(update, nullptr);
+  ASSERT_NE(output, nullptr);
+  EXPECT_FALSE(UpdateSliceNode(dest, update, output, /*starts=*/{0, 0},
+                               /*dynamicStarts=*/{})
+                   .validate()
+                   .ok());
+}
+
+TEST(UpdateSliceNodeValidationTest, RejectsUnallocatedDynamicStart) {
+  auto dest = makeTensor("dest", {4, 3});
+  auto update = makeTensor("update", {1, 3});
+  auto output = makeTensor("output", {4, 3});
+  ASSERT_NE(dest, nullptr);
+  ASSERT_NE(update, nullptr);
+  ASSERT_NE(output, nullptr);
+  // A one-element start without storage.
+  auto start = std::make_shared<SimplifiedTensor>();
+  ASSERT_TRUE(start->init("start", {1}, DataType::INT32));
+  Status status = UpdateSliceNode(dest, update, output,
+                                  /*starts=*/{mlir::ShapedType::kDynamic, 0},
+                                  /*dynamicStarts=*/{start})
+                      .execute();
+  EXPECT_FALSE(status.ok());
+}
+
+// A dynamic start that is an index argument of the graph is an input of the
+// reference graph, and the window is clamped to fit.
+TEST(ReferenceGraphTest, WritesUpdateSliceAtIndexArgument) {
+  const char *source = R"MLIR(
+    nv_tensor_ir.graph @write_row(%dest: tensor<4x3xf32>, %update: tensor<1x3xf32>,
+                                  %row: index) -> tensor<4x3xf32> {
+      %0 = update_slice %dest, %update starts = [%row, 0]
+          : tensor<4x3xf32>, tensor<1x3xf32> -> tensor<4x3xf32>
+      results %0 : tensor<4x3xf32>
+    }
+  )MLIR";
+  mlir::MLIRContext context;
+  context.getOrLoadDialect<mlir::nv_tensor_ir::TensorIRDialect>();
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(source, &context);
+  ASSERT_TRUE(module);
+  ReferenceGraph graph;
+  Status status = graph.buildFromMLIR(*module);
+  ASSERT_TRUE(status.ok()) << status.message();
+  ASSERT_EQ(graph.getInputTensors().size(), 3u);
+  auto dest = graph.getInputTensors()[0];
+  auto update = graph.getInputTensors()[1];
+  auto row = graph.getInputTensors()[2];
+  EXPECT_EQ(row->getDataType(), DataType::INT64);
+  fillContiguous(dest, 0.0f);
+  fillContiguous(update, 100.0f);
+
+  row->hostElement<int64_t>(0) = 2;
+  status = graph.execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  expectFloatData(graph.getOutputTensors().front(),
+                  {0, 1, 2, 3, 4, 5, 100, 101, 102, 9, 10, 11});
+
+  // A start past the end is clamped to the last row.
+  row->hostElement<int64_t>(0) = 10;
+  status = graph.execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  expectFloatData(graph.getOutputTensors().front(),
+                  {0, 1, 2, 3, 4, 5, 6, 7, 8, 100, 101, 102});
+}
+
 TEST(ReferenceGraphTest, SlicesPaddedStorageWithNonUnitSteps) {
   const char *source = R"MLIR(
     nv_tensor_ir.graph @strided_slice(
