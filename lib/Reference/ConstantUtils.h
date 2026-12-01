@@ -27,16 +27,17 @@ StatusOr<T> convertFiniteConstantToInteger(double value, const char *typeName) {
         std::string("Constant value must be finite for ") + typeName);
   }
 
-  // The lowest value and 2^digits, one past the highest, are exact doubles;
-  // the highest value of a 64-bit type is not, and rounds up to 2^digits.
+  // Check the truncated integer against [lowest, 2^digits), where both
+  // endpoints are exact doubles for every integral width up to 64 bits.
+  const double truncated = std::trunc(value);
   const double lowest = static_cast<double>(std::numeric_limits<T>::lowest());
   const double end = std::ldexp(1.0, std::numeric_limits<T>::digits);
-  if (value < lowest || value >= end) {
+  if (truncated < lowest || truncated >= end) {
     return Status::InvalidArgument(
         std::string("Constant value out of range for ") + typeName);
   }
 
-  return static_cast<T>(std::trunc(value));
+  return static_cast<T>(truncated);
 }
 
 /// Converts an exact integer constant to `T`, interpreting `value` with the

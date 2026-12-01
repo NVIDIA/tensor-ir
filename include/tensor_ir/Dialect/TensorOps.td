@@ -1689,14 +1689,6 @@ def TensorIR_BitcastOp : TensorIR_Op<"bitcast", [
 // ToIndexOp
 //===----------------------------------------------------------------------===//
 
-def TensorIR_SingleElementIntTensor
-    : ConfinedType<
-          TensorIR_IntTensor,
-          [CPred<"::llvm::all_of("
-                 "::llvm::cast<::mlir::ShapedType>($_self).getShape(), "
-                 "[](int64_t extent) { return extent == 1; })">],
-          "TensorIR integer tensor with a single element">;
-
 def TensorIR_ToIndexOp : TensorIR_Op<"to_index", [
     Pure,
     OpAsmOpInterface
@@ -1735,9 +1727,9 @@ def TensorIR_ToIndexOp : TensorIR_Op<"to_index", [
   let assemblyFormat = [{
     $src attr-dict `:` type($src)
   }];
+  let hasCanonicalizer = 1;
   let extraClassDeclaration = [{
-    /// Uses operation name as the base for SSA result value names in the
-    /// printed textual IR.
+    /// Suggests "index" as the SSA result name in printed textual IR.
     void getAsmResultNames(function_ref<void(Value, StringRef)> setNameFn) {
       setNameFn(getResult(), "index");
     }
@@ -1765,20 +1757,21 @@ def TensorIR_UpdateSliceOp : TensorIR_Op<"update_slice", [
     result[i] = dest[i]               for every position i outside the window
     ```
 
-    This is `scatter` with one window, the `replace` combiner, and the `clamp`
-    mode, and it inverts `slice` with unit strides.
+    This operation inverts `slice` with unit strides.
 
     `starts` is given as for `slice`. Each start is either a non-negative
     constant or an `index` SSA value. A dynamic start is stored as
     `ShapedType::kDynamic` in `starts`, and its value is the next
-    `dynamic_starts` operand. `starts` has one entry per dimension. If both
-    extents are static, an extent of `update` is at most the extent of `dest`.
+    `dynamic_starts` operand. `starts` has one entry per dimension. In every
+    dimension, the extent of `update` must not exceed the extent of `dest`;
+    this is checked statically when both extents are static and is a runtime
+    precondition when either extent is dynamic.
 
     A window that does not lie fully inside `dest` is clamped, as for
-    `dynamic_update_slice` of StableHLO: each start is moved the least amount
-    that makes the window fit, so a negative start becomes 0 and a start that
-    is too large becomes the extent of `dest` minus the extent of `update`.
-    The window is always written.
+    `dynamic_update_slice` of StableHLO: each start is interpreted as a signed
+    `index` value and moved the least amount that makes the window fit, so a
+    negative start becomes 0 and a start that is too large becomes the extent
+    of `dest` minus the extent of `update`. The window is always written.
 
     Examples:
     ```mlir
@@ -1807,10 +1800,22 @@ def TensorIR_UpdateSliceOp : TensorIR_Op<"update_slice", [
     custom<DynamicIndexList>($dynamic_starts, $starts) attr-dict
     `:` type($dest) `,` type($update) `->` type($result)
   }];
+  let builders = [
+    OpBuilder<(ins "::mlir::Value":$dest, "::mlir::Value":$update,
+                   "::llvm::ArrayRef<::mlir::OpFoldResult>":$starts)>,
+    OpBuilder<(ins "::mlir::Value":$dest, "::mlir::Value":$update,
+                   "::llvm::ArrayRef<int64_t>":$starts)>
+  ];
+  let hasCanonicalizer = 1;
+  let hasFolder = 1;
   let hasVerifier = 1;
   let extraClassDeclaration = [{
     /// Returns whether any start is an SSA value rather than a constant.
     bool hasDynamicStarts() { return !getDynamicStarts().empty(); }
+
+    /// Returns the per-dimension starts as attributes (static) or values
+    /// (dynamic).
+    SmallVector<OpFoldResult> getMixedStarts();
 
     /// Uses operation name as the base for SSA result value names in the
     /// printed textual IR.

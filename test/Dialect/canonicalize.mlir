@@ -789,3 +789,91 @@ func.func @unit_reduce_compute_conversion(%x: tensor<1xf32>) -> tensor<1xf32> {
   %r = nv_tensor_ir.reduce(%x) <dimensions = [0], reduction_mode = <min>, compute_type = f16> : tensor<1xf32> -> tensor<1xf32>
   return %r : tensor<1xf32>
 }
+
+// -----
+
+// to_index folds through single-element reshapes, transposes, and lossless
+// integer widens, while keeping dynamic or lossy producers.
+// CHECK-LABEL: func.func @fold_to_index_producers(
+//  CHECK-SAME:    %[[SCALAR:[^ ,:)]+]]: tensor<si16>,
+//  CHECK-SAME:    %[[MAT:[^ ,:)]+]]: tensor<1x1xui8>,
+//  CHECK-SAME:    %[[DYN:[^ ,:)]+]]: tensor<?xsi32>,
+//  CHECK-SAME:    %[[FLT:[^ ,:)]+]]: tensor<1xf32>
+//   CHECK-DAG:   %[[I0:.*]] = nv_tensor_ir.to_index %[[SCALAR]] : tensor<si16>
+//   CHECK-DAG:   %[[I1:.*]] = nv_tensor_ir.to_index %[[MAT]] : tensor<1x1xui8>
+//   CHECK-DAG:   %[[RESHAPED:.*]] = nv_tensor_ir.reshape %[[DYN]] : tensor<?xsi32> -> tensor<1xsi32>
+//   CHECK-DAG:   %[[I2:.*]] = nv_tensor_ir.to_index %[[RESHAPED]] : tensor<1xsi32>
+//   CHECK-DAG:   %[[SIGNED:.*]] = nv_tensor_ir.convert %[[MAT]] : tensor<1x1xui8> -> tensor<1x1xsi8>
+//   CHECK-DAG:   %[[I3:.*]] = nv_tensor_ir.to_index %[[SIGNED]] : tensor<1x1xsi8>
+//   CHECK-DAG:   %[[TRUNC:.*]] = nv_tensor_ir.convert %[[FLT]] : tensor<1xf32> -> tensor<1xsi32>
+//   CHECK-DAG:   %[[I4:.*]] = nv_tensor_ir.to_index %[[TRUNC]] : tensor<1xsi32>
+//       CHECK:   return %[[I0]], %[[I1]], %[[I2]], %[[I3]], %[[I4]]
+func.func @fold_to_index_producers(
+    %scalar: tensor<si16>, %mat: tensor<1x1xui8>, %dyn: tensor<?xsi32>,
+    %flt: tensor<1xf32>) -> (index, index, index, index, index) {
+  %expanded = nv_tensor_ir.reshape %scalar : tensor<si16> -> tensor<1x1xsi16>
+  %widened = nv_tensor_ir.convert %expanded : tensor<1x1xsi16> -> tensor<1x1xsi64>
+  %i0 = nv_tensor_ir.to_index %widened : tensor<1x1xsi64>
+
+  %transposed = nv_tensor_ir.transpose %mat permutation = [1, 0]
+      : tensor<1x1xui8> -> tensor<1x1xui8>
+  %to_signed_wide = nv_tensor_ir.convert %transposed
+      : tensor<1x1xui8> -> tensor<1x1xsi32>
+  %i1 = nv_tensor_ir.to_index %to_signed_wide : tensor<1x1xsi32>
+
+  %dyn_reshaped = nv_tensor_ir.reshape %dyn : tensor<?xsi32> -> tensor<1xsi32>
+  %i2 = nv_tensor_ir.to_index %dyn_reshaped : tensor<1xsi32>
+
+  %lossy_sign = nv_tensor_ir.convert %mat : tensor<1x1xui8> -> tensor<1x1xsi8>
+  %i3 = nv_tensor_ir.to_index %lossy_sign : tensor<1x1xsi8>
+
+  %from_float = nv_tensor_ir.convert %flt : tensor<1xf32> -> tensor<1xsi32>
+  %i4 = nv_tensor_ir.to_index %from_float : tensor<1xsi32>
+
+  return %i0, %i1, %i2, %i3, %i4 : index, index, index, index, index
+}
+
+// -----
+
+// update_slice folds empty updates and self-updates to dest, full static
+// updates to update, and clamps/folds constant dynamic starts while keeping
+// distinct dynamic-shape updates intact.
+// CHECK-LABEL: func.func @canonicalize_update_slice(
+//  CHECK-SAME:    %[[DEST:[^ ,:)]+]]: tensor<4x6xf32>,
+//  CHECK-SAME:    %[[FULL:[^ ,:)]+]]: tensor<4x6xf32>,
+//  CHECK-SAME:    %[[EMPTY:[^ ,:)]+]]: tensor<0x3xf32>,
+//  CHECK-SAME:    %[[WIN:[^ ,:)]+]]: tensor<2x3xf32>,
+//  CHECK-SAME:    %[[DYN_DEST:[^ ,:)]+]]: tensor<?x6xf32>,
+//  CHECK-SAME:    %[[DYN_UPD:[^ ,:)]+]]: tensor<?x6xf32>,
+//  CHECK-SAME:    %[[ROW:[^ ,:)]+]]: index
+//       CHECK:   %[[CLAMPED:.*]] = nv_tensor_ir.update_slice %[[DEST]], %[[WIN]] starts = [0, 3] : tensor<4x6xf32>, tensor<2x3xf32> -> tensor<4x6xf32>
+//       CHECK:   %[[STATIC_HI:.*]] = nv_tensor_ir.update_slice %[[CLAMPED]], %[[WIN]] starts = [2, 3] : tensor<4x6xf32>, tensor<2x3xf32> -> tensor<4x6xf32>
+//       CHECK:   %[[DYN_KEPT:.*]] = nv_tensor_ir.update_slice %[[DYN_DEST]], %[[DYN_UPD]] starts = [5, 0] : tensor<?x6xf32>, tensor<?x6xf32> -> tensor<?x6xf32>
+//       CHECK:   return %[[DEST]], %[[FULL]], %[[DYN_DEST]], %[[STATIC_HI]], %[[DYN_KEPT]]
+func.func @canonicalize_update_slice(
+    %dest: tensor<4x6xf32>, %full: tensor<4x6xf32>, %empty: tensor<0x3xf32>,
+    %win: tensor<2x3xf32>, %dyn_dest: tensor<?x6xf32>,
+    %dyn_upd: tensor<?x6xf32>, %row: index)
+    -> (tensor<4x6xf32>, tensor<4x6xf32>, tensor<?x6xf32>, tensor<4x6xf32>,
+        tensor<?x6xf32>) {
+  %neg = arith.constant -3 : index
+  %five = arith.constant 5 : index
+  %ten = arith.constant 10 : index
+
+  %r_empty = nv_tensor_ir.update_slice %dest, %empty starts = [%row, 2]
+      : tensor<4x6xf32>, tensor<0x3xf32> -> tensor<4x6xf32>
+  %r_full = nv_tensor_ir.update_slice %dest, %full starts = [%row, 4]
+      : tensor<4x6xf32>, tensor<4x6xf32> -> tensor<4x6xf32>
+  %r_self = nv_tensor_ir.update_slice %dyn_dest, %dyn_dest starts = [%row, 0]
+      : tensor<?x6xf32>, tensor<?x6xf32> -> tensor<?x6xf32>
+  %r_clamped = nv_tensor_ir.update_slice %dest, %win starts = [%neg, %ten]
+      : tensor<4x6xf32>, tensor<2x3xf32> -> tensor<4x6xf32>
+  %r_static_hi = nv_tensor_ir.update_slice %r_clamped, %win starts = [9, 8]
+      : tensor<4x6xf32>, tensor<2x3xf32> -> tensor<4x6xf32>
+  %r_dyn = nv_tensor_ir.update_slice %dyn_dest, %dyn_upd starts = [%five, %neg]
+      : tensor<?x6xf32>, tensor<?x6xf32> -> tensor<?x6xf32>
+
+  return %r_empty, %r_full, %r_self, %r_static_hi, %r_dyn
+      : tensor<4x6xf32>, tensor<4x6xf32>, tensor<?x6xf32>, tensor<4x6xf32>,
+        tensor<?x6xf32>
+}

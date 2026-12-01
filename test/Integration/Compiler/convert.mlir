@@ -49,3 +49,16 @@ module {
     results %f64_to_f32 : tensor<8x8xf32>
   }
 }
+
+// -----
+
+module {
+  nv_tensor_ir.graph @convert_integer_widths(
+    %input: tensor<8x8xsi16> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}
+  ) -> (tensor<8x8xsi64> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}) {
+    %to_si32 = convert %input : tensor<8x8xsi16> -> tensor<8x8xsi32>
+    %to_f64 = convert %to_si32 : tensor<8x8xsi32> -> tensor<8x8xf64>
+    %to_si64 = convert %to_f64 : tensor<8x8xf64> -> tensor<8x8xsi64>
+    results %to_si64 : tensor<8x8xsi64>
+  }
+}

@@ -95,3 +95,54 @@ nv_tensor_ir.graph @broadcast_slice_transpose(
 // CHECK-SAME:        outs(%[[TRANSPOSE_EMPTY]] : tensor<4x4xf32>) permutation = [1, 0]
 // CHECK:         %[[RESULT:.+]] = tensor.extract_slice %[[TRANSPOSE]]
 // CHECK:         return %[[RESULT]] : tensor<4x1xf32>
+
+// -----
+
+nv_tensor_ir.graph @to_index_dynamic_slice(
+    %table: tensor<8x4xf32>, %row: tensor<si32>,
+    %col: tensor<1x1xui16>) -> tensor<2x2xf32> {
+  %r = to_index %row : tensor<si32>
+  %c = to_index %col : tensor<1x1xui16>
+  %slice = slice %table starts = [%r, %c] limits = [2, 2] strides = [1, 1]
+      : tensor<8x4xf32> -> tensor<2x2xf32>
+  results %slice : tensor<2x2xf32>
+}
+
+// CHECK-LABEL: func.func @to_index_dynamic_slice(
+//  CHECK-SAME:    %[[TABLE:.+]]: tensor<8x4xf32>, %[[ROW:.+]]: tensor<i32>, %[[COL:.+]]: tensor<1x1xi16>
+//       CHECK:   %[[ROW_VAL:.+]] = tensor.extract %[[ROW]][] : tensor<i32>
+//       CHECK:   %[[R:.+]] = arith.index_cast %[[ROW_VAL]] : i32 to index
+//       CHECK:   %[[C0:.+]] = arith.constant 0 : index
+//       CHECK:   %[[COL_VAL:.+]] = tensor.extract %[[COL]][%[[C0]], %[[C0]]] : tensor<1x1xi16>
+//       CHECK:   %[[C:.+]] = arith.index_castui %[[COL_VAL]] : i16 to index
+//       CHECK:   %[[SLICE:.+]] = tensor.extract_slice %[[TABLE]][%[[R]], %[[C]]] [2, 2] [1, 1] : tensor<8x4xf32> to tensor<2x2xf32>
+//       CHECK:   return %[[SLICE]] : tensor<2x2xf32>
+
+// -----
+
+nv_tensor_ir.graph @update_slice_static_and_dynamic(
+    %dest: tensor<8x?xf32>, %update: tensor<2x?xf32>,
+    %row: tensor<si32>, %col: index) -> tensor<8x?xf32> {
+  %r = to_index %row : tensor<si32>
+  %out = update_slice %dest, %update starts = [%r, %col]
+      : tensor<8x?xf32>, tensor<2x?xf32> -> tensor<8x?xf32>
+  results %out : tensor<8x?xf32>
+}
+
+// CHECK-LABEL: func.func @update_slice_static_and_dynamic(
+//  CHECK-SAME:    %[[DEST:.+]]: tensor<8x?xf32>, %[[UPD:.+]]: tensor<2x?xf32>, %[[ROW:.+]]: tensor<i32>, %[[COL:.+]]: index
+//       CHECK:   %[[ROW_VAL:.+]] = tensor.extract %[[ROW]][] : tensor<i32>
+//       CHECK:   %[[R:.+]] = arith.index_cast %[[ROW_VAL]] : i32 to index
+//       CHECK:   %[[MAX_R:.+]] = arith.constant 6 : index
+//       CHECK:   %[[ZERO:.+]] = arith.constant 0 : index
+//       CHECK:   %[[R_HI:.+]] = arith.minsi %[[R]], %[[MAX_R]] : index
+//       CHECK:   %[[R_CLAMP:.+]] = arith.maxsi %[[R_HI]], %[[ZERO]] : index
+//       CHECK:   %[[C1:.+]] = arith.constant 1 : index
+//       CHECK:   %[[UPD_C:.+]] = tensor.dim %[[UPD]], %[[C1]] : tensor<2x?xf32>
+//       CHECK:   %[[C1_D:.+]] = arith.constant 1 : index
+//       CHECK:   %[[DEST_C:.+]] = tensor.dim %[[DEST]], %[[C1_D]] : tensor<8x?xf32>
+//       CHECK:   %[[MAX_C:.+]] = arith.subi %[[DEST_C]], %[[UPD_C]] : index
+//       CHECK:   %[[C_HI:.+]] = arith.minsi %[[COL]], %[[MAX_C]] : index
+//       CHECK:   %[[C_CLAMP:.+]] = arith.maxsi %[[C_HI]], %[[ZERO]] : index
+//       CHECK:   %[[INSERT:.+]] = tensor.insert_slice %[[UPD]] into %[[DEST]][%[[R_CLAMP]], %[[C_CLAMP]]] [2, %[[UPD_C]]] [1, 1] : tensor<2x?xf32> into tensor<8x?xf32>
+//       CHECK:   return %[[INSERT]] : tensor<8x?xf32>

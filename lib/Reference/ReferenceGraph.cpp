@@ -452,10 +452,10 @@ NodeResult makeNode(Operation *op, const NodeFactory &factory) {
         // The tensors are the dest, the update, the dynamic starts, then the
         // result.
         ArrayRef<TensorPtr> tensors = factory.tensors;
-        if (tensors.size() != update->getNumOperands() + 1) {
+        if (update->getNumOperands() < 2 ||
+            tensors.size() != update->getNumOperands() + 1) {
           return Status::InvalidArgument(
-              "update_slice operation expects " +
-              std::to_string(update->getNumOperands()) + " operands");
+              "update_slice operation expects at least 2 operands");
         }
         std::vector<TensorPtr> dynamicStarts(tensors.begin() + 2,
                                              tensors.end() - 1);

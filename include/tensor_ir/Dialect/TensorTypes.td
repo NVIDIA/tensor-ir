@@ -51,6 +51,13 @@ def TensorIR_BoolTensorLike : AnyTypeOf<[I1, TensorIR_BoolTensor]>;
 // Integer Type
 def TensorIR_Int : AnyTypeOf<[SI8, SI16, SI32, SI64, UI8, UI16, UI32, UI64], "integer">;
 def TensorIR_IntTensor : TensorIR_TensorTypeOf<[TensorIR_Int]>;
+def TensorIR_SingleElementIntTensor
+    : ConfinedType<
+          TensorIR_IntTensor,
+          [CPred<"::llvm::all_of("
+                 "::llvm::cast<::mlir::RankedTensorType>($_self).getShape(), "
+                 "[](int64_t extent) { return extent == 1; })">],
+          "TensorIR integer tensor with a single element">;
 def TensorIR_IntTensorLike : AnyTypeOf<[TensorIR_Int, TensorIR_IntTensor]>;
 
 def TensorIR_IntOrBoolTensor : TensorIR_TensorTypeOf<[I1, TensorIR_Int]>;

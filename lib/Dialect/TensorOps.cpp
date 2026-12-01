@@ -2594,6 +2594,23 @@ LogicalResult NegIOp::verify() {
 // UpdateSliceOp
 //===----------------------------------------------------------------------===//
 
+SmallVector<OpFoldResult> UpdateSliceOp::getMixedStarts() {
+  return getMixedValues(getStarts(), getDynamicStarts(), getContext());
+}
+
+void UpdateSliceOp::build(OpBuilder &builder, OperationState &state, Value dest,
+                          Value update, ArrayRef<OpFoldResult> starts) {
+  auto [staticStarts, dynamicStarts] = decomposeMixedValues(starts);
+  build(builder, state, dest.getType(), dest, update, dynamicStarts,
+        builder.getDenseI64ArrayAttr(staticStarts));
+}
+
+void UpdateSliceOp::build(OpBuilder &builder, OperationState &state, Value dest,
+                          Value update, ArrayRef<int64_t> starts) {
+  build(builder, state, dest.getType(), dest, update,
+        /*dynamic_starts=*/ValueRange{}, builder.getDenseI64ArrayAttr(starts));
+}
+
 LogicalResult UpdateSliceOp::verify() {
   RankedTensorType destType = getDest().getType();
   RankedTensorType updateType = getUpdate().getType();

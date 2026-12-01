@@ -590,6 +590,33 @@ public:
   }
 };
 
+class ToIndexOpConversion : public OpConversionPattern<ToIndexOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(ToIndexOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    RankedTensorType srcType = op.getSrc().getType();
+    SmallVector<Value> indices;
+    int64_t rank = srcType.getRank();
+    if (rank > 0) {
+      Value zero = arith::ConstantIndexOp::create(rewriter, loc, 0);
+      indices.assign(rank, zero);
+    }
+    Value scalar =
+        tensor::ExtractOp::create(rewriter, loc, adaptor.getSrc(), indices);
+    Type indexType = rewriter.getIndexType();
+    if (isUnsignedInteger(srcType.getElementType())) {
+      rewriter.replaceOpWithNewOp<arith::IndexCastUIOp>(op, indexType, scalar);
+    } else {
+      rewriter.replaceOpWithNewOp<arith::IndexCastOp>(op, indexType, scalar);
+    }
+    return success();
+  }
+};
+
 class SplatOpConversion : public OpConversionPattern<SplatOp> {
 public:
   using OpConversionPattern::OpConversionPattern;
@@ -790,6 +817,119 @@ public:
         });
     rewriter.replaceOpWithNewOp<tensor::ExtractSliceOp>(
         op, resultType, adaptor.getInput(), offsets, sizes, strides);
+    return success();
+  }
+};
+
+class UpdateSliceOpConversion : public OpConversionPattern<UpdateSliceOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(UpdateSliceOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (op.getDest().getType().getEncoding() ||
+        op.getUpdate().getType().getEncoding()) {
+      return rewriter.notifyMatchFailure(op,
+                                         "encoded tensors are not supported");
+    }
+    auto resultType =
+        cast<RankedTensorType>(getTypeConverter()->convertType(op.getType()));
+    auto updateType = cast<RankedTensorType>(adaptor.getUpdate().getType());
+    if (llvm::is_contained(updateType.getShape(), 0)) {
+      rewriter.replaceOp(op, adaptor.getDest());
+      return success();
+    }
+    if (resultType.hasStaticShape() && updateType == resultType) {
+      rewriter.replaceOp(op, adaptor.getUpdate());
+      return success();
+    }
+
+    Location loc = op.getLoc();
+    int64_t rank = resultType.getRank();
+    SmallVector<OpFoldResult> offsets;
+    SmallVector<OpFoldResult> sizes;
+    SmallVector<OpFoldResult> strides(rank, rewriter.getIndexAttr(1));
+    offsets.reserve(rank);
+    sizes.reserve(rank);
+
+    Value zero;
+    auto getZero = [&]() -> Value {
+      if (!zero) {
+        zero = arith::ConstantIndexOp::create(rewriter, loc, 0);
+      }
+      return zero;
+    };
+
+    ValueRange dynamicStarts = adaptor.getDynamicStarts();
+    ArrayRef<int64_t> staticStarts = op.getStarts();
+    for (int64_t dim = 0; dim < rank; ++dim) {
+      OpFoldResult windowSize =
+          tensor::getMixedSize(rewriter, loc, adaptor.getUpdate(), dim);
+      sizes.push_back(windowSize);
+
+      int64_t rawStart = staticStarts[dim];
+      int64_t destExtent = resultType.getDimSize(dim);
+      int64_t updateExtent = updateType.getDimSize(dim);
+      bool bothStatic = !ShapedType::isDynamic(destExtent) &&
+                        !ShapedType::isDynamic(updateExtent);
+
+      if (!ShapedType::isDynamic(rawStart)) {
+        if (rawStart == 0) {
+          offsets.push_back(rewriter.getIndexAttr(0));
+          continue;
+        }
+        if (bothStatic) {
+          int64_t clamped =
+              std::min<int64_t>(rawStart, destExtent - updateExtent);
+          offsets.push_back(rewriter.getIndexAttr(clamped));
+          continue;
+        }
+        OpFoldResult destSize =
+            tensor::getMixedSize(rewriter, loc, adaptor.getDest(), dim);
+        Value extentVal =
+            getValueOrCreateConstantIndexOp(rewriter, loc, destSize);
+        Value windowVal =
+            getValueOrCreateConstantIndexOp(rewriter, loc, windowSize);
+        Value maxStart =
+            arith::SubIOp::create(rewriter, loc, extentVal, windowVal);
+        Value startVal =
+            arith::ConstantIndexOp::create(rewriter, loc, rawStart);
+        Value clamped =
+            arith::MinSIOp::create(rewriter, loc, startVal, maxStart);
+        offsets.push_back(clamped);
+        continue;
+      }
+
+      Value startVal = dynamicStarts.front();
+      dynamicStarts = dynamicStarts.drop_front();
+      if (bothStatic && destExtent == updateExtent) {
+        offsets.push_back(rewriter.getIndexAttr(0));
+        continue;
+      }
+      Value maxStart;
+      if (bothStatic) {
+        maxStart = arith::ConstantIndexOp::create(rewriter, loc,
+                                                  destExtent - updateExtent);
+      } else {
+        OpFoldResult destSize =
+            tensor::getMixedSize(rewriter, loc, adaptor.getDest(), dim);
+        Value extentVal =
+            getValueOrCreateConstantIndexOp(rewriter, loc, destSize);
+        Value windowVal =
+            getValueOrCreateConstantIndexOp(rewriter, loc, windowSize);
+        maxStart = arith::SubIOp::create(rewriter, loc, extentVal, windowVal);
+      }
+      Value zeroVal = getZero();
+      Value upperClamped =
+          arith::MinSIOp::create(rewriter, loc, startVal, maxStart);
+      Value clamped =
+          arith::MaxSIOp::create(rewriter, loc, upperClamped, zeroVal);
+      offsets.push_back(clamped);
+    }
+
+    rewriter.replaceOpWithNewOp<tensor::InsertSliceOp>(
+        op, adaptor.getUpdate(), adaptor.getDest(), offsets, sizes, strides);
     return success();
   }
 };
@@ -1103,10 +1243,10 @@ public:
     });
     target.addDynamicallyLegalOp<func::CallOp, func::ReturnOp>(
         [&](Operation *op) { return typeConverter.isLegal(op); });
-    target.addIllegalOp<GraphOp, ResultsOp, ConstantOp, DimOp, SplatOp,
-                        BroadcastOp, ReshapeOp, TransposeOp, SliceOp, IotaOp,
-                        MatmulOp, ContractionOp, ConcatenateOp, ReduceOp,
-                        ReduceUDOp>();
+    target.addIllegalOp<GraphOp, ResultsOp, ConstantOp, DimOp, ToIndexOp,
+                        SplatOp, BroadcastOp, ReshapeOp, TransposeOp, SliceOp,
+                        UpdateSliceOp, IotaOp, MatmulOp, ContractionOp,
+                        ConcatenateOp, ReduceOp, ReduceUDOp>();
     markPointwiseOpsIllegal(target,
                             static_cast<SupportedPointwiseOps *>(nullptr));
     // tir-expand-ops expands composite operations.
@@ -1114,13 +1254,14 @@ public:
                         Log1POp, SigmoidFwdOp, SoftplusFwdOp, SwishFwdOp>();
 
     RewritePatternSet patterns(context);
-    patterns.add<GraphOpConversion, ResultsOpConversion, ConstantOpConversion,
-                 DimOpConversion, SplatOpConversion, BroadcastOpConversion,
-                 ReshapeOpConversion, TransposeOpConversion, SliceOpConversion,
-                 IotaOpConversion, ContractionOpConversion<MatmulOp>,
-                 ContractionOpConversion<ContractionOp>,
-                 ConcatenateOpConversion, ReductionOpConversion>(typeConverter,
-                                                                 context);
+    patterns
+        .add<GraphOpConversion, ResultsOpConversion, ConstantOpConversion,
+             DimOpConversion, ToIndexOpConversion, SplatOpConversion,
+             BroadcastOpConversion, ReshapeOpConversion, TransposeOpConversion,
+             SliceOpConversion, UpdateSliceOpConversion, IotaOpConversion,
+             ContractionOpConversion<MatmulOp>,
+             ContractionOpConversion<ContractionOp>, ConcatenateOpConversion,
+             ReductionOpConversion>(typeConverter, context);
     populateFunctionOpInterfaceTypeConversionPattern<func::FuncOp>(
         patterns, typeConverter);
     populateCallOpTypeConversionPattern(patterns, typeConverter);

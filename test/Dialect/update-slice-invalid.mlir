@@ -56,3 +56,27 @@ func.func @result_type(%dest: tensor<4x6xf32>, %update: tensor<2x3xf32>) -> tens
   %out = nv_tensor_ir.update_slice %dest, %update starts = [0, 0] : tensor<4x6xf32>, tensor<2x3xf32> -> tensor<4x7xf32>
   return %out : tensor<4x7xf32>
 }
+
+// -----
+
+func.func @signless_integer(%dest: tensor<4x6xi32>, %update: tensor<2x3xi32>) -> tensor<4x6xi32> {
+  // expected-error@below {{must be TensorIR-compatible ranked tensor}}
+  %out = nv_tensor_ir.update_slice %dest, %update starts = [0, 0] : tensor<4x6xi32>, tensor<2x3xi32> -> tensor<4x6xi32>
+  return %out : tensor<4x6xi32>
+}
+
+// -----
+
+func.func @excess_dynamic_starts(%dest: tensor<4x6xf32>, %update: tensor<2x3xf32>, %row: index) -> tensor<4x6xf32> {
+  // expected-error@below {{expected 0 dynamic starts values}}
+  %out = "nv_tensor_ir.update_slice"(%dest, %update, %row) <{starts = array<i64: 0, 0>}> : (tensor<4x6xf32>, tensor<2x3xf32>, index) -> tensor<4x6xf32>
+  return %out : tensor<4x6xf32>
+}
+
+// -----
+
+func.func @non_index_dynamic_start(%dest: tensor<4x6xf32>, %update: tensor<2x3xf32>, %row: i32) -> tensor<4x6xf32> {
+  // expected-error@below {{operand #2 must be variadic of index}}
+  %out = "nv_tensor_ir.update_slice"(%dest, %update, %row) <{starts = array<i64: -9223372036854775808, 0>}> : (tensor<4x6xf32>, tensor<2x3xf32>, i32) -> tensor<4x6xf32>
+  return %out : tensor<4x6xf32>
+}

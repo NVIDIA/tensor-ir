@@ -39,3 +39,43 @@ func.func @boolean(%in: tensor<1xi1>) -> index {
   %out = nv_tensor_ir.to_index %in : tensor<1xi1>
   return %out : index
 }
+
+// -----
+
+func.func @signless(%in: tensor<1xi32>) -> index {
+  // expected-error@below {{must be TensorIR integer tensor with a single element}}
+  %out = nv_tensor_ir.to_index %in : tensor<1xi32>
+  return %out : index
+}
+
+// -----
+
+func.func @zero_extent(%in: tensor<0xsi32>) -> index {
+  // expected-error@below {{must be TensorIR integer tensor with a single element}}
+  %out = nv_tensor_ir.to_index %in : tensor<0xsi32>
+  return %out : index
+}
+
+// -----
+
+func.func @unranked(%in: tensor<*xsi32>) -> index {
+  // expected-error@below {{invalid kind of type specified: expected builtin.tensor, but found 'tensor<*xsi32>'}}
+  %out = nv_tensor_ir.to_index %in : tensor<*xsi32>
+  return %out : index
+}
+
+// -----
+
+func.func @scalar(%in: si32) -> index {
+  // expected-error@below {{invalid kind of type specified: expected builtin.tensor, but found 'si32'}}
+  %out = nv_tensor_ir.to_index %in : si32
+  return %out : index
+}
+
+// -----
+
+func.func @scalar_generic(%in: si32) -> index {
+  // expected-error@below {{must be TensorIR integer tensor with a single element}}
+  %out = "nv_tensor_ir.to_index"(%in) : (si32) -> index
+  return %out : index
+}

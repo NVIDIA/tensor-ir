@@ -209,3 +209,34 @@ module {
     results %add_square : tensor<8x8xsi32>
   }
 }
+
+// -----
+
+module {
+  nv_tensor_ir.graph @pointwise_si64_exact(
+    %a: tensor<8x8xsi64> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>},
+    %b: tensor<8x8xsi64> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}
+  ) -> (tensor<8x8xsi64> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}) {
+    %base = constant dense<9007199254740993> : tensor<8x8xsi64>
+    %sum = add %a, %b : tensor<8x8xsi64>
+    %mag = abs %sum : tensor<8x8xsi64>
+    %shifted = add %base, %mag : tensor<8x8xsi64>
+    results %shifted : tensor<8x8xsi64>
+  }
+}
+
+// -----
+
+module {
+  nv_tensor_ir.graph @pointwise_ui64_static(
+    %lhs: tensor<8x8xui64> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>},
+    %rhs: tensor<8x8xui64> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}
+  ) -> (tensor<8x8xui64> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}) {
+    %add = add %lhs, %rhs : tensor<8x8xui64>
+    %big = constant dense<18446744073709551615> : tensor<8x8xui64>
+    %two = constant dense<2> : tensor<8x8xui64>
+    %half = div %big, %two : tensor<8x8xui64>
+    %result = add %add, %half : tensor<8x8xui64>
+    results %result : tensor<8x8xui64>
+  }
+}

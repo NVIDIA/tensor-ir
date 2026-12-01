@@ -1352,7 +1352,7 @@ public:
 };
 
 template <typename SourceOp, typename TargetOp,
-          cuda_tile::Signedness Signedness, bool ReductionOnly = true>
+          cuda_tile::Signedness Signedness>
 class SignedArithmeticConversion : public OpConversionPattern<SourceOp> {
 public:
   using Base = OpConversionPattern<SourceOp>;
@@ -1361,9 +1361,6 @@ public:
   LogicalResult
   matchAndRewrite(SourceOp op, typename Base::OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (ReductionOnly && !isStagedReductionArithmetic(op)) {
-      return rewriter.notifyMatchFailure(op, "expected reduction arithmetic");
-    }
     rewriter.replaceOpWithNewOp<TargetOp>(op, adaptor.getLhs(),
                                           adaptor.getRhs(), Signedness);
     return success();
@@ -1504,20 +1501,19 @@ using ReductionBodyNegF =
     SimpleArithmeticConversion<arith::NegFOp, cuda_tile::NegFOp>;
 using ReductionBodyRemF =
     SimpleArithmeticConversion<arith::RemFOp, cuda_tile::RemFOp>;
-// Also used outside reductions, on the index values of grid formation.
-using ReductionBodyMaxSI =
-    SignedArithmeticConversion<arith::MaxSIOp, cuda_tile::MaxIOp,
-                               cuda_tile::Signedness::Signed, false>;
-using ReductionBodyMinSI =
-    SignedArithmeticConversion<arith::MinSIOp, cuda_tile::MinIOp,
-                               cuda_tile::Signedness::Signed, false>;
 
+using MaxSIConversion =
+    SignedArithmeticConversion<arith::MaxSIOp, cuda_tile::MaxIOp,
+                               cuda_tile::Signedness::Signed>;
+using MinSIConversion =
+    SignedArithmeticConversion<arith::MinSIOp, cuda_tile::MinIOp,
+                               cuda_tile::Signedness::Signed>;
 using MaxUIConversion =
     SignedArithmeticConversion<arith::MaxUIOp, cuda_tile::MaxIOp,
-                               cuda_tile::Signedness::Unsigned, false>;
+                               cuda_tile::Signedness::Unsigned>;
 using MinUIConversion =
     SignedArithmeticConversion<arith::MinUIOp, cuda_tile::MinIOp,
-                               cuda_tile::Signedness::Unsigned, false>;
+                               cuda_tile::Signedness::Unsigned>;
 using AddIConversion =
     SimpleArithmeticConversion<arith::AddIOp, cuda_tile::AddIOp, false>;
 using SubIConversion =
@@ -1526,7 +1522,7 @@ using MulIConversion =
     SimpleArithmeticConversion<arith::MulIOp, cuda_tile::MulIOp, false>;
 using DivUIConversion =
     SignedArithmeticConversion<arith::DivUIOp, cuda_tile::DivIOp,
-                               cuda_tile::Signedness::Unsigned, false>;
+                               cuda_tile::Signedness::Unsigned>;
 using CeilDivSIConversion =
     RoundedIntegerDivisionConversion<arith::CeilDivSIOp,
                                      cuda_tile::Signedness::Signed,
@@ -1541,7 +1537,7 @@ using FloorDivSIConversion =
                                      cuda_tile::RoundingMode::NEGATIVE_INF>;
 using RemUIConversion =
     SignedArithmeticConversion<arith::RemUIOp, cuda_tile::RemIOp,
-                               cuda_tile::Signedness::Unsigned, false>;
+                               cuda_tile::Signedness::Unsigned>;
 using SelectConversion =
     SimpleArithmeticConversion<arith::SelectOp, cuda_tile::SelectOp, false>;
 
@@ -1617,15 +1613,16 @@ void registerComputePatterns(RewritePatternSet &patterns,
   patterns.add<PointwiseConversion>(typeConverter, context,
                                     enableExperimentalCudaTileOps,
                                     targetBytecodeVersion);
-  patterns.add<AddIConversion, SubIConversion, MulIConversion, DivUIConversion,
-               CeilDivSIConversion, CeilDivUIConversion, FloorDivSIConversion,
-               RemUIConversion, SelectConversion, IntegerComparisonConversion,
-               ReductionBodyCmpFConversion, ReductionBodyAddF,
-               ReductionBodyDivF, ReductionBodyMulF, ReductionBodySubF,
-               ReductionBodyAndI, ReductionBodyOrI, ReductionBodyXOrI,
-               ReductionBodyMaximumF, ReductionBodyMinimumF, ReductionBodyNegF,
-               ReductionBodyRemF, ReductionBodyMaxSI, MaxUIConversion,
-               ReductionBodyMinSI, MinUIConversion>(typeConverter, context);
+  patterns
+      .add<AddIConversion, SubIConversion, MulIConversion, DivUIConversion,
+           CeilDivSIConversion, CeilDivUIConversion, FloorDivSIConversion,
+           RemUIConversion, SelectConversion, IntegerComparisonConversion,
+           ReductionBodyCmpFConversion, ReductionBodyAddF, ReductionBodyDivF,
+           ReductionBodyMulF, ReductionBodySubF, ReductionBodyAndI,
+           ReductionBodyOrI, ReductionBodyXOrI, ReductionBodyMaximumF,
+           ReductionBodyMinimumF, ReductionBodyNegF, ReductionBodyRemF,
+           MaxSIConversion, MaxUIConversion, MinSIConversion, MinUIConversion>(
+          typeConverter, context);
 }
 
 } // namespace mlir::nv_tensor_ir::tensor_to_cuda_tile

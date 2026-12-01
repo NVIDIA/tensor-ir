@@ -862,3 +862,21 @@ nv_tensor_ir.graph @collapse_to_scalar(%a: tensor<?xf32>) -> tensor<f32> {
   %is_one = arith.cmpi eq, %extent, %one {test.shape_query = "extent_is_one"} : index
   results %collapsed : tensor<f32>
 }
+
+// -----
+
+nv_tensor_ir.graph @update_slice_extents(
+    %dest: tensor<?x?xf32>, %update: tensor<2x?xf32>, %row: index)
+    -> tensor<?x?xf32> {
+  %out = update_slice %dest, %update starts = [%row, 0]
+      : tensor<?x?xf32>, tensor<2x?xf32> -> tensor<?x?xf32>
+  %d0 = nv_tensor_ir.dim %dest dimension = 0 : tensor<?x?xf32>
+  %d1 = nv_tensor_ir.dim %dest dimension = 1 : tensor<?x?xf32>
+  %o0 = nv_tensor_ir.dim %out dimension = 0 : tensor<?x?xf32>
+  %o1 = nv_tensor_ir.dim %out dimension = 1 : tensor<?x?xf32>
+  // expected-remark @below {{rows_equal: true}}
+  %eq0 = arith.cmpi eq, %d0, %o0 {test.shape_query = "rows_equal"} : index
+  // expected-remark @below {{cols_equal: true}}
+  %eq1 = arith.cmpi eq, %d1, %o1 {test.shape_query = "cols_equal"} : index
+  results %out : tensor<?x?xf32>
+}

@@ -116,8 +116,9 @@ constexpr bool isAnyOf = (std::is_same_v<T, CandidateTypes> || ...);
 /// Canonical C++ element types supported by numeric Convert operations.
 template <typename T>
 constexpr bool isSupportedConvertNumericType =
-    isAnyOf<T, float, half, nv_bfloat16, __nv_fp8_e4m3, __nv_fp8_e5m2, int32_t,
-            double>;
+    isAnyOf<T, float, half, nv_bfloat16, __nv_fp8_e4m3, __nv_fp8_e5m2, double,
+            int8_t, uint8_t, int16_t, uint16_t, int32_t, uint32_t, int64_t,
+            uint64_t>;
 
 /// Associates a runtime data type with its type-specialized kernel.
 template <typename Kernel>
@@ -198,7 +199,7 @@ static bool isSupportedIotaDataType(DataType dtype) {
   return false;
 }
 
-/// Numeric convert element types (excludes BOOL, UINT32, INT8, and UINT8).
+/// Non-boolean numeric element types supported by Convert.
 static bool isSupportedConvertNumericDataType(DataType dtype) {
   bool isSupported = false;
   const Status status = dispatchDataType(dtype, [&](auto typeTag) {
@@ -209,166 +210,82 @@ static bool isSupportedConvertNumericDataType(DataType dtype) {
   return status.ok() && isSupported;
 }
 
-/// NumericConverter - Single-direction type conversion
+template <typename T>
+constexpr bool isCudaNarrowFloat =
+    isAnyOf<T, half, nv_bfloat16, __nv_fp8_e4m3, __nv_fp8_e5m2>;
+
+template <typename T>
+static inline float cudaNarrowFloatToFloat(T val) {
+  if constexpr (std::is_same_v<T, half>) {
+    return __half2float(val);
+  } else {
+    return static_cast<float>(val);
+  }
+}
+
+template <typename T>
+static inline T floatToCudaNarrowFloat(float val) {
+  if constexpr (std::is_same_v<T, half>) {
+    return __float2half(val);
+  } else {
+    return T(val);
+  }
+}
+
+/// NumericConverter - Single-direction type conversion across reference types.
 template <typename To, typename From>
 struct NumericConverter {
   using ResultType = To;
   using SourceType = From;
 
   static inline ResultType convert(SourceType const &val) {
-    return static_cast<ResultType>(val);
-  }
-};
-
-/// Specialization: f8E4M3FN -> f8E5M2
-template <>
-struct NumericConverter<__nv_fp8_e5m2, __nv_fp8_e4m3> {
-  static inline __nv_fp8_e5m2 convert(__nv_fp8_e4m3 const &val) {
-    return __nv_fp8_e5m2(static_cast<float>(val));
-  }
-};
-
-/// Specialization: f8E5M2 -> f8E4M3FN
-template <>
-struct NumericConverter<__nv_fp8_e4m3, __nv_fp8_e5m2> {
-  static inline __nv_fp8_e4m3 convert(__nv_fp8_e5m2 const &val) {
-    return __nv_fp8_e4m3(static_cast<float>(val));
-  }
-};
-
-/// Specialization: half -> float
-template <>
-struct NumericConverter<float, half> {
-  static inline float convert(half const &val) { return __half2float(val); }
-};
-
-/// Specialization: float -> half
-template <>
-struct NumericConverter<half, float> {
-  static inline half convert(float const &val) { return __float2half(val); }
-};
-
-/// Specialization: half -> double
-template <>
-struct NumericConverter<double, half> {
-  static inline double convert(half const &val) {
-    return static_cast<double>(__half2float(val));
-  }
-};
-
-/// Specialization: double -> half
-template <>
-struct NumericConverter<half, double> {
-  static inline half convert(double const &val) {
-    return __float2half(static_cast<float>(val));
-  }
-};
-
-/// Specialization: bfloat16 -> float
-template <>
-struct NumericConverter<float, nv_bfloat16> {
-  static inline float convert(nv_bfloat16 const &val) {
-    return static_cast<float>(val);
-  }
-};
-
-/// Specialization: float -> bfloat16
-template <>
-struct NumericConverter<nv_bfloat16, float> {
-  static inline nv_bfloat16 convert(float const &val) {
-    return nv_bfloat16(val);
-  }
-};
-
-/// Specialization: bfloat16 -> double
-template <>
-struct NumericConverter<double, nv_bfloat16> {
-  static inline double convert(nv_bfloat16 const &val) {
-    return static_cast<double>(static_cast<float>(val));
-  }
-};
-
-/// Specialization: double -> bfloat16
-template <>
-struct NumericConverter<nv_bfloat16, double> {
-  static inline nv_bfloat16 convert(double const &val) {
-    return nv_bfloat16(static_cast<float>(val));
-  }
-};
-
-/// Specialization: bfloat16 -> half
-template <>
-struct NumericConverter<half, nv_bfloat16> {
-  static inline half convert(nv_bfloat16 const &val) {
-    return __float2half(static_cast<float>(val));
-  }
-};
-
-/// Specialization: half -> bfloat16
-template <>
-struct NumericConverter<nv_bfloat16, half> {
-  static inline nv_bfloat16 convert(half const &val) {
-    return nv_bfloat16(__half2float(val));
-  }
-};
-
-/// Specialization: int32 -> half
-template <>
-struct NumericConverter<half, int32_t> {
-  static inline half convert(int32_t const &val) {
-    return __float2half(static_cast<float>(val));
-  }
-};
-
-/// Specialization: float -> int32
-template <>
-struct NumericConverter<int32_t, float> {
-  static inline int32_t convert(float const &val) {
-    // Reference conversion rounds finite in-range values toward zero; Inf and
-    // NaN inputs are undefined.
-    return static_cast<int32_t>(std::trunc(val));
-  }
-};
-
-/// Specialization: double -> int32
-template <>
-struct NumericConverter<int32_t, double> {
-  static inline int32_t convert(double const &val) {
-    // Reference conversion rounds finite in-range values toward zero; Inf and
-    // NaN inputs are undefined.
-    return static_cast<int32_t>(std::trunc(val));
-  }
-};
-
-/// Specialization: half -> int32
-template <>
-struct NumericConverter<int32_t, half> {
-  static inline int32_t convert(half const &val) {
-    return NumericConverter<int32_t, float>::convert(__half2float(val));
-  }
-};
-
-/// Specialization: int32 -> bfloat16
-template <>
-struct NumericConverter<nv_bfloat16, int32_t> {
-  static inline nv_bfloat16 convert(int32_t const &val) {
-    return nv_bfloat16(static_cast<float>(val));
-  }
-};
-
-/// Specialization: bfloat16 -> int32
-template <>
-struct NumericConverter<int32_t, nv_bfloat16> {
-  static inline int32_t convert(nv_bfloat16 const &val) {
-    return NumericConverter<int32_t, float>::convert(static_cast<float>(val));
-  }
-};
-
-/// Specialization: bool -> any type (false -> 0, true -> 1 via float)
-template <typename To>
-struct NumericConverter<To, bool> {
-  static inline To convert(bool const &val) {
-    return NumericConverter<To, float>::convert(val ? 1.0F : 0.0F);
+    if constexpr (std::is_same_v<To, From>) {
+      return val;
+    } else if constexpr (std::is_same_v<From, bool>) {
+      if constexpr (isCudaNarrowFloat<To>) {
+        return floatToCudaNarrowFloat<To>(val ? 1.0F : 0.0F);
+      } else {
+        return val ? static_cast<To>(1) : static_cast<To>(0);
+      }
+    } else if constexpr (std::is_same_v<To, bool>) {
+      if constexpr (isCudaNarrowFloat<From>) {
+        return cudaNarrowFloatToFloat(val) != 0.0F;
+      } else {
+        return val != static_cast<From>(0);
+      }
+    } else if constexpr (isCudaNarrowFloat<From> && isCudaNarrowFloat<To>) {
+      return floatToCudaNarrowFloat<To>(cudaNarrowFloatToFloat(val));
+    } else if constexpr (isCudaNarrowFloat<From>) {
+      const float asFloat = cudaNarrowFloatToFloat(val);
+      if constexpr (std::is_integral_v<To>) {
+        return static_cast<To>(std::trunc(asFloat));
+      } else {
+        return static_cast<To>(asFloat);
+      }
+    } else if constexpr (isCudaNarrowFloat<To>) {
+      // Convert doubles and integers that `float` cannot hold exactly in a
+      // single rounding step; staging them through `float` rounds twice.
+      if constexpr (std::is_same_v<From, double> && std::is_same_v<To, half>) {
+        return __double2half(val);
+      } else if constexpr (std::is_same_v<From, double>) {
+        return To(val);
+      } else if constexpr (std::is_same_v<To, nv_bfloat16> &&
+                           std::is_integral_v<From> && std::is_signed_v<From>) {
+        return __ll2bfloat16_rn(static_cast<long long>(val));
+      } else if constexpr (std::is_same_v<To, nv_bfloat16> &&
+                           std::is_integral_v<From>) {
+        return __ull2bfloat16_rn(static_cast<unsigned long long>(val));
+      } else {
+        // `float` holds every integer within the range of half and FP8
+        // exactly.
+        return floatToCudaNarrowFloat<To>(static_cast<float>(val));
+      }
+    } else if constexpr (std::is_floating_point_v<From> &&
+                         std::is_integral_v<To>) {
+      return static_cast<To>(std::trunc(val));
+    } else {
+      return static_cast<To>(val);
+    }
   }
 };
 
@@ -718,11 +635,30 @@ void fillStridedReferenceTensor(SimplifiedTensor &tensor, T value) {
 Status ConstantNode::validate() const {
   TIR_RETURN_IF_ERROR(validateTensors({{"Output", outputTensor}}));
 
-  if (!isSupportedConstantDataType(outputTensor->getDataType())) {
-    return unsupportedDataType(outputTensor->getDataType(), "constant");
+  const DataType dtype = outputTensor->getDataType();
+  if (!isSupportedConstantDataType(dtype)) {
+    return unsupportedDataType(dtype, "constant");
   }
 
-  return Status::Ok();
+  return dispatchDataType(dtype, [&](auto typeTag) -> Status {
+    using T = typename decltype(typeTag)::Type;
+    if (const auto *exact = std::get_if<llvm::APInt>(&literal)) {
+      if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
+        return detail::convertIntegerConstantToInteger<T>(*exact,
+                                                          getEnumName(dtype))
+            .status();
+      }
+      return Status::InvalidArgument(
+          "Exact integer constant requires an integer output tensor, got " +
+          std::string(getEnumName(dtype)));
+    }
+    if constexpr (std::is_integral_v<T>) {
+      return detail::convertFiniteConstantToInteger<T>(
+                 std::get<double>(literal), getEnumName(dtype))
+          .status();
+    }
+    return Status::Ok();
+  });
 }
 
 Status ConstantNode::computeValidated() {
@@ -733,24 +669,24 @@ Status ConstantNode::computeValidated() {
 
   return dispatchDataType(dtype, [&](auto typeTag) {
     using T = typename decltype(typeTag)::Type;
-    if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
-      if (integerValue) {
-        StatusOr<T> exact = detail::convertIntegerConstantToInteger<T>(
-            *integerValue, getEnumName(dtype));
-        if (!exact.ok()) {
-          return exact.status();
-        }
-        fillStridedReferenceTensor(*outputTensor, *exact);
+    if (const auto *exact = std::get_if<llvm::APInt>(&literal)) {
+      if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
+        TIR_ASSIGN_OR_RETURN(T value,
+                             detail::convertIntegerConstantToInteger<T>(
+                                 *exact, getEnumName(dtype)));
+        fillStridedReferenceTensor(*outputTensor, value);
         return Status::Ok();
       }
+      return Status::InvalidArgument(
+          "Exact integer constant requires an integer output tensor, got " +
+          std::string(getEnumName(dtype)));
     }
+    const double scalarValue = std::get<double>(literal);
     if constexpr (std::is_integral_v<T>) {
-      StatusOr<T> intValue = detail::convertFiniteConstantToInteger<T>(
-          scalarValue, getEnumName(dtype));
-      if (!intValue.ok()) {
-        return intValue.status();
-      }
-      fillStridedReferenceTensor(*outputTensor, *intValue);
+      TIR_ASSIGN_OR_RETURN(T intValue,
+                           detail::convertFiniteConstantToInteger<T>(
+                               scalarValue, getEnumName(dtype)));
+      fillStridedReferenceTensor(*outputTensor, intValue);
       return Status::Ok();
     } else {
       fillStridedReferenceTensor(
@@ -950,8 +886,40 @@ Status ConcatenateNode::computeValidated() {
   return Status::Ok();
 }
 
-static StatusOr<int64_t> readIndex(const SimplifiedTensor &tensor,
-                                   llvm::ArrayRef<int64_t> coord);
+static bool isNonBoolIntegerDataType(DataType dtype) {
+  return isIntegerDataType(dtype) && dtype != DataType::BOOL;
+}
+
+static StatusOr<int64_t> readSliceStart(const SimplifiedTensor &tensor,
+                                        llvm::ArrayRef<int64_t> coord,
+                                        size_t dim, int64_t maxStart) {
+  int64_t resolved = 0;
+  TIR_RETURN_IF_ERROR(
+      dispatchDataType(tensor.getDataType(), [&](auto tag) -> Status {
+        using T = typename decltype(tag)::Type;
+        if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
+          const T raw = tensor.hostElement<T>(coord);
+          if constexpr (std::is_unsigned_v<T>) {
+            if (raw > static_cast<uint64_t>(maxStart)) {
+              return Status::InvalidArgument(
+                  "Slice dynamic start " + std::to_string(raw) +
+                  " is out of bounds in dimension " + std::to_string(dim));
+            }
+          } else {
+            if (raw < 0 || raw > maxStart) {
+              return Status::InvalidArgument(
+                  "Slice dynamic start " + std::to_string(raw) +
+                  " is out of bounds in dimension " + std::to_string(dim));
+            }
+          }
+          resolved = static_cast<int64_t>(raw);
+          return Status::Ok();
+        } else {
+          return Status::InvalidArgument("indices must have an integer type");
+        }
+      }));
+  return resolved;
+}
 
 Status SliceNode::validate() const {
   TIR_RETURN_IF_ERROR(validateTensors({{"Input", input}, {"Output", output}}));
@@ -966,6 +934,10 @@ Status SliceNode::validate() const {
     if (start->getTotalElements() != 1) {
       return Status::InvalidArgument(
           "Slice dynamic starts must be one-element tensors");
+    }
+    if (!isNonBoolIntegerDataType(start->getDataType())) {
+      return Status::InvalidArgument(
+          "Slice dynamic starts must have an integer data type");
     }
   }
 
@@ -1029,20 +1001,18 @@ Status SliceNode::computeValidated() {
       continue;
     }
     const SimplifiedTensor &tensor = **dynamicStart++;
-    TIR_ASSIGN_OR_RETURN(
-        resolved[dim],
-        readIndex(tensor, std::vector<int64_t>(tensor.getDims().size(), 0)));
     // The last element read is at the start plus the extent of the slice,
     // which validate() bounds by the input extent; compare the start with the
-    // room left so that a huge start does not overflow.
-    if (resolved[dim] < 0 ||
-        (outputDims[dim] > 0 &&
-         resolved[dim] >
-             inputDims[dim] - 1 - (outputDims[dim] - 1) * sliceStrides[dim])) {
-      return Status::InvalidArgument(
-          "Slice dynamic start " + std::to_string(resolved[dim]) +
-          " is out of bounds in dimension " + std::to_string(dim));
-    }
+    // room left so that a huge start does not overflow. Zero-extent slices
+    // remain valid up to the input extent itself.
+    const int64_t maxStart =
+        outputDims[dim] > 0
+            ? inputDims[dim] - 1 - (outputDims[dim] - 1) * sliceStrides[dim]
+            : inputDims[dim];
+    TIR_ASSIGN_OR_RETURN(
+        resolved[dim],
+        readSliceStart(tensor, std::vector<int64_t>(tensor.getDims().size(), 0),
+                       dim, maxStart));
   }
   const auto *inputPtr = static_cast<const char *>(input->hostPtr());
   auto *outputPtr = static_cast<char *>(output->hostPtr());
@@ -1105,6 +1075,9 @@ Status ToIndexNode::validate() const {
     return Status::InvalidArgument(
         "to_index input and output must have one element");
   }
+  if (!isNonBoolIntegerDataType(input->getDataType())) {
+    return unsupportedDataType(input->getDataType(), "to_index");
+  }
   if (output->getDataType() != DataType::INT64) {
     return Status::InvalidArgument("to_index output must be INT64");
   }
@@ -1123,6 +1096,32 @@ Status ToIndexNode::computeValidated() {
 // UpdateSlice Node
 // ============================================================================
 
+static StatusOr<int64_t> readClampedStart(const SimplifiedTensor &tensor,
+                                          llvm::ArrayRef<int64_t> coord,
+                                          int64_t maxStart) {
+  int64_t clamped = 0;
+  TIR_RETURN_IF_ERROR(
+      dispatchDataType(tensor.getDataType(), [&](auto tag) -> Status {
+        using T = typename decltype(tag)::Type;
+        if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
+          const T raw = tensor.hostElement<T>(coord);
+          if constexpr (std::is_unsigned_v<T>) {
+            clamped = raw > static_cast<uint64_t>(maxStart)
+                          ? maxStart
+                          : static_cast<int64_t>(raw);
+          } else {
+            clamped = raw < 0          ? 0
+                      : raw > maxStart ? maxStart
+                                       : static_cast<int64_t>(raw);
+          }
+          return Status::Ok();
+        } else {
+          return Status::InvalidArgument("indices must have an integer type");
+        }
+      }));
+  return clamped;
+}
+
 Status UpdateSliceNode::validate() const {
   TIR_RETURN_IF_ERROR(validateTensors(
       {{"Dest", dest}, {"Update", update}, {"Output", output}}));
@@ -1140,6 +1139,10 @@ Status UpdateSliceNode::validate() const {
         "Update slice dest, update, and starts must have the same rank");
   }
   for (size_t dim = 0; dim < destDims.size(); ++dim) {
+    if (starts[dim] != mlir::ShapedType::kDynamic && starts[dim] < 0) {
+      return Status::InvalidArgument(
+          "Update slice starts must be non-negative");
+    }
     if (updateDims[dim] > destDims[dim]) {
       return Status::InvalidArgument(
           "Update slice update exceeds the dest in dimension " +
@@ -1157,6 +1160,10 @@ Status UpdateSliceNode::validate() const {
       return Status::InvalidArgument(
           "Update slice dynamic starts must be one-element tensors");
     }
+    if (!isNonBoolIntegerDataType(start->getDataType())) {
+      return Status::InvalidArgument(
+          "Update slice dynamic starts must have an integer data type");
+    }
   }
   return Status::Ok();
 }
@@ -1169,14 +1176,17 @@ Status UpdateSliceNode::computeValidated() {
   std::vector<int64_t> resolved(starts);
   auto dynamicStart = dynamicStarts.begin();
   for (size_t dim = 0; dim < resolved.size(); ++dim) {
+    const int64_t maxStart = destDims[dim] - updateDims[dim];
     if (resolved[dim] == mlir::ShapedType::kDynamic) {
       const SimplifiedTensor &tensor = **dynamicStart++;
       TIR_ASSIGN_OR_RETURN(
           resolved[dim],
-          readIndex(tensor, std::vector<int64_t>(tensor.getDims().size(), 0)));
+          readClampedStart(tensor,
+                           std::vector<int64_t>(tensor.getDims().size(), 0),
+                           maxStart));
+      continue;
     }
-    resolved[dim] =
-        std::clamp<int64_t>(resolved[dim], 0, destDims[dim] - updateDims[dim]);
+    resolved[dim] = std::clamp<int64_t>(resolved[dim], 0, maxStart);
   }
   const auto *destPtr = static_cast<const char *>(dest->hostPtr());
   const auto *updatePtr = static_cast<const char *>(update->hostPtr());
@@ -1571,24 +1581,34 @@ Status ReduceNode::computeValidated() {
 // ============================================================================
 
 template <typename InputT, typename OutputT>
-static void convertKernel(const SimplifiedTensor &input,
-                          SimplifiedTensor &output) {
+static Status convertKernel(const SimplifiedTensor &input,
+                            SimplifiedTensor &output) {
+  const char *outputTypeName = getEnumName(output.getDataType());
   for (int64_t linearIndex = 0; linearIndex < output.getTotalElements();
        ++linearIndex) {
-    output.hostElement<OutputT>(linearIndex) =
-        NumericConverter<OutputT, InputT>::convert(
-            input.hostElement<InputT>(linearIndex));
+    const InputT value = input.hostElement<InputT>(linearIndex);
+    if constexpr (!std::is_integral_v<InputT> && std::is_integral_v<OutputT> &&
+                  !std::is_same_v<OutputT, bool>) {
+      const double asDouble = NumericConverter<double, InputT>::convert(value);
+      TIR_ASSIGN_OR_RETURN(OutputT converted,
+                           detail::convertFiniteConstantToInteger<OutputT>(
+                               asDouble, outputTypeName));
+      output.hostElement<OutputT>(linearIndex) = converted;
+    } else {
+      output.hostElement<OutputT>(linearIndex) =
+          NumericConverter<OutputT, InputT>::convert(value);
+    }
   }
+  return Status::Ok();
 }
 
 bool ConvertNode::isSupportedTypeCombination(DataType inputType,
                                              DataType outputType) {
-  if (inputType == DataType::BOOL) {
-    return outputType == DataType::BOOL ||
-           isSupportedConvertNumericDataType(outputType);
-  }
-  return isSupportedConvertNumericDataType(inputType) &&
-         isSupportedConvertNumericDataType(outputType);
+  const bool inputSupported = inputType == DataType::BOOL ||
+                              isSupportedConvertNumericDataType(inputType);
+  const bool outputSupported = outputType == DataType::BOOL ||
+                               isSupportedConvertNumericDataType(outputType);
+  return inputSupported && outputSupported;
 }
 
 Status ConvertNode::validate() const {
@@ -1621,14 +1641,12 @@ Status ConvertNode::computeValidated() {
     using InputT = typename decltype(inputTypeTag)::Type;
     return dispatchDataType(outputType, [&](auto outputTypeTag) {
       using OutputT = typename decltype(outputTypeTag)::Type;
-      constexpr bool isBoolInput = std::is_same_v<InputT, bool>;
-      constexpr bool isBoolOutput = std::is_same_v<OutputT, bool>;
-      constexpr bool inputIsNumeric = isSupportedConvertNumericType<InputT>;
-      constexpr bool outputIsNumeric = isSupportedConvertNumericType<OutputT>;
-      if constexpr ((isBoolInput && (isBoolOutput || outputIsNumeric)) ||
-                    (inputIsNumeric && outputIsNumeric)) {
-        convertKernel<InputT, OutputT>(*input, *output);
-        return Status::Ok();
+      constexpr bool inputOk =
+          std::is_same_v<InputT, bool> || isSupportedConvertNumericType<InputT>;
+      constexpr bool outputOk = std::is_same_v<OutputT, bool> ||
+                                isSupportedConvertNumericType<OutputT>;
+      if constexpr (inputOk && outputOk) {
+        return convertKernel<InputT, OutputT>(*input, *output);
       }
       return Status::InvalidArgument(
           "Unsupported input/output type combination for convert");
@@ -1824,8 +1842,14 @@ static bool isSupportedUnaryPointwiseMode(DataType dtype,
       return false;
     }
     return false;
-  case DataType::INT32:
   case DataType::INT8:
+  case DataType::UINT8:
+  case DataType::INT16:
+  case DataType::UINT16:
+  case DataType::INT32:
+  case DataType::UINT32:
+  case DataType::INT64:
+  case DataType::UINT64:
     switch (mode) {
     case UnaryPointwiseMode::ABS:
     case UnaryPointwiseMode::BITWISE_NOT:
@@ -1840,6 +1864,13 @@ static bool isSupportedUnaryPointwiseMode(DataType dtype,
   }
 }
 
+/// Unsigned integer type at least as wide as `unsigned int` so narrow
+/// operands never promote to signed `int` during arithmetic.
+template <typename T>
+using WrappingUnsignedT =
+    std::conditional_t<(sizeof(T) < sizeof(unsigned int)), unsigned int,
+                       std::make_unsigned_t<T>>;
+
 template <typename T>
 static T evaluateUnaryPointwise(UnaryPointwiseMode mode, T value) {
   if constexpr (std::is_same_v<T, bool>) {
@@ -1852,7 +1883,12 @@ static T evaluateUnaryPointwise(UnaryPointwiseMode mode, T value) {
   } else if constexpr (std::is_integral_v<T>) {
     switch (mode) {
     case UnaryPointwiseMode::ABS:
-      return std::abs(value);
+      if constexpr (std::is_unsigned_v<T>) {
+        return value;
+      } else {
+        using U = WrappingUnsignedT<T>;
+        return value < 0 ? static_cast<T>(U{0} - static_cast<U>(value)) : value;
+      }
     case UnaryPointwiseMode::BITWISE_NOT:
       return static_cast<T>(~value);
     default:
@@ -1930,8 +1966,14 @@ static constexpr DataTypeKernelEntry<UnaryPointwiseKernelFunc>
         {DataType::FLOAT16, &unaryPointwiseKernel<half>},
         {DataType::BFLOAT16, &unaryPointwiseKernel<nv_bfloat16>},
         {DataType::DOUBLE, &unaryPointwiseKernel<double>},
-        {DataType::INT32, &unaryPointwiseKernel<int32_t>},
         {DataType::INT8, &unaryPointwiseKernel<int8_t>},
+        {DataType::UINT8, &unaryPointwiseKernel<uint8_t>},
+        {DataType::INT16, &unaryPointwiseKernel<int16_t>},
+        {DataType::UINT16, &unaryPointwiseKernel<uint16_t>},
+        {DataType::INT32, &unaryPointwiseKernel<int32_t>},
+        {DataType::UINT32, &unaryPointwiseKernel<uint32_t>},
+        {DataType::INT64, &unaryPointwiseKernel<int64_t>},
+        {DataType::UINT64, &unaryPointwiseKernel<uint64_t>},
         {DataType::BOOL, &unaryPointwiseKernel<bool>},
 };
 
@@ -2367,8 +2409,14 @@ static bool isSupportedBinaryPointwiseMode(DataType dtype,
       return false;
     }
     return false;
+  case DataType::INT8:
+  case DataType::UINT8:
+  case DataType::INT16:
+  case DataType::UINT16:
   case DataType::INT32:
   case DataType::UINT32:
+  case DataType::INT64:
+  case DataType::UINT64:
     switch (mode) {
     case BinaryPointwiseMode::ADD:
     case BinaryPointwiseMode::SUB:
@@ -2435,11 +2483,26 @@ static T evaluateBinaryPointwise(BinaryPointwiseMode mode, T a, T b) {
   } else {
     switch (mode) {
     case BinaryPointwiseMode::ADD:
-      return a + b;
+      if constexpr (std::is_integral_v<T>) {
+        using U = WrappingUnsignedT<T>;
+        return static_cast<T>(static_cast<U>(a) + static_cast<U>(b));
+      } else {
+        return a + b;
+      }
     case BinaryPointwiseMode::SUB:
-      return a - b;
+      if constexpr (std::is_integral_v<T>) {
+        using U = WrappingUnsignedT<T>;
+        return static_cast<T>(static_cast<U>(a) - static_cast<U>(b));
+      } else {
+        return a - b;
+      }
     case BinaryPointwiseMode::MUL:
-      return a * b;
+      if constexpr (std::is_integral_v<T>) {
+        using U = WrappingUnsignedT<T>;
+        return static_cast<T>(static_cast<U>(a) * static_cast<U>(b));
+      } else {
+        return a * b;
+      }
     case BinaryPointwiseMode::DIV:
       return a / b;
     case BinaryPointwiseMode::MAX:
@@ -2463,7 +2526,13 @@ static T evaluateBinaryPointwise(BinaryPointwiseMode mode, T a, T b) {
     case BinaryPointwiseMode::REM:
       return applyRemainder(a, b);
     case BinaryPointwiseMode::ADD_SQUARE:
-      return a + b * b;
+      if constexpr (std::is_integral_v<T>) {
+        using U = WrappingUnsignedT<T>;
+        const U ub = static_cast<U>(b);
+        return static_cast<T>(static_cast<U>(a) + ub * ub);
+      } else {
+        return a + b * b;
+      }
     case BinaryPointwiseMode::RELU_BWD:
       return a > static_cast<T>(0) ? b : static_cast<T>(0);
     case BinaryPointwiseMode::GELU_BWD:
@@ -2569,8 +2638,14 @@ static constexpr DataTypeKernelEntry<BinaryPointwiseKernelFunc>
         {DataType::FLOAT16, &binaryPointwiseKernel<half>},
         {DataType::BFLOAT16, &binaryPointwiseKernel<nv_bfloat16>},
         {DataType::DOUBLE, &binaryPointwiseKernel<double>},
+        {DataType::INT8, &binaryPointwiseKernel<int8_t>},
+        {DataType::UINT8, &binaryPointwiseKernel<uint8_t>},
+        {DataType::INT16, &binaryPointwiseKernel<int16_t>},
+        {DataType::UINT16, &binaryPointwiseKernel<uint16_t>},
         {DataType::INT32, &binaryPointwiseKernel<int32_t>},
         {DataType::UINT32, &binaryPointwiseKernel<uint32_t>},
+        {DataType::INT64, &binaryPointwiseKernel<int64_t>},
+        {DataType::UINT64, &binaryPointwiseKernel<uint64_t>},
         {DataType::BOOL, &binaryPointwiseKernel<bool>},
 };
 
@@ -2600,11 +2675,14 @@ Status BinaryPointwiseNode::computeValidated() {
         "Unsupported data type and operation combination");
   }
 
-  if (dtype == DataType::INT32) {
-    TIR_RETURN_IF_ERROR(validateIntegerDivRemInputs<int32_t>(mode, *a, *b, *c));
-  } else if (dtype == DataType::UINT32) {
-    TIR_RETURN_IF_ERROR(
-        validateIntegerDivRemInputs<uint32_t>(mode, *a, *b, *c));
+  if (isNonBoolIntegerDataType(dtype)) {
+    TIR_RETURN_IF_ERROR(dispatchDataType(dtype, [&](auto tag) -> Status {
+      using T = typename decltype(tag)::Type;
+      if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
+        return validateIntegerDivRemInputs<T>(mode, *a, *b, *c);
+      }
+      return Status::Ok();
+    }));
   }
 
   kernelFunc(*a, *b, *c, mode);

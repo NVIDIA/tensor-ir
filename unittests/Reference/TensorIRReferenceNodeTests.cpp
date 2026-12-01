@@ -121,17 +121,13 @@ double roundToDataType(double value, DataType dtype) {
   case DataType::FLOAT32:
     return static_cast<double>(static_cast<float>(value));
   case DataType::FLOAT16:
-    return static_cast<double>(
-        __half2float(__float2half(static_cast<float>(value))));
+    return static_cast<double>(__half2float(__double2half(value)));
   case DataType::BFLOAT16:
-    return static_cast<double>(
-        static_cast<float>(nv_bfloat16(static_cast<float>(value))));
+    return static_cast<double>(static_cast<float>(nv_bfloat16(value)));
   case DataType::F8E4M3FN:
-    return static_cast<double>(
-        static_cast<float>(__nv_fp8_e4m3(static_cast<float>(value))));
+    return static_cast<double>(static_cast<float>(__nv_fp8_e4m3(value)));
   case DataType::F8E5M2:
-    return static_cast<double>(
-        static_cast<float>(__nv_fp8_e5m2(static_cast<float>(value))));
+    return static_cast<double>(static_cast<float>(__nv_fp8_e5m2(value)));
   case DataType::F4E2M1FN:
     ADD_FAILURE() << "Packed F4 is not supported by roundToDataType";
     return 0.0;
@@ -182,19 +178,16 @@ void writeValue(const std::shared_ptr<SimplifiedTensor> &tensor, int64_t idx,
     tensor->hostElement<float>(idx) = static_cast<float>(value);
     return;
   case DataType::FLOAT16:
-    tensor->hostElement<half>(idx) = __float2half(static_cast<float>(value));
+    tensor->hostElement<half>(idx) = __double2half(value);
     return;
   case DataType::BFLOAT16:
-    tensor->hostElement<nv_bfloat16>(idx) =
-        nv_bfloat16(static_cast<float>(value));
+    tensor->hostElement<nv_bfloat16>(idx) = nv_bfloat16(value);
     return;
   case DataType::F8E4M3FN:
-    tensor->hostElement<__nv_fp8_e4m3>(idx) =
-        __nv_fp8_e4m3(static_cast<float>(value));
+    tensor->hostElement<__nv_fp8_e4m3>(idx) = __nv_fp8_e4m3(value);
     return;
   case DataType::F8E5M2:
-    tensor->hostElement<__nv_fp8_e5m2>(idx) =
-        __nv_fp8_e5m2(static_cast<float>(value));
+    tensor->hostElement<__nv_fp8_e5m2>(idx) = __nv_fp8_e5m2(value);
     return;
   case DataType::F4E2M1FN:
     ADD_FAILURE() << "Packed F4 is not supported by writeValue";
@@ -519,11 +512,15 @@ getUnaryPointwiseInputValues(const UnaryPointwiseCase &testCase) {
   if (testCase.mode == UnaryPointwiseMode::RECIPROCAL) {
     return {-4.0, -1.0, 0.25, 2.0};
   }
-  if (testCase.dtype == DataType::INT32) {
+  if (testCase.dtype == DataType::INT32 || testCase.dtype == DataType::INT16 ||
+      testCase.dtype == DataType::INT64) {
     return {-3.0, -1.0, 2.0, 4.0};
   }
   if (testCase.dtype == DataType::INT8) {
     return {-8.0, -1.0, 2.0, 7.0};
+  }
+  if (isUnsignedIntegerDataType(testCase.dtype)) {
+    return {0.0, 1.0, 2.0, 7.0};
   }
   if (testCase.mode == UnaryPointwiseMode::RELU_FWD) {
     return {-2.25, -0.25, 0.0, 2.25};
@@ -538,12 +535,16 @@ std::string getBinaryPointwiseCaseName(
 
 std::vector<ConvertCase> makeSupportedConvertCases() {
   static constexpr DataType kTypes[] = {DataType::FLOAT32,  DataType::FLOAT16,
-                                        DataType::BFLOAT16, DataType::INT32,
-                                        DataType::F8E4M3FN, DataType::F8E5M2,
-                                        DataType::DOUBLE};
+                                        DataType::BFLOAT16, DataType::F8E4M3FN,
+                                        DataType::F8E5M2,   DataType::DOUBLE,
+                                        DataType::INT16,    DataType::INT32,
+                                        DataType::INT64,    DataType::BOOL};
   std::vector<ConvertCase> cases;
   for (DataType inputType : kTypes) {
     for (DataType outputType : kTypes) {
+      if (inputType == DataType::BOOL) {
+        continue;
+      }
       cases.push_back({inputType, outputType});
     }
   }
@@ -579,8 +580,11 @@ std::vector<UnaryPointwiseCase> makeSupportedUnaryPointwiseCases() {
       cases.push_back({dtype, mode});
     }
   }
-  cases.push_back({DataType::INT32, UnaryPointwiseMode::ABS});
-  cases.push_back({DataType::INT8, UnaryPointwiseMode::ABS});
+  for (DataType dtype :
+       {DataType::INT8, DataType::UINT8, DataType::INT16, DataType::UINT16,
+        DataType::INT32, DataType::UINT32, DataType::INT64, DataType::UINT64}) {
+    cases.push_back({dtype, UnaryPointwiseMode::ABS});
+  }
   cases.push_back({DataType::BOOL, UnaryPointwiseMode::BITWISE_NOT});
   return cases;
 }
@@ -881,10 +885,12 @@ TEST(SimplifiedTensorSizeTest, DetectsStorageOffsetOverflowWithoutAllocating) {
 }
 
 TEST(SimplifiedTensorTest, FillsAndComparesEveryDataTypeWithExplicitStrides) {
-  for (DataType dtype : {DataType::BOOL, DataType::FLOAT32, DataType::FLOAT16,
-                         DataType::BFLOAT16, DataType::F8E4M3FN,
-                         DataType::F8E5M2, DataType::DOUBLE, DataType::INT32,
-                         DataType::UINT32, DataType::INT8, DataType::UINT8}) {
+  for (DataType dtype :
+       {DataType::BOOL, DataType::FLOAT32, DataType::FLOAT16,
+        DataType::BFLOAT16, DataType::F8E4M3FN, DataType::F8E5M2,
+        DataType::DOUBLE, DataType::INT8, DataType::UINT8, DataType::INT16,
+        DataType::UINT16, DataType::INT32, DataType::UINT32, DataType::INT64,
+        DataType::UINT64}) {
     SCOPED_TRACE(getEnumName(dtype));
     auto tensor = makeTensor("tensor", {2, 3}, {7, 2}, dtype);
     auto golden = makeTensor("golden", {2, 3}, {7, 2}, dtype);
@@ -1140,6 +1146,59 @@ TEST(SimplifiedTensorFillRandomTest, Builds64BitBoundsWithoutOverflow) {
   auto i32 = makeTensor("i32", {8}, DataType::INT32);
   ASSERT_NE(i32, nullptr);
   EXPECT_FALSE(i32->fillRandom(3e9f, 4e9f, gen));
+
+  // Non-finite and inverted bounds are rejected for both float and int tensors.
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float inf = std::numeric_limits<float>::infinity();
+  auto f32 = makeTensor("f32", {8}, DataType::FLOAT32);
+  ASSERT_NE(f32, nullptr);
+  for (const auto &tensor : {i64, f32}) {
+    EXPECT_FALSE(tensor->fillRandom(nan, 1.0f, gen));
+    EXPECT_FALSE(tensor->fillRandom(0.0f, nan, gen));
+    EXPECT_FALSE(tensor->fillRandom(-inf, 1.0f, gen));
+    EXPECT_FALSE(tensor->fillRandom(0.0f, inf, gen));
+    EXPECT_FALSE(tensor->fillRandom(2.0f, 1.0f, gen));
+  }
+}
+
+TEST(SimplifiedTensorCheckRefTest, ReportsExact64BitIntegerMismatchError) {
+  auto expected = makeTensor("i64", {2}, DataType::INT64);
+  ASSERT_NE(expected, nullptr);
+  expected->hostElement<int64_t>(0) = int64_t{9007199254740992};
+  expected->hostElement<int64_t>(1) = int64_t{9007199254740993};
+
+  const int64_t actual[] = {int64_t{9007199254740992},
+                            int64_t{9007199254740992}};
+  StatusOr<TensorComparison> comparison =
+      expected->compareAgainst(actual, /*rtol=*/1e-2, /*atol=*/1e-2);
+  ASSERT_TRUE(comparison.ok()) << comparison.status().message();
+  EXPECT_EQ(comparison->numMismatches, 1);
+  EXPECT_EQ(comparison->maxAbsoluteError, 1.0);
+  EXPECT_GT(comparison->maxRelativeError, 0.0);
+}
+
+TEST(SimplifiedTensorJSONTest, PreservesFullWidth64BitIntegers) {
+  auto u64 = makeTensor("u64", {2}, DataType::UINT64);
+  ASSERT_NE(u64, nullptr);
+  u64->hostElement<uint64_t>(0) = uint64_t{1} << 63;
+  u64->hostElement<uint64_t>(1) = std::numeric_limits<uint64_t>::max();
+  llvm::json::Array u64Json = u64->getDataAsJSON(u64->hostPtr());
+  ASSERT_EQ(u64Json.size(), 2u);
+  EXPECT_EQ(u64Json[0].getAsUINT64(),
+            std::optional<uint64_t>(uint64_t{1} << 63));
+  EXPECT_EQ(u64Json[1].getAsUINT64(),
+            std::optional<uint64_t>(std::numeric_limits<uint64_t>::max()));
+
+  auto i64 = makeTensor("i64", {2}, DataType::INT64);
+  ASSERT_NE(i64, nullptr);
+  i64->hostElement<int64_t>(0) = std::numeric_limits<int64_t>::min();
+  i64->hostElement<int64_t>(1) = int64_t{9007199254740993};
+  llvm::json::Array i64Json = i64->getDataAsJSON(i64->hostPtr());
+  ASSERT_EQ(i64Json.size(), 2u);
+  EXPECT_EQ(i64Json[0].getAsInteger(),
+            std::optional<int64_t>(std::numeric_limits<int64_t>::min()));
+  EXPECT_EQ(i64Json[1].getAsInteger(),
+            std::optional<int64_t>(int64_t{9007199254740993}));
 }
 
 TEST(SimplifiedTensorFillRandomTest, SupportsFullF4RepresentableRange) {
@@ -1468,6 +1527,43 @@ TEST(ConvertNodeRoundingTest, ConvertsFloatingPointValuesToInt32TowardZero) {
   }
 }
 
+/// A double or a wide integer above a narrow-float midpoint rounds to the
+/// value `float` would round to that midpoint, so these conversions must round
+/// once from the source type.
+TEST(ConvertNodeRoundingTest, ConvertsWideSourcesToNarrowFloatsInOneRounding) {
+  struct NarrowingCase {
+    DataType inputType;
+    DataType outputType;
+    double input;
+    double expected;
+  };
+  const NarrowingCase cases[] = {
+      {DataType::DOUBLE, DataType::FLOAT16, 1.0 + 0x1p-11 + 0x1p-30,
+       1.0 + 0x1p-10},
+      {DataType::DOUBLE, DataType::BFLOAT16, 1.0 + 0x1p-8 + 0x1p-30,
+       1.0 + 0x1p-7},
+      {DataType::DOUBLE, DataType::F8E4M3FN, 1.0625 + 0x1p-30, 1.125},
+      {DataType::DOUBLE, DataType::F8E5M2, 1.125 + 0x1p-30, 1.25},
+      {DataType::UINT64, DataType::BFLOAT16, 0x1p32 + 0x1p24 + 1.0,
+       0x1p32 + 0x1p25},
+      {DataType::INT64, DataType::BFLOAT16, -(0x1p32 + 0x1p24 + 1.0),
+       -(0x1p32 + 0x1p25)},
+  };
+  for (const NarrowingCase &testCase : cases) {
+    SCOPED_TRACE(std::string(getEnumName(testCase.inputType)) + " -> " +
+                 getEnumName(testCase.outputType));
+    auto input = makeTensor("input", {1}, testCase.inputType);
+    auto output = makeTensor("output", {1}, testCase.outputType);
+    ASSERT_NE(input, nullptr);
+    ASSERT_NE(output, nullptr);
+    writeValue(input, 0, testCase.input);
+
+    Status status = ConvertNode(input, output).execute();
+    ASSERT_TRUE(status.ok()) << status.message();
+    EXPECT_EQ(testCase.expected, readValue(output, 0));
+  }
+}
+
 /// Generic ConvertNodeTest feeds non-zero floats that all collapse to `true` for
 /// BOOL inputs, so bool→* coverage lives only here (both polarities).
 TEST_P(BoolConvertNodeTest, ConvertsFalseToZeroAndTrueToOne) {
@@ -1492,15 +1588,68 @@ TEST_P(BoolConvertNodeTest, ConvertsFalseToZeroAndTrueToOne) {
   }
 }
 
-INSTANTIATE_TEST_SUITE_P(SupportedOutputTypes, BoolConvertNodeTest,
-                         ::testing::Values(DataType::BOOL, DataType::FLOAT32,
-                                           DataType::FLOAT16,
-                                           DataType::BFLOAT16,
-                                           DataType::F8E4M3FN, DataType::F8E5M2,
-                                           DataType::INT32, DataType::DOUBLE),
-                         [](const ::testing::TestParamInfo<DataType> &info) {
-                           return std::string(getEnumName(info.param));
-                         });
+INSTANTIATE_TEST_SUITE_P(
+    SupportedOutputTypes, BoolConvertNodeTest,
+    ::testing::Values(DataType::BOOL, DataType::FLOAT32, DataType::FLOAT16,
+                      DataType::BFLOAT16, DataType::F8E4M3FN, DataType::F8E5M2,
+                      DataType::DOUBLE, DataType::INT8, DataType::UINT8,
+                      DataType::INT16, DataType::UINT16, DataType::INT32,
+                      DataType::UINT32, DataType::INT64, DataType::UINT64),
+    [](const ::testing::TestParamInfo<DataType> &info) {
+      return std::string(getEnumName(info.param));
+    });
+
+TEST(ConvertNodeIntegerTest, ConvertsExact64BitAndUnsignedIntegers) {
+  auto i64 = makeTensor("i64", {2}, DataType::INT64);
+  auto u64 = makeTensor("u64", {2}, DataType::UINT64);
+  auto i16 = makeTensor("i16", {2}, DataType::INT16);
+  auto u16 = makeTensor("u16", {2}, DataType::UINT16);
+  auto f32 = makeTensor("f32", {2}, DataType::FLOAT32);
+  ASSERT_NE(i64, nullptr);
+  ASSERT_NE(u64, nullptr);
+  ASSERT_NE(i16, nullptr);
+  ASSERT_NE(u16, nullptr);
+  ASSERT_NE(f32, nullptr);
+
+  i16->hostElement<int16_t>(0) = -300;
+  i16->hostElement<int16_t>(1) = 1024;
+  ASSERT_TRUE(ConvertNode(i16, i64).execute().ok());
+  EXPECT_EQ(i64->hostElement<int64_t>(0), -300);
+  EXPECT_EQ(i64->hostElement<int64_t>(1), 1024);
+
+  u16->hostElement<uint16_t>(0) = 65535;
+  u16->hostElement<uint16_t>(1) = 42;
+  ASSERT_TRUE(ConvertNode(u16, u64).execute().ok());
+  EXPECT_EQ(u64->hostElement<uint64_t>(0), 65535u);
+  EXPECT_EQ(u64->hostElement<uint64_t>(1), 42u);
+
+  // Integer-to-integer conversion preserves exact 64-bit values beyond 2^53.
+  u64->hostElement<uint64_t>(0) = uint64_t{9007199254740993};
+  u64->hostElement<uint64_t>(1) = std::numeric_limits<uint64_t>::max();
+  ASSERT_TRUE(ConvertNode(u64, i64).execute().ok());
+  EXPECT_EQ(i64->hostElement<int64_t>(0), int64_t{9007199254740993});
+  EXPECT_EQ(i64->hostElement<int64_t>(1), -1);
+
+  // Out-of-range float-to-integer conversions fail cleanly instead of UB,
+  // including when a narrow float rounds 123.75 up to 128.0 for INT8.
+  auto i8 = makeTensor("i8", {2}, DataType::INT8);
+  auto fp8 = makeTensor("fp8", {2}, DataType::F8E5M2);
+  ASSERT_NE(i8, nullptr);
+  ASSERT_NE(fp8, nullptr);
+  writeValue(fp8, 0, 64.0);
+  writeValue(fp8, 1, -64.0);
+  ASSERT_TRUE(ConvertNode(fp8, i8).execute().ok());
+  EXPECT_EQ(i8->hostElement<int8_t>(0), 64);
+  EXPECT_EQ(i8->hostElement<int8_t>(1), -64);
+  writeValue(fp8, 0, 123.75);
+  EXPECT_FALSE(ConvertNode(fp8, i8).execute().ok());
+
+  f32->hostElement<float>(0) = -2.0f;
+  f32->hostElement<float>(1) = 1.0f;
+  EXPECT_FALSE(ConvertNode(f32, u16).execute().ok());
+  f32->hostElement<float>(0) = 1e25f;
+  EXPECT_FALSE(ConvertNode(f32, i64).execute().ok());
+}
 
 TEST_P(ConvertNodeTest, ConvertsSupportedTypes) {
   const ConvertCase &testCase = GetParam();
@@ -2228,6 +2377,76 @@ TEST(BinaryPointwiseNodeTest, RejectsInt32DivRemMinValueByNegativeOne) {
   }
 }
 
+TEST(BinaryPointwiseNodeTest, ComputesExact64BitAnd16BitIntegerArithmetic) {
+  auto i64A = makeTensor("i64A", {2}, DataType::INT64);
+  auto i64B = makeTensor("i64B", {2}, DataType::INT64);
+  auto i64Out = makeTensor("i64Out", {2}, DataType::INT64);
+  ASSERT_NE(i64A, nullptr);
+  ASSERT_NE(i64B, nullptr);
+  ASSERT_NE(i64Out, nullptr);
+
+  // Exact arithmetic above 2^53 and two's complement wrapping at INT64_MAX.
+  i64A->hostElement<int64_t>(0) = int64_t{9007199254740992};
+  i64B->hostElement<int64_t>(0) = 1;
+  i64A->hostElement<int64_t>(1) = std::numeric_limits<int64_t>::max();
+  i64B->hostElement<int64_t>(1) = 1;
+  ASSERT_TRUE(BinaryPointwiseNode(i64A, i64B, i64Out, BinaryPointwiseMode::ADD)
+                  .execute()
+                  .ok());
+  EXPECT_EQ(i64Out->hostElement<int64_t>(0), int64_t{9007199254740993});
+  EXPECT_EQ(i64Out->hostElement<int64_t>(1),
+            std::numeric_limits<int64_t>::min());
+
+  // INT64_MIN / -1 is rejected before trapping.
+  i64A->hostElement<int64_t>(0) = std::numeric_limits<int64_t>::min();
+  i64B->hostElement<int64_t>(0) = -1;
+  Status status =
+      BinaryPointwiseNode(i64A, i64B, i64Out, BinaryPointwiseMode::DIV)
+          .execute();
+  EXPECT_FALSE(status.ok());
+  EXPECT_NE(status.message().find("INT64_MIN / -1"), std::string::npos);
+
+  // Unary ABS wraps INT64_MIN without signed overflow UB.
+  ASSERT_TRUE(
+      UnaryPointwiseNode(i64A, i64Out, UnaryPointwiseMode::ABS).execute().ok());
+  EXPECT_EQ(i64Out->hostElement<int64_t>(0),
+            std::numeric_limits<int64_t>::min());
+
+  auto u16A = makeTensor("u16A", {2}, DataType::UINT16);
+  auto u16B = makeTensor("u16B", {2}, DataType::UINT16);
+  auto u16Out = makeTensor("u16Out", {2}, DataType::UINT16);
+  ASSERT_NE(u16A, nullptr);
+  ASSERT_NE(u16B, nullptr);
+  ASSERT_NE(u16Out, nullptr);
+  u16A->hostElement<uint16_t>(0) = 65535;
+  u16B->hostElement<uint16_t>(0) = 2;
+  u16A->hostElement<uint16_t>(1) = 50000;
+  u16B->hostElement<uint16_t>(1) = 20000;
+  ASSERT_TRUE(BinaryPointwiseNode(u16A, u16B, u16Out, BinaryPointwiseMode::DIV)
+                  .execute()
+                  .ok());
+  EXPECT_EQ(u16Out->hostElement<uint16_t>(0), 32767u);
+  EXPECT_EQ(u16Out->hostElement<uint16_t>(1), 2u);
+
+  // Narrow unsigned products wrap without signed int promotion overflow.
+  u16A->hostElement<uint16_t>(0) = 65535;
+  u16B->hostElement<uint16_t>(0) = 65535;
+  u16A->hostElement<uint16_t>(1) = 65535;
+  u16B->hostElement<uint16_t>(1) = 2;
+  ASSERT_TRUE(BinaryPointwiseNode(u16A, u16B, u16Out, BinaryPointwiseMode::MUL)
+                  .execute()
+                  .ok());
+  EXPECT_EQ(u16Out->hostElement<uint16_t>(0), 1u);
+  EXPECT_EQ(u16Out->hostElement<uint16_t>(1), 65534u);
+
+  ASSERT_TRUE(
+      BinaryPointwiseNode(u16A, u16B, u16Out, BinaryPointwiseMode::ADD_SQUARE)
+          .execute()
+          .ok());
+  EXPECT_EQ(u16Out->hostElement<uint16_t>(0), 0u);
+  EXPECT_EQ(u16Out->hostElement<uint16_t>(1), 3u);
+}
+
 TEST(CompareNodeTest, HandlesInt32Predicates) {
   auto lhs = makeTensor("lhs", {2, 3}, DataType::INT32);
   auto rhs = makeTensor("rhs", {2, 3}, DataType::INT32);
@@ -2586,12 +2805,22 @@ TEST(SliceNodeValidationTest, RejectsOutOfBoundsDynamicStart) {
     EXPECT_EQ(status.code(), mlir::nv_tensor_ir::StatusCode::kInvalidArgument);
     EXPECT_NE(status.message().find("out of bounds"), std::string::npos);
   }
-  // A dynamic start needs its tensor.
+  // A dynamic start needs its tensor and an integer element type.
   EXPECT_FALSE(SliceNode(input, output,
                          /*starts=*/{0, mlir::ShapedType::kDynamic},
                          /*limits=*/{4, 2}, /*sliceStrides=*/{1, 1})
                    .validate()
                    .ok());
+  for (DataType badType : {DataType::FLOAT32, DataType::BOOL}) {
+    auto badStart = makeTensor("badStart", {1}, badType);
+    ASSERT_NE(badStart, nullptr);
+    EXPECT_FALSE(SliceNode(input, output,
+                           /*starts=*/{0, mlir::ShapedType::kDynamic},
+                           /*limits=*/{4, 2}, /*sliceStrides=*/{1, 1},
+                           /*dynamicStarts=*/{badStart})
+                     .validate()
+                     .ok());
+  }
 }
 
 TEST(SliceNodeValidationTest, RejectsHugeDynamicStartWithoutOverflow) {
@@ -2620,6 +2849,19 @@ TEST(SliceNodeValidationTest, RejectsHugeDynamicStartWithoutOverflow) {
                .execute();
   ASSERT_TRUE(status.ok()) << status.message();
   expectFloatData(output, {3.0f, 4.0f});
+
+  // Unsigned 64-bit dynamic starts past INT64_MAX report their unsigned value.
+  auto u64Start = makeTensor("u64Start", {1}, DataType::UINT64);
+  ASSERT_NE(u64Start, nullptr);
+  u64Start->hostElement<uint64_t>(0) = std::numeric_limits<uint64_t>::max();
+  status = SliceNode(input, output, /*starts=*/{mlir::ShapedType::kDynamic},
+                     /*limits=*/{2}, /*sliceStrides=*/{1},
+                     /*dynamicStarts=*/{u64Start})
+               .execute();
+  EXPECT_EQ(status.code(), mlir::nv_tensor_ir::StatusCode::kInvalidArgument);
+  EXPECT_NE(status.message().find(
+                std::to_string(std::numeric_limits<uint64_t>::max())),
+            std::string::npos);
 }
 
 TEST(SliceNodeValidationTest, RejectsUnallocatedDynamicStart) {
@@ -2677,10 +2919,29 @@ TEST(ConstantNodeTest, KeepsInt64ConstantsExact) {
   EXPECT_EQ(unsignedOutput->hostElement<uint64_t>(0),
             std::numeric_limits<uint64_t>::max());
 
-  // A value that does not fit the element type is rejected.
+  // A value that does not fit the element type is rejected during validation.
   auto narrow = makeTensor("narrow", {1}, DataType::INT8);
   ASSERT_NE(narrow, nullptr);
-  EXPECT_FALSE(ConstantNode(narrow, llvm::APInt(64, 300)).execute().ok());
+  EXPECT_FALSE(ConstantNode(narrow, llvm::APInt(64, 300)).validate().ok());
+
+  // Exact APInt constants are rejected for non-integer tensors without writing
+  // to the output buffer.
+  auto f32 = makeTensor("f32", {1}, DataType::FLOAT32);
+  auto boolean = makeTensor("bool", {1}, DataType::BOOL);
+  ASSERT_NE(f32, nullptr);
+  ASSERT_NE(boolean, nullptr);
+  f32->hostElement<float>(0) = 7.5f;
+  EXPECT_FALSE(ConstantNode(f32, llvm::APInt(64, 42)).execute().ok());
+  EXPECT_EQ(f32->hostElement<float>(0), 7.5f);
+  EXPECT_FALSE(ConstantNode(boolean, llvm::APInt(1, 1)).validate().ok());
+
+  // Truncation toward zero is symmetric at both ends of narrow integer types.
+  ASSERT_TRUE(ConstantNode(narrow, 127.9).execute().ok());
+  EXPECT_EQ(narrow->hostElement<int8_t>(0), 127);
+  ASSERT_TRUE(ConstantNode(narrow, -128.9).execute().ok());
+  EXPECT_EQ(narrow->hostElement<int8_t>(0), -128);
+  EXPECT_FALSE(ConstantNode(narrow, 128.0).validate().ok());
+  EXPECT_FALSE(ConstantNode(narrow, -129.0).validate().ok());
 }
 
 TEST(ReferenceGraphTest, KeepsInt64ConstantsExact) {
@@ -2728,6 +2989,22 @@ TEST(ToIndexNodeTest, ConvertsTheElementByValue) {
     ASSERT_TRUE(status.ok()) << status.message();
     EXPECT_EQ(output->hostElement<int64_t>(0), test.expected);
   }
+
+  // Rank-0 and 64-bit integer tensors convert by value, preserving 64-bit
+  // two's complement bit patterns for UINT64.
+  auto rankZero = makeTensor("rankZero", {}, DataType::INT64);
+  auto u64Input = makeTensor("u64Input", {1}, DataType::UINT64);
+  auto output = makeTensor("output", {1}, DataType::INT64);
+  ASSERT_NE(rankZero, nullptr);
+  ASSERT_NE(u64Input, nullptr);
+  ASSERT_NE(output, nullptr);
+  rankZero->hostElement<int64_t>(0) = int64_t{-9007199254740993};
+  ASSERT_TRUE(ToIndexNode(rankZero, output).execute().ok());
+  EXPECT_EQ(output->hostElement<int64_t>(0), int64_t{-9007199254740993});
+
+  u64Input->hostElement<uint64_t>(0) = std::numeric_limits<uint64_t>::max();
+  ASSERT_TRUE(ToIndexNode(u64Input, output).execute().ok());
+  EXPECT_EQ(output->hostElement<int64_t>(0), -1);
 }
 
 // The reference builds to_index for every integer width the op accepts,
@@ -2762,12 +3039,23 @@ TEST(ReferenceGraphTest, BuildsToIndexOf16BitIntegers) {
   expectFloatData(graph.getOutputTensors()[1], {20.0f, 21.0f, 22.0f, 23.0f});
 }
 
-TEST(ToIndexNodeTest, RejectsMultipleElements) {
+TEST(ToIndexNodeTest, RejectsMultipleElementsAndNonIntegerTypes) {
   auto input = makeTensor("input", {2}, DataType::INT32);
   auto output = makeTensor("output", {1}, DataType::INT64);
   ASSERT_NE(input, nullptr);
   ASSERT_NE(output, nullptr);
   EXPECT_FALSE(ToIndexNode(input, output).validate().ok());
+
+  for (DataType badInput : {DataType::FLOAT32, DataType::BOOL}) {
+    auto nonInt = makeTensor("nonInt", {1}, badInput);
+    ASSERT_NE(nonInt, nullptr);
+    EXPECT_FALSE(ToIndexNode(nonInt, output).validate().ok());
+  }
+  auto validInput = makeTensor("validInput", {1}, DataType::INT32);
+  auto badOutput = makeTensor("badOutput", {1}, DataType::INT32);
+  ASSERT_NE(validInput, nullptr);
+  ASSERT_NE(badOutput, nullptr);
+  EXPECT_FALSE(ToIndexNode(validInput, badOutput).validate().ok());
 }
 
 TEST(UpdateSliceNodeTest, ClampsStartsSoThatTheWindowFits) {
@@ -2805,6 +3093,68 @@ TEST(UpdateSliceNodeTest, ClampsStartsSoThatTheWindowFits) {
     }
     expectFloatData(output, expected);
   }
+
+  // Signed and unsigned 64-bit dynamic starts clamp at the extremes without
+  // wrapping huge UINT64 values negative.
+  auto dest = makeTensor("dest", {4, 3});
+  auto update = makeTensor("update", {2, 3});
+  auto i64Start = makeTensor("i64Start", {1}, DataType::INT64);
+  auto u64Start = makeTensor("u64Start", {1}, DataType::UINT64);
+  auto output = makeTensor("output", {4, 3});
+  ASSERT_NE(dest, nullptr);
+  ASSERT_NE(update, nullptr);
+  ASSERT_NE(i64Start, nullptr);
+  ASSERT_NE(u64Start, nullptr);
+  ASSERT_NE(output, nullptr);
+  fillContiguous(dest, 0.0f);
+  fillContiguous(update, 100.0f);
+
+  i64Start->hostElement<int64_t>(0) = std::numeric_limits<int64_t>::min();
+  ASSERT_TRUE(UpdateSliceNode(dest, update, output,
+                              /*starts=*/{mlir::ShapedType::kDynamic, 0},
+                              /*dynamicStarts=*/{i64Start})
+                  .execute()
+                  .ok());
+  expectFloatData(output, {100, 101, 102, 103, 104, 105, 6, 7, 8, 9, 10, 11});
+
+  i64Start->hostElement<int64_t>(0) = std::numeric_limits<int64_t>::max();
+  ASSERT_TRUE(UpdateSliceNode(dest, update, output,
+                              /*starts=*/{mlir::ShapedType::kDynamic, 0},
+                              /*dynamicStarts=*/{i64Start})
+                  .execute()
+                  .ok());
+  expectFloatData(output, {0, 1, 2, 3, 4, 5, 100, 101, 102, 103, 104, 105});
+
+  for (uint64_t highUnsigned :
+       {uint64_t{1} << 63, std::numeric_limits<uint64_t>::max()}) {
+    SCOPED_TRACE(highUnsigned);
+    u64Start->hostElement<uint64_t>(0) = highUnsigned;
+    ASSERT_TRUE(UpdateSliceNode(dest, update, output,
+                                /*starts=*/{mlir::ShapedType::kDynamic, 0},
+                                /*dynamicStarts=*/{u64Start})
+                    .execute()
+                    .ok());
+    expectFloatData(output, {0, 1, 2, 3, 4, 5, 100, 101, 102, 103, 104, 105});
+  }
+
+  // Rank-0 and out-of-bounds static starts clamp to fit.
+  auto rankZeroDest = makeTensor("rankZeroDest", {});
+  auto rankZeroUpdate = makeTensor("rankZeroUpdate", {});
+  auto rankZeroOut = makeTensor("rankZeroOut", {});
+  ASSERT_NE(rankZeroDest, nullptr);
+  ASSERT_NE(rankZeroUpdate, nullptr);
+  ASSERT_NE(rankZeroOut, nullptr);
+  rankZeroDest->hostElement<float>(0) = 1.0f;
+  rankZeroUpdate->hostElement<float>(0) = 9.0f;
+  ASSERT_TRUE(
+      UpdateSliceNode(rankZeroDest, rankZeroUpdate, rankZeroOut, /*starts=*/{})
+          .execute()
+          .ok());
+  EXPECT_EQ(rankZeroOut->hostElement<float>(0), 9.0f);
+
+  ASSERT_TRUE(
+      UpdateSliceNode(dest, update, output, /*starts=*/{10, 0}).execute().ok());
+  expectFloatData(output, {0, 1, 2, 3, 4, 5, 100, 101, 102, 103, 104, 105});
 }
 
 TEST(UpdateSliceNodeValidationTest, RejectsAnUpdateLargerThanTheDest) {
@@ -2814,10 +3164,44 @@ TEST(UpdateSliceNodeValidationTest, RejectsAnUpdateLargerThanTheDest) {
   ASSERT_NE(dest, nullptr);
   ASSERT_NE(update, nullptr);
   ASSERT_NE(output, nullptr);
-  EXPECT_FALSE(UpdateSliceNode(dest, update, output, /*starts=*/{0, 0},
-                               /*dynamicStarts=*/{})
+  EXPECT_FALSE(
+      UpdateSliceNode(dest, update, output, /*starts=*/{0, 0}).validate().ok());
+}
+
+TEST(UpdateSliceNodeValidationTest,
+     RejectsNegativeStaticStartsAndInvalidDynamicStarts) {
+  auto dest = makeTensor("dest", {4, 3});
+  auto update = makeTensor("update", {1, 3});
+  auto output = makeTensor("output", {4, 3});
+  ASSERT_NE(dest, nullptr);
+  ASSERT_NE(update, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  EXPECT_FALSE(UpdateSliceNode(dest, update, output, /*starts=*/{-1, 0})
                    .validate()
                    .ok());
+  EXPECT_FALSE(UpdateSliceNode(dest, update, output,
+                               /*starts=*/{mlir::ShapedType::kDynamic, 0})
+                   .validate()
+                   .ok());
+
+  auto twoElements = makeTensor("twoElements", {2}, DataType::INT32);
+  ASSERT_NE(twoElements, nullptr);
+  EXPECT_FALSE(UpdateSliceNode(dest, update, output,
+                               /*starts=*/{mlir::ShapedType::kDynamic, 0},
+                               /*dynamicStarts=*/{twoElements})
+                   .validate()
+                   .ok());
+
+  for (DataType badType : {DataType::FLOAT32, DataType::BOOL}) {
+    auto badStart = makeTensor("badStart", {1}, badType);
+    ASSERT_NE(badStart, nullptr);
+    EXPECT_FALSE(UpdateSliceNode(dest, update, output,
+                                 /*starts=*/{mlir::ShapedType::kDynamic, 0},
+                                 /*dynamicStarts=*/{badStart})
+                     .validate()
+                     .ok());
+  }
 }
 
 TEST(UpdateSliceNodeValidationTest, RejectsUnallocatedDynamicStart) {
@@ -2875,6 +3259,62 @@ TEST(ReferenceGraphTest, WritesUpdateSliceAtIndexArgument) {
   ASSERT_TRUE(status.ok()) << status.message();
   expectFloatData(graph.getOutputTensors().front(),
                   {0, 1, 2, 3, 4, 5, 6, 7, 8, 100, 101, 102});
+}
+
+TEST(ReferenceGraphTest, WritesUpdateSliceThroughToIndexAndStridedStorage) {
+  const char *source = R"MLIR(
+    nv_tensor_ir.graph @strided_update_slice(
+        %dest: tensor<3x3xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [7, 2]>},
+        %update: tensor<2x2xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [5, 2]>},
+        %row: tensor<si32>,
+        %col: tensor<1xui16>
+    ) -> (tensor<3x3xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 4]>}) {
+      %r = to_index %row : tensor<si32>
+      %c = to_index %col : tensor<1xui16>
+      %out = update_slice %dest, %update starts = [%r, %c]
+          : tensor<3x3xf32>, tensor<2x2xf32> -> tensor<3x3xf32>
+      results %out : tensor<3x3xf32>
+    }
+  )MLIR";
+  mlir::MLIRContext context;
+  context.getOrLoadDialect<mlir::nv_tensor_ir::TensorIRDialect>();
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(source, &context);
+  ASSERT_TRUE(module);
+  ReferenceGraph graph;
+  Status status = graph.buildFromMLIR(*module);
+  ASSERT_TRUE(status.ok()) << status.message();
+  ASSERT_EQ(graph.getInputTensors().size(), 4u);
+  auto dest = graph.getInputTensors()[0];
+  auto update = graph.getInputTensors()[1];
+  auto row = graph.getInputTensors()[2];
+  auto col = graph.getInputTensors()[3];
+  auto output = graph.getOutputTensors().front();
+  ASSERT_EQ(output->getSizeInBytes(),
+            std::optional<size_t>(11 * sizeof(float)));
+  std::fill_n(hostDataFloat(output), 11, -7.0f);
+
+  for (int64_t r = 0; r < 3; ++r) {
+    for (int64_t c = 0; c < 3; ++c) {
+      dest->hostElement<float>({r, c}) = static_cast<float>(r * 10 + c);
+    }
+  }
+  for (int64_t r = 0; r < 2; ++r) {
+    for (int64_t c = 0; c < 2; ++c) {
+      update->hostElement<float>({r, c}) = static_cast<float>(100 + r * 2 + c);
+    }
+  }
+  // Negative signed row clamps to 0; large unsigned col clamps to 3 - 2 = 1.
+  row->hostElement<int32_t>(0) = -4;
+  col->hostElement<uint16_t>(0) = 99;
+  status = graph.execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  const float expectedLogical[] = {0, 100, 101, 10, 102, 103, 20, 21, 22};
+  for (int64_t i = 0; i < 9; ++i) {
+    EXPECT_EQ(output->hostElement<float>(i), expectedLogical[i]) << "idx " << i;
+  }
+  // Padding slots at storage offsets 3 and 7 remain untouched.
+  EXPECT_EQ(hostDataFloat(output)[3], -7.0f);
+  EXPECT_EQ(hostDataFloat(output)[7], -7.0f);
 }
 
 TEST(ReferenceGraphTest, SlicesPaddedStorageWithNonUnitSteps) {
@@ -3087,8 +3527,9 @@ TEST(ReduceNodeTest, SupportsEveryNumericReferenceDataType) {
   const DataType dataTypes[] = {
       DataType::FLOAT32,  DataType::FLOAT16, DataType::BFLOAT16,
       DataType::F8E4M3FN, DataType::F8E5M2,  DataType::DOUBLE,
-      DataType::INT32,    DataType::UINT32,  DataType::INT8,
-      DataType::UINT8,
+      DataType::INT8,     DataType::UINT8,   DataType::INT16,
+      DataType::UINT16,   DataType::INT32,   DataType::UINT32,
+      DataType::INT64,    DataType::UINT64,
   };
 
   for (DataType dtype : dataTypes) {

@@ -373,6 +373,11 @@ void nv_tensor_ir::detail::populateShapeRelations(
             modelAssumeShape(builder, assume);
             return true;
           })
+          .Case([&](UpdateSliceOp updateSlice) {
+            equateShapes(builder, updateSlice, updateSlice.getDest(),
+                         updateSlice.getResult());
+            return true;
+          })
           .Case([&](ConcatenateOp concat) {
             modelConcatenate(builder, concat);
             return true;

@@ -11,8 +11,8 @@
 #include "llvm/ADT/APInt.h"
 
 #include <memory>
-#include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace mlir::nv_tensor_ir::reference {
@@ -83,7 +83,7 @@ public:
   ConstantNode(std::shared_ptr<SimplifiedTensor> output, double literalValue,
                const std::string &mlirOp = "")
       : Node("constant", mlirOp), outputTensor(std::move(output)),
-        scalarValue(literalValue) {}
+        literal(literalValue) {}
 
   /// Construct a ConstantNode for an integer tensor from an exact integer,
   /// which a double cannot hold beyond 53 bits.
@@ -94,7 +94,7 @@ public:
   ConstantNode(std::shared_ptr<SimplifiedTensor> output,
                llvm::APInt literalValue, const std::string &mlirOp = "")
       : Node("constant", mlirOp), outputTensor(std::move(output)),
-        scalarValue(0.0), integerValue(std::move(literalValue)) {}
+        literal(std::move(literalValue)) {}
 
   Status validate() const override;
 
@@ -102,8 +102,7 @@ private:
   Status computeValidated() override;
 
   std::shared_ptr<SimplifiedTensor> outputTensor;
-  double scalarValue;
-  std::optional<llvm::APInt> integerValue;
+  std::variant<double, llvm::APInt> literal;
 };
 
 // ============================================================================
@@ -329,12 +328,12 @@ public:
   ///        `dynamicStarts`
   /// \param dynamicStarts One-element integer tensors holding the values of
   ///        the dynamic starts, in dimension order
-  UpdateSliceNode(std::shared_ptr<SimplifiedTensor> dest,
-                  std::shared_ptr<SimplifiedTensor> update,
-                  std::shared_ptr<SimplifiedTensor> output,
-                  std::vector<int64_t> starts,
-                  std::vector<std::shared_ptr<SimplifiedTensor>> dynamicStarts,
-                  const std::string &mlirOp = "")
+  UpdateSliceNode(
+      std::shared_ptr<SimplifiedTensor> dest,
+      std::shared_ptr<SimplifiedTensor> update,
+      std::shared_ptr<SimplifiedTensor> output, std::vector<int64_t> starts,
+      std::vector<std::shared_ptr<SimplifiedTensor>> dynamicStarts = {},
+      const std::string &mlirOp = "")
       : Node("update_slice", mlirOp), dest(std::move(dest)),
         update(std::move(update)), output(std::move(output)),
         starts(std::move(starts)), dynamicStarts(std::move(dynamicStarts)) {}

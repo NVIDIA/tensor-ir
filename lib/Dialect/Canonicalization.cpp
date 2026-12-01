@@ -3,6 +3,7 @@
 
 #include "tensor_ir/Dialect/TensorIR.h"
 
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/PatternMatch.h"
 
 #include "llvm/ADT/APFloat.h"
@@ -530,6 +531,109 @@ void ConcatenateOp::getCanonicalizationPatterns(RewritePatternSet &results,
               MergeAdjacentConcatenatedSlices>(context);
 }
 
+static bool isSingleElementIntTensor(Type type) {
+  auto tensorType = dyn_cast<RankedTensorType>(type);
+  if (!tensorType || !isTensorType(tensorType)) {
+    return false;
+  }
+  auto intType = dyn_cast<IntegerType>(tensorType.getElementType());
+  if (!intType || intType.getWidth() == 1) {
+    return false;
+  }
+  return llvm::all_of(tensorType.getShape(),
+                      [](int64_t extent) { return extent == 1; });
+}
+
+namespace {
+struct FoldToIndexProducer : OpRewritePattern<ToIndexOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(ToIndexOp op,
+                                PatternRewriter &rewriter) const override;
+};
+} // namespace
+
+LogicalResult
+FoldToIndexProducer::matchAndRewrite(ToIndexOp op,
+                                     PatternRewriter &rewriter) const {
+  Value src = op.getSrc();
+  if (auto reshape = src.getDefiningOp<ReshapeOp>()) {
+    Value input = reshape.getInput();
+    if (isSingleElementIntTensor(input.getType())) {
+      rewriter.replaceOpWithNewOp<ToIndexOp>(op, op.getType(), input);
+      return success();
+    }
+  }
+  if (auto transpose = src.getDefiningOp<TransposeOp>()) {
+    Value input = transpose.getInput();
+    if (isSingleElementIntTensor(input.getType())) {
+      rewriter.replaceOpWithNewOp<ToIndexOp>(op, op.getType(), input);
+      return success();
+    }
+  }
+  if (auto convert = src.getDefiningOp<ConvertOp>()) {
+    Value input = convert.getInput();
+    if (isSingleElementIntTensor(input.getType()) &&
+        isLosslessConvert(input, convert.getResult())) {
+      rewriter.replaceOpWithNewOp<ToIndexOp>(op, op.getType(), input);
+      return success();
+    }
+  }
+  return failure();
+}
+
+void ToIndexOp::getCanonicalizationPatterns(RewritePatternSet &results,
+                                            MLIRContext *context) {
+  results.add<FoldToIndexProducer>(context);
+}
+
+namespace {
+struct ClampAndFoldUpdateSliceStarts : OpRewritePattern<UpdateSliceOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(UpdateSliceOp op,
+                                PatternRewriter &rewriter) const override;
+};
+} // namespace
+
+LogicalResult ClampAndFoldUpdateSliceStarts::matchAndRewrite(
+    UpdateSliceOp op, PatternRewriter &rewriter) const {
+  RankedTensorType destType = op.getDest().getType();
+  RankedTensorType updateType = op.getUpdate().getType();
+  SmallVector<OpFoldResult> mixedStarts = op.getMixedStarts();
+  bool changed = false;
+  for (int64_t dim = 0, rank = destType.getRank(); dim < rank; ++dim) {
+    std::optional<int64_t> constant = getConstantIntValue(mixedStarts[dim]);
+    if (!constant) {
+      continue;
+    }
+    int64_t clamped = std::max<int64_t>(0, *constant);
+    int64_t extent = destType.getDimSize(dim);
+    int64_t window = updateType.getDimSize(dim);
+    if (!ShapedType::isDynamic(extent) && !ShapedType::isDynamic(window)) {
+      if (window > extent) {
+        return failure();
+      }
+      clamped = std::min<int64_t>(clamped, extent - window);
+    }
+    if (isa<Value>(mixedStarts[dim]) || clamped != *constant) {
+      mixedStarts[dim] = rewriter.getIndexAttr(clamped);
+      changed = true;
+    }
+  }
+  if (!changed) {
+    return rewriter.notifyMatchFailure(op, "starts are already canonical");
+  }
+  rewriter.replaceOpWithNewOp<UpdateSliceOp>(op, op.getDest(), op.getUpdate(),
+                                             mixedStarts);
+  return success();
+}
+
+void UpdateSliceOp::getCanonicalizationPatterns(RewritePatternSet &results,
+                                                MLIRContext *context) {
+  results.add<ClampAndFoldUpdateSliceStarts>(context);
+}
+
 OpFoldResult ConstantOp::fold(FoldAdaptor) { return getValueAttr(); }
 
 OpFoldResult ShapeCastOp::fold(FoldAdaptor) {
@@ -596,6 +700,23 @@ OpFoldResult SliceOp::fold(FoldAdaptor) {
     return {};
   }
   return getInput();
+}
+
+OpFoldResult UpdateSliceOp::fold(FoldAdaptor) {
+  Value dest = getOperation()->getOperand(0);
+  Value update = getOperation()->getOperand(1);
+  auto destType = dyn_cast<RankedTensorType>(dest.getType());
+  auto updateType = dyn_cast<RankedTensorType>(update.getType());
+  if (!destType || !updateType || destType != getType()) {
+    return {};
+  }
+  if (dest == update || llvm::is_contained(updateType.getShape(), 0)) {
+    return dest;
+  }
+  if (destType.hasStaticShape() && updateType == destType) {
+    return update;
+  }
+  return {};
 }
 
 OpFoldResult ConcatenateOp::fold(FoldAdaptor) {

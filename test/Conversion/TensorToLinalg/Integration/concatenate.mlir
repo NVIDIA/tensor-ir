@@ -45,6 +45,14 @@ func.func @empty_payload(%a: tensor<0x?xf32>, %b: tensor<0x?xf32>) -> tensor<0x?
   return %r : tensor<0x?xf32>
 }
 
+func.func @write_window(%dest: tensor<?x3xf32>, %update: tensor<2x?xf32>,
+                        %row: tensor<si32>, %col: index) -> tensor<?x3xf32> {
+  %r = nv_tensor_ir.to_index %row : tensor<si32>
+  %out = nv_tensor_ir.update_slice %dest, %update starts = [%r, %col]
+      : tensor<?x3xf32>, tensor<2x?xf32> -> tensor<?x3xf32>
+  return %out : tensor<?x3xf32>
+}
+
 func.func @main() {
   %a = arith.constant dense<[[1.0, 2.0]]> : tensor<1x2xf32>
   %b = arith.constant dense<[[3.0, 4.0], [5.0, 6.0]]> : tensor<2x2xf32>
@@ -109,5 +117,46 @@ func.func @main() {
   %ok1 = arith.cmpf oeq, %v1, %e1 : f64
   cf.assert %ok0, "concatenation preserves ui32 maximum"
   cf.assert %ok1, "concatenation preserves ui32 high bit"
+
+  // Clamped dynamic update_slice writes in-bounds, negative, and past-end
+  // starts, and preserves dest when the update window is empty.
+  %dest_base = arith.constant dense<[[1.0, 2.0, 3.0],
+                                     [4.0, 5.0, 6.0],
+                                     [7.0, 8.0, 9.0],
+                                     [10.0, 11.0, 12.0]]> : tensor<4x3xf32>
+  %upd_win = arith.constant dense<[[100.0, 101.0],
+                                   [102.0, 103.0]]> : tensor<2x2xf32>
+  %dest_dyn = tensor.cast %dest_base : tensor<4x3xf32> to tensor<?x3xf32>
+  %upd_dyn = tensor.cast %upd_win : tensor<2x2xf32> to tensor<2x?xf32>
+  %neg_row = nv_tensor_ir.constant dense<-5> : tensor<si32>
+  %high_col = arith.constant 9 : index
+  %written = func.call @write_window(%dest_dyn, %upd_dyn, %neg_row, %high_col)
+      : (tensor<?x3xf32>, tensor<2x?xf32>, tensor<si32>, index) -> tensor<?x3xf32>
+  %written_view = tensor.cast %written : tensor<?x3xf32> to tensor<?x?xf32>
+  %expected_written = arith.constant dense<[[1.0, 100.0, 101.0],
+                                            [4.0, 102.0, 103.0],
+                                            [7.0, 8.0, 9.0],
+                                            [10.0, 11.0, 12.0]]> : tensor<4x3xf32>
+  %expected_written_ref = tensor.cast %expected_written : tensor<4x3xf32> to tensor<?x?xf32>
+  func.call @check(%written_view, %expected_written_ref) : (tensor<?x?xf32>, tensor<?x?xf32>) -> ()
+
+  %high_row = nv_tensor_ir.constant dense<12> : tensor<si32>
+  %neg_col = arith.constant -2 : index
+  %written_end = func.call @write_window(%dest_dyn, %upd_dyn, %high_row, %neg_col)
+      : (tensor<?x3xf32>, tensor<2x?xf32>, tensor<si32>, index) -> tensor<?x3xf32>
+  %written_end_view = tensor.cast %written_end : tensor<?x3xf32> to tensor<?x?xf32>
+  %expected_end = arith.constant dense<[[1.0, 2.0, 3.0],
+                                        [4.0, 5.0, 6.0],
+                                        [100.0, 101.0, 9.0],
+                                        [102.0, 103.0, 12.0]]> : tensor<4x3xf32>
+  %expected_end_ref = tensor.cast %expected_end : tensor<4x3xf32> to tensor<?x?xf32>
+  func.call @check(%written_end_view, %expected_end_ref) : (tensor<?x?xf32>, tensor<?x?xf32>) -> ()
+
+  %empty_win = arith.constant dense<> : tensor<0x3xf32>
+  %unchanged = nv_tensor_ir.update_slice %dest_dyn, %empty_win starts = [2, 0]
+      : tensor<?x3xf32>, tensor<0x3xf32> -> tensor<?x3xf32>
+  %unchanged_view = tensor.cast %unchanged : tensor<?x3xf32> to tensor<?x?xf32>
+  %dest_base_ref = tensor.cast %dest_base : tensor<4x3xf32> to tensor<?x?xf32>
+  func.call @check(%unchanged_view, %dest_base_ref) : (tensor<?x?xf32>, tensor<?x?xf32>) -> ()
   return
 }

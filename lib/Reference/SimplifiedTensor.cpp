@@ -429,10 +429,10 @@ bool SimplifiedTensor::fillConstant(double value) {
 
 bool SimplifiedTensor::fillRandom(float minVal, float maxVal,
                                   std::mt19937 &gen) {
-  if (!hostPtr() || desc.dtype == DataType::UINT8) {
+  if (!hostPtr() || desc.dtype == DataType::UINT8 || !std::isfinite(minVal) ||
+      !std::isfinite(maxVal) || minVal > maxVal) {
     return false;
   }
-  std::uniform_real_distribution<float> dis(minVal, maxVal);
   if (desc.dtype == DataType::F4E2M1FN) {
     constexpr std::array<float, 8> kPositiveValues = {0.0f, 0.5f, 1.0f, 1.5f,
                                                       2.0f, 3.0f, 4.0f, 6.0f};
@@ -495,6 +495,10 @@ bool SimplifiedTensor::fillRandom(float minVal, float maxVal,
       generateLogicalElements<T>(*this,
                                  [&]() { return static_cast<T>(intDis(gen)); });
     } else {
+      if (!std::isfinite(maxVal - minVal)) {
+        return Status::InvalidArgument();
+      }
+      std::uniform_real_distribution<float> dis(minVal, maxVal);
       generateLogicalElements<T>(*this,
                                  [&]() { return static_cast<T>(dis(gen)); });
     }
@@ -543,10 +547,8 @@ static llvm::json::Value getElementValue(const int8_t *mem,
   (void)detail::dispatchDataType(type, [&](auto tag) {
     using T = typename decltype(tag)::Type;
     T value = reinterpret_cast<const T *>(mem)[storageIndex];
-    if constexpr (std::is_same_v<T, bool>) {
+    if constexpr (std::is_integral_v<T>) {
       result = value;
-    } else if constexpr (std::is_integral_v<T>) {
-      result = static_cast<int64_t>(value);
     } else if constexpr (std::is_same_v<T, double>) {
       result = getJSONNumber(value);
     } else {
@@ -604,8 +606,23 @@ compareElements(const SimplifiedTensor &tensor, const void *expectedData,
     // Any other pair with a non-finite value has an infinite error.
     double absoluteError = 0;
     double relativeError = 0;
-    if (expectedValue != actualValue &&
-        !(std::isnan(expectedValue) && std::isnan(actualValue))) {
+    if constexpr (std::is_integral_v<T>) {
+      if (expected[storageIndex] != actual[storageIndex]) {
+        if constexpr (std::is_same_v<T, bool>) {
+          absoluteError = 1.0;
+        } else {
+          const T lhs = expected[storageIndex];
+          const T rhs = actual[storageIndex];
+          const uint64_t diff =
+              lhs > rhs
+                  ? static_cast<uint64_t>(lhs) - static_cast<uint64_t>(rhs)
+                  : static_cast<uint64_t>(rhs) - static_cast<uint64_t>(lhs);
+          absoluteError = static_cast<double>(diff);
+        }
+        relativeError = absoluteError / (std::abs(expectedValue) + 1e-8);
+      }
+    } else if (expectedValue != actualValue &&
+               !(std::isnan(expectedValue) && std::isnan(actualValue))) {
       if (std::isfinite(expectedValue) && std::isfinite(actualValue)) {
         absoluteError = std::abs(expectedValue - actualValue);
         relativeError = absoluteError / (std::abs(expectedValue) + 1e-8);

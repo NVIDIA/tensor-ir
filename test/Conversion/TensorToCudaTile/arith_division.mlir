@@ -124,18 +124,27 @@ module {
 
 // -----
 
-// index_castui zero-extends to wider integers and truncates to narrower ones.
+// index_castui zero-extends to wider integers, truncates to narrower ones, and
+// forwards i32.
 module {
   gpu.module @kernels {
-    func.func @index_castui(%wide: i64, %short: i16) attributes {gpu.kernel} {
+    func.func @index_castui(%index: index, %wide: i64, %same: i32, %short: i16)
+        attributes {gpu.kernel} {
       // CHECK-LABEL: entry @index_castui(
-      // CHECK-SAME: %[[WIDE:[^:]+]]: tile<i64>, %[[SHORT:[^:]+]]: tile<i16>
+      // CHECK-SAME: %[[INDEX:[^:]+]]: tile<i32>, %[[WIDE:[^:]+]]: tile<i64>, %[[SAME:[^:]+]]: tile<i32>, %[[SHORT:[^:]+]]: tile<i16>
+      // CHECK: exti %[[INDEX]] unsigned : tile<i32> -> tile<i64>
+      %extended = arith.index_castui %index : index to i64
+      // CHECK: trunci %[[INDEX]] : tile<i32> -> tile<i16>
+      %truncated = arith.index_castui %index : index to i16
       // CHECK: %[[FROM_WIDE:.*]] = trunci %[[WIDE]] : tile<i64> -> tile<i32>
       %from_wide = arith.index_castui %wide : i64 to index
+      %from_same = arith.index_castui %same : i32 to index
       // CHECK: %[[FROM_SHORT:.*]] = exti %[[SHORT]] unsigned : tile<i16> -> tile<i32>
       %from_short = arith.index_castui %short : i16 to index
-      // CHECK: addi %[[FROM_WIDE]], %[[FROM_SHORT]] : tile<i32>
-      %sum = arith.addi %from_wide, %from_short : index
+      // CHECK: %[[SUM:.*]] = addi %[[FROM_WIDE]], %[[SAME]] : tile<i32>
+      %sum = arith.addi %from_wide, %from_same : index
+      // CHECK: addi %[[SUM]], %[[FROM_SHORT]] : tile<i32>
+      %total = arith.addi %sum, %from_short : index
       return
     }
   }

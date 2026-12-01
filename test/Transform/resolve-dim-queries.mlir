@@ -115,3 +115,24 @@ nv_tensor_ir.graph @region_query(%initial: tensor<8xf32>, %values: tensor<2x8xf3
   }
   results %final : tensor<8xf32>
 }
+
+// -----
+
+// CHECK-LABEL: nv_tensor_ir.graph @update_slice_query(
+// CHECK-SAME: %[[DEST:[^:]+]]: tensor<?x4xf32>, %[[UPDATE:[^:]+]]: tensor<2x4xf32>, %[[ROW:[^:]+]]: index, %[[SCALAR:[^:]+]]: f32
+// CHECK: %[[ROWS:.*]] = dim %[[DEST]] dimension = 0 : tensor<?x4xf32>
+// CHECK-NOT: dim
+// CHECK: %[[WRITTEN:.*]] = update_slice %[[DEST]], %[[UPDATE]] starts = [%[[ROW]], 0]
+// CHECK: %[[BIAS:.*]] = splat %[[SCALAR]] dynamic_dims(%[[ROWS]]) : tensor<?x4xf32>
+// CHECK: %[[OUT:.*]] = add %[[WRITTEN]], %[[BIAS]] : tensor<?x4xf32>
+// CHECK: results %[[OUT]]
+nv_tensor_ir.graph @update_slice_query(
+    %dest: tensor<?x4xf32>, %update: tensor<2x4xf32>, %row: index,
+    %scalar: f32) -> tensor<?x4xf32> {
+  %written = update_slice %dest, %update starts = [%row, 0]
+      : tensor<?x4xf32>, tensor<2x4xf32> -> tensor<?x4xf32>
+  %rows = dim %written dimension = 0 : tensor<?x4xf32>
+  %bias = splat %scalar dynamic_dims(%rows) : tensor<?x4xf32>
+  %out = add %written, %bias : tensor<?x4xf32>
+  results %out : tensor<?x4xf32>
+}
