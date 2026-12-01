@@ -257,6 +257,12 @@ std::string vectorToString(const T &vec) {
   return s;
 }
 
+//===----------------------------------------------------------------------===//
+// Mask utils
+//===----------------------------------------------------------------------===//
+
+int64_t getAllOnesMask(unsigned width);
+
 } // namespace mlir::nv_tensor_ir
 
 #endif // TENSOR_IR_INCLUDE_UTILS_H_

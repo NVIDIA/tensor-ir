@@ -1738,8 +1738,8 @@ const char *getEnumName(UnaryPointwiseMode mode) {
     return "SIGMOID";
   case UnaryPointwiseMode::GELU_APPROX_TANH:
     return "GELU_APPROX_TANH";
-  case UnaryPointwiseMode::LOGICAL_NOT:
-    return "LOGICAL_NOT";
+  case UnaryPointwiseMode::BITWISE_NOT:
+    return "BITWISE_NOT";
   default:
     return "UNKNOWN";
   }
@@ -1820,15 +1820,21 @@ static bool isSupportedUnaryPointwiseMode(DataType dtype,
     case UnaryPointwiseMode::SIGMOID:
     case UnaryPointwiseMode::GELU_APPROX_TANH:
       return true;
-    case UnaryPointwiseMode::LOGICAL_NOT:
+    case UnaryPointwiseMode::BITWISE_NOT:
       return false;
     }
     return false;
   case DataType::INT32:
   case DataType::INT8:
-    return mode == UnaryPointwiseMode::ABS;
+    switch (mode) {
+    case UnaryPointwiseMode::ABS:
+    case UnaryPointwiseMode::BITWISE_NOT:
+      return true;
+    default:
+      return false;
+    }
   case DataType::BOOL:
-    return mode == UnaryPointwiseMode::LOGICAL_NOT;
+    return mode == UnaryPointwiseMode::BITWISE_NOT;
   default:
     return false;
   }
@@ -1838,7 +1844,7 @@ template <typename T>
 static T evaluateUnaryPointwise(UnaryPointwiseMode mode, T value) {
   if constexpr (std::is_same_v<T, bool>) {
     switch (mode) {
-    case UnaryPointwiseMode::LOGICAL_NOT:
+    case UnaryPointwiseMode::BITWISE_NOT:
       return !value;
     default:
       return false;
@@ -1847,6 +1853,8 @@ static T evaluateUnaryPointwise(UnaryPointwiseMode mode, T value) {
     switch (mode) {
     case UnaryPointwiseMode::ABS:
       return std::abs(value);
+    case UnaryPointwiseMode::BITWISE_NOT:
+      return static_cast<T>(~value);
     default:
       return T{};
     }
@@ -1891,7 +1899,7 @@ static T evaluateUnaryPointwise(UnaryPointwiseMode mode, T value) {
              (static_cast<T>(1) + std::exp(static_cast<T>(-value)));
     case UnaryPointwiseMode::GELU_APPROX_TANH:
       return evaluateGeluApproxTanh(value);
-    case UnaryPointwiseMode::LOGICAL_NOT:
+    case UnaryPointwiseMode::BITWISE_NOT:
       return T{};
     }
   }

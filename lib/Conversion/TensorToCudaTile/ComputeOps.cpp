@@ -7,6 +7,7 @@
 /// conversion state is consulted here.
 
 #include "tensor_ir/Conversion/TensorToCudaTile/TensorToCudaTileInternal.h"
+#include "tensor_ir/Utils/Utils.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 
@@ -350,8 +351,10 @@ public:
           }
           return success();
         })
-        .Case<LogicalNotOp>([&](auto) {
-          Value one = createConstant(rewriter, loc, resultType, int64_t{1});
+        .Case<NotOp>([&](auto) {
+          const int64_t ones = getAllOnesMask(
+              resultType.getElementType().getIntOrFloatBitWidth());
+          Value one = createConstant(rewriter, loc, resultType, ones);
           rewriter.replaceOpWithNewOp<cuda_tile::XOrIOp>(op, input, one);
           return success();
         })

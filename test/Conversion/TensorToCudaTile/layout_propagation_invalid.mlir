@@ -18,18 +18,6 @@ nv_tensor_ir.graph @negative_pow_integer_result(
 
 // -----
 
-// `not` only supports the boolean (i1) element type.
-nv_tensor_ir.graph @negative_not_non_boolean(
-    %arg0: tensor<128xsi32>) -> (tensor<128xsi32>)
-    attributes {tile_size = array<i32: 128>} {
-  // expected-error @below {{unsupported element type}}
-  // expected-error @below {{failed to legalize operation 'nv_tensor_ir.not'}}
-  %out = not %arg0 : tensor<128xsi32>
-  results %out : tensor<128xsi32>
-}
-
-// -----
-
 // A tensor-typed constant must carry a splat literal; a non-splat dense literal
 // is unsupported by the lowering.
 nv_tensor_ir.graph @negative_non_splat_constant(

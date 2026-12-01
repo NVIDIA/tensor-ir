@@ -35,7 +35,7 @@ _UNARY_REFERENCES: dict[str, UnaryReference] = {
     "gelu_approx_tanh_fwd": lambda value: torch.nn.functional.gelu(
         value, approximate="tanh"
     ),
-    "not": torch.logical_not,
+    "not": torch.bitwise_not,
 }
 
 _UNARY_WITH_BETA_REFERENCES: dict[
@@ -107,6 +107,13 @@ def evaluate_trace_reference(
         raise TypeError(f"Expected {len(graph.input_ids)} inputs, got {len(inputs)}")
 
     values: dict[int, object] = {}
+    uint_to_same_width_int = {
+        torch.uint8: torch.int8,
+        torch.uint16: torch.int16,
+        torch.uint32: torch.int32,
+        torch.uint64: torch.int64,
+    }
+
     # A 0-d tensor is a scalar argument, which (unlike a real tensor input)
     # is always CPU-resident regardless of where the kernel itself runs; skip
     # it here so it can't override reference_device with the wrong device.
@@ -143,12 +150,11 @@ def evaluate_trace_reference(
                 device=reference_device,
             )
         elif node.kind == NodeKind.UNARY:
-            if node.op_name == "abs" and args[0].dtype in (
-                torch.uint16,
-                torch.uint32,
-                torch.uint64,
-            ):
+            if node.op_name == "abs" and args[0].dtype in uint_to_same_width_int:
                 values[node_id] = args[0]  # no pytorch reference for uint types
+            elif node.op_name == "not" and args[0].dtype in uint_to_same_width_int:
+                signed = args[0].view(uint_to_same_width_int[args[0].dtype])
+                values[node_id] = torch.bitwise_not(signed).view(args[0].dtype)
             elif node.op_name in _UNARY_WITH_BETA_REFERENCES:
                 values[node_id] = _run_torch_reference(
                     node.op_name,

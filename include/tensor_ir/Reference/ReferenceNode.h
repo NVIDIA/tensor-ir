@@ -554,7 +554,7 @@ enum class UnaryPointwiseMode {
   RECIPROCAL,
   SIGMOID,
   GELU_APPROX_TANH,
-  LOGICAL_NOT,
+  BITWISE_NOT,
 };
 
 /// Get string representation of UnaryPointwiseMode.
@@ -565,7 +565,7 @@ const char *getEnumName(UnaryPointwiseMode mode);
 /// Supported Data Types (currently requires A and B to have same type):
 /// - FLOAT32, FLOAT16, BFLOAT16, DOUBLE for supported unary modes
 /// - INT32, INT8 for ABS
-/// - BOOL for LOGICAL_NOT
+/// - BOOL for BITWISE_NOT
 class UnaryPointwiseNode : public Node {
 public:
   /// Construct a UnaryPointwiseNode.

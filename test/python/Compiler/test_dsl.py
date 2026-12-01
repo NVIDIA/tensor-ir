@@ -1028,7 +1028,7 @@ def test_public_api_surface() -> None:
         "log2",
         "log1p",
         "logical_and",
-        "logical_not",
+        "bitwise_not",
         "logical_or",
         "matmul",
         "max",
@@ -1088,7 +1088,7 @@ def test_public_api_surface() -> None:
     )
     assert not hasattr(tir, "KernelFunction")
     assert not hasattr(tir, "ops")
-    assert callable(tir.logical_not)
+    assert callable(tir.bitwise_not)
     assert callable(tir.add)
     assert callable(tir.sub)
     assert callable(tir.mul)

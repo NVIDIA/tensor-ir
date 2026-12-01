@@ -237,11 +237,6 @@ def splat_cmp_kernel(a, b):
 
 
 @tir.kernel
-def logical_not_kernel(a, b):
-    return tir.logical_not(a <= b)
-
-
-@tir.kernel
 def int_cmp_kernel(a, b):
     return tir.cmp(a, b, predicate="ge")
 
@@ -391,7 +386,7 @@ def test_trace_frontend_op_mapping() -> None:
         atan2_value = tir.atan2(a, b)
         mask = tir.logical_and(a > b, b > a)
         mask = tir.logical_or(mask, a <= b)
-        _not_mask = tir.logical_not(mask)
+        _not_mask = tir.bitwise_not(mask)
         selected = tir.where(mask, add_square_value, gelu_value)
         selected = tir.where(cmp_value, selected, splat_value)
         selected = (
@@ -1151,6 +1146,10 @@ def test_splat_op(profiling: bool) -> None:
     ids=["tile_64", "tile_16", "tile_8"],
 )
 def test_logical_not_op(tile_sizes: tuple[int, ...], profiling: bool) -> None:
+    @tir.kernel
+    def logical_not_kernel(a, b):
+        return tir.bitwise_not(a <= b)
+
     a = torch.randn((8, 8), device="cuda", dtype=torch.float32)
     b = torch.randn((8, 8), device="cuda", dtype=torch.float32)
     output = torch.empty((8, 8), device="cuda", dtype=torch.bool)
@@ -1169,20 +1168,62 @@ def test_logical_not_op(tile_sizes: tuple[int, ...], profiling: bool) -> None:
     )
 
 
-def test_logical_not_rejects_non_bool_operand() -> None:
+@pytest.mark.parametrize(
+    "tile_sizes",
+    [(64,), (16,), (8,)],
+    ids=["tile_64", "tile_16", "tile_8"],
+)
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        torch.int8,
+        torch.int16,
+        torch.int32,
+        torch.int64,
+        torch.uint8,
+        torch.uint16,
+        torch.uint32,
+        torch.uint64,
+    ],
+    ids=["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"],
+)
+def test_bitwise_not_op(
+    tile_sizes: tuple[int, ...], dtype: torch.dtype, profiling: bool
+) -> None:
     @tir.kernel
-    def bad_logical_not_kernel(a):
-        return tir.logical_not(a)
+    def bitwise_not_kernel(a):
+        return tir.bitwise_not(a)
+
+    a = torch.randint(0, 128, (8, 8), device="cuda", dtype=dtype)
+    output = torch.empty((8, 8), device="cuda", dtype=dtype)
+
+    _compile_run_assert(
+        bitwise_not_kernel,
+        a,
+        output=output,
+        name=f"bitwise_not_{tile_sizes[0]}",
+        options=_layout_propagation_options(tile_sizes),
+        mlir_probes=("= not ",),
+        rtol=0,
+        atol=0,
+        profile=profiling,
+    )
+
+
+def test_not_rejects_non_int_operand() -> None:
+    @tir.kernel
+    def bad_not_kernel(a):
+        return tir.bitwise_not(a)
 
     a = torch.randn((8, 8), dtype=torch.float32)
     output = torch.empty((8, 8), dtype=torch.bool)
 
-    with pytest.raises(TypeError, match="expects an i1 tensor operand"):
+    with pytest.raises(TypeError, match="expects an integer tensor operand"):
         tir.compile(
-            bad_logical_not_kernel,
+            bad_not_kernel,
             a,
             output=output,
-            name="bad_logical_not",
+            name="bad_bitwise_not",
             options=_layout_propagation_options((8, 8)),
         )
 

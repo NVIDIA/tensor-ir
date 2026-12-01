@@ -506,6 +506,14 @@ nv_tensor_ir.graph @xor_rejects_float(%x: tensor<4xf32>) -> tensor<4xf32> {
 
 // -----
 
+nv_tensor_ir.graph @not_rejects_float(%x: tensor<4xf32>) -> tensor<4xf32> {
+  // expected-error @below {{operand #0 must be TensorIR-compatible ranked tensor of 1-bit signless integer or integer values}}
+  %r = not %x : tensor<4xf32>
+  results %r : tensor<4xf32>
+}
+
+// -----
+
 nv_tensor_ir.graph @shift_left_rejects_float(%x: tensor<4xf32>) -> tensor<4xf32> {
   // expected-error @below {{operand #0 must be TensorIR-compatible ranked tensor of 1-bit signless integer or integer values}}
   %r = shift_left %x, %x : tensor<4xf32>

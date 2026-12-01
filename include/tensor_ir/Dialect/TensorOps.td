@@ -650,7 +650,7 @@ def TensorIR_CmpOp : TensorIR_PointWiseOpBase<"cmp",
 
 def TensorIR_AndOp : TensorIR_PointWiseIntegerOpBinary<"and", [Commutative]>;
 def TensorIR_OrOp : TensorIR_PointWiseIntegerOpBinary<"or", [Commutative]>;
-def TensorIR_LogicalNotOp : TensorIR_PointWiseOpUnary<"not">;
+def TensorIR_NotOp : TensorIR_PointWiseOpUnary<"not", [], TensorIR_IntOrBoolTensor>;
 
 def TensorIR_ShapeCastOp : TensorIR_PointWiseOpUnary<"shape_cast", [],
     TensorIR_TensorType,

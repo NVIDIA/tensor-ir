@@ -472,7 +472,7 @@ double applyUnaryPointwise(UnaryPointwiseMode mode, double value,
     return static_cast<double>(0.5f * floatValue *
                                (1.0f + std::tanh(tanhInput)));
   }
-  case UnaryPointwiseMode::LOGICAL_NOT:
+  case UnaryPointwiseMode::BITWISE_NOT:
     return value == 0.0 ? 1.0 : 0.0;
   }
   return 0.0;
@@ -581,7 +581,7 @@ std::vector<UnaryPointwiseCase> makeSupportedUnaryPointwiseCases() {
   }
   cases.push_back({DataType::INT32, UnaryPointwiseMode::ABS});
   cases.push_back({DataType::INT8, UnaryPointwiseMode::ABS});
-  cases.push_back({DataType::BOOL, UnaryPointwiseMode::LOGICAL_NOT});
+  cases.push_back({DataType::BOOL, UnaryPointwiseMode::BITWISE_NOT});
   return cases;
 }
 
@@ -2407,7 +2407,7 @@ TEST(LogicalPointwiseNodeTest, ChainsLogicalOperationsDirectly) {
           .execute();
   ASSERT_TRUE(status.ok()) << status.message();
   status =
-      UnaryPointwiseNode(andResult, notResult, UnaryPointwiseMode::LOGICAL_NOT)
+      UnaryPointwiseNode(andResult, notResult, UnaryPointwiseMode::BITWISE_NOT)
           .execute();
   ASSERT_TRUE(status.ok()) << status.message();
   status = BinaryPointwiseNode(orResult, notResult, output,

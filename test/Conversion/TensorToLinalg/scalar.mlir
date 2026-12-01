@@ -404,10 +404,10 @@ nv_tensor_ir.graph @logical_or(%a: tensor<2xi1>, %b: tensor<2xi1>) -> tensor<2xi
 
 // -----
 
-// CHECK-LABEL: func.func @logical_not(
-nv_tensor_ir.graph @logical_not(%a: tensor<2xi1>) -> tensor<2xi1> {
-  %r = not %a : tensor<2xi1>
-  results %r : tensor<2xi1>
+// CHECK-LABEL: func.func @bitwise_not(
+nv_tensor_ir.graph @bitwise_not(%a: tensor<2xsi32>) -> tensor<2xsi32> {
+  %r = not %a : tensor<2xsi32>
+  results %r : tensor<2xsi32>
 }
 // CHECK: arith.xori
 // CHECK: linalg.yield

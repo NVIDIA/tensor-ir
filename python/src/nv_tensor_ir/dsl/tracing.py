@@ -54,7 +54,7 @@ class UnaryOp(TraceOpEnum):
     LOG = "log"
     LOG2 = "log2"
     LOG1P = "log1p"
-    LOGICAL_NOT = "not"
+    NOT = "not"
     NEG = "neg"
     NEG_I = "negi"
     RECIPROCAL = "reciprocal"

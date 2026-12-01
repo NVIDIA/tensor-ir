@@ -368,7 +368,7 @@ NodeResult makeNode(Operation *op, const NodeFactory &factory) {
   UNARY_NODE(ReciprocalOp, RECIPROCAL);
   UNARY_NODE(SigmoidFwdOp, SIGMOID);
   UNARY_NODE(GeluApproxTanhFwdOp, GELU_APPROX_TANH);
-  UNARY_NODE(LogicalNotOp, LOGICAL_NOT);
+  UNARY_NODE(NotOp, BITWISE_NOT);
 #undef UNARY_NODE
 #define PARAMETRIC_UNARY_NODE(OpT, Mode)                                       \
   result.Case<OpT>([&](auto typedOp) {                                         \

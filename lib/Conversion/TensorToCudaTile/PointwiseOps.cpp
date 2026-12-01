@@ -169,8 +169,8 @@ LogicalResult validatePointwiseOpLowerable(Operation *op) {
         }
         return success();
       })
-      .Case<LogicalNotOp>([&](LogicalNotOp typedOp) -> LogicalResult {
-        if (!typedOp.getType().getElementType().isInteger(1)) {
+      .Case<NotOp>([&](NotOp typedOp) -> LogicalResult {
+        if (!typedOp.getType().getElementType().isInteger()) {
           return typedOp.emitError("unsupported element type");
         }
         return success();

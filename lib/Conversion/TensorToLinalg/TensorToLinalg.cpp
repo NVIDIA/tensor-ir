@@ -8,6 +8,7 @@
 
 #include "tensor_ir/Analysis/ShapeOracle.h"
 #include "tensor_ir/Dialect/TensorIR.h" // IWYU pragma: keep
+#include "tensor_ir/Utils/Utils.h"
 
 #include "mlir/Analysis/TopologicalSortUtils.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -254,8 +255,9 @@ static FailureOr<Value> buildPointwiseScalar(Operation *operation,
                                        inputType.isSignedInteger()
                                            ? &ScalarBuilder::sshr
                                            : &ScalarBuilder::ushr))
-      .Case<LogicalNotOp>([&](auto) {
-        Value one = scalar.constant(resultType, 1);
+      .Case<NotOp>([&](auto) {
+        const int64_t ones = getAllOnesMask(inputType.getIntOrFloatBitWidth());
+        Value one = scalar.constant(resultType, static_cast<double>(ones));
         Value result = scalar._xor(values[0], one);
         return FailureOr<Value>(result);
       })
@@ -1037,8 +1039,8 @@ using SupportedPointwiseOps =
     std::tuple<AbsOp, AddOp, AddSquareOp, Atan2Op, BinarySelectOp, CeilOp,
                CmpOp, CosOp, CoshOp, DivOp, EluBwdOp, ErfOp, ExpOp, Exp2Op,
                FloorOp, FmaOp, GeluApproxTanhBwdOp, GeluBwdOp, LogOp, Log2Op,
-               AndOp, LogicalNotOp, OrOp, MaxOp, MinOp, ModOp, MulOp, MulHighOp,
-               NegOp, NegIOp, PowOp, ReciprocalOp, ReluBwdOp, ReluFwdOp, RemOp,
+               AndOp, NotOp, OrOp, MaxOp, MinOp, ModOp, MulOp, MulHighOp, NegOp,
+               NegIOp, PowOp, ReciprocalOp, ReluBwdOp, ReluFwdOp, RemOp,
                RsqrtOp, SigmoidBwdOp, SinOp, SinhOp, SoftplusBwdOp, SqrtOp,
                SubOp, SwishBwdOp, TanOp, TanhBwdOp, TanhFwdOp, ConvertOp, XorOp,
                ShiftLeftOp, ShiftRightOp>;

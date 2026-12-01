@@ -12,6 +12,7 @@ from nv_tensor_ir._mlir.dialects.nv_tensor_ir import IntegerOverflow, RoundingMo
 from .dtypes import (
     DataType,
     UNSIGNED_INTEGER_DTYPES,
+    INTEGER_DTYPES,
     is_float_dtype,
     is_integer_dtype,
     normalize_dtype,
@@ -82,7 +83,7 @@ __all__ = [
     "log2",
     "log1p",
     "logical_and",
-    "logical_not",
+    "bitwise_not",
     "logical_or",
     "matmul",
     "max",
@@ -294,13 +295,6 @@ def _integer_binary(
         lhs_tensor.tensor_info,
         kwargs=kwargs,
     )
-
-
-def _logical_not(value: object) -> TracedTensor:
-    tensor = _ensure_traced(value, "logical_not")
-    if tensor.tensor_info.dtype != DataType.BOOL:
-        raise TypeError("tir.logical_not expects an i1 tensor operand")
-    return _unary(UnaryOp.LOGICAL_NOT, tensor)
 
 
 def relu(value: object) -> TracedTensor:
@@ -1039,8 +1033,11 @@ def logical_and(lhs: object, rhs: object) -> TracedTensor:
     return _logical_binary(BinaryOp.AND, lhs, rhs)
 
 
-def logical_not(value: object) -> TracedTensor:
-    return _logical_not(value)
+def bitwise_not(value: object) -> TracedTensor:
+    tensor = _ensure_traced(value, "bitwise_not")
+    if tensor.tensor_info.dtype not in INTEGER_DTYPES:
+        raise TypeError("tir.bitwise_not expects an integer tensor operand")
+    return _unary(UnaryOp.NOT, tensor)
 
 
 def logical_or(lhs: object, rhs: object) -> TracedTensor:

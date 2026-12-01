@@ -469,6 +469,15 @@ Type toSignless(Type ty) {
   return ty;
 }
 
+//===----------------------------------------------------------------------===//
+// Mask utils
+//===----------------------------------------------------------------------===//
+
+int64_t getAllOnesMask(unsigned width) {
+  assert(width >= 1 && width <= 64 && "unsupported bit width");
+  return int64_t(~UINT64_C(0) >> (64 - width));
+}
+
 } // namespace nv_tensor_ir
 } // namespace mlir
 
