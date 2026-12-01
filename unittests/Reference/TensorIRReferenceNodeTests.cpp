@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
@@ -1535,6 +1536,74 @@ TEST(ConvertNodeValidationTest, RejectsShapeMismatch) {
   ASSERT_NE(output, nullptr);
 
   EXPECT_FALSE(ConvertNode(input, output).validate().ok());
+}
+
+TEST(BitcastNodeTest, ReinterpretsTheBitsOfEachElement) {
+  auto input = makeTensor("input", {3}, DataType::FLOAT32);
+  auto bits = makeTensor("bits", {3}, DataType::UINT32);
+  auto output = makeTensor("output", {3}, DataType::FLOAT32);
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(bits, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  // A NaN with a payload keeps its bits.
+  const uint32_t inputBits[] = {0x3f800000u, 0xc0490fdbu, 0x7fc12345u};
+  for (int64_t idx = 0; idx < 3; ++idx) {
+    std::memcpy(&input->hostElement<float>(idx), &inputBits[idx],
+                sizeof(float));
+  }
+
+  Status status = BitcastNode(input, bits).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  status = BitcastNode(bits, output).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  for (int64_t idx = 0; idx < 3; ++idx) {
+    EXPECT_EQ(inputBits[idx], bits->hostElement<uint32_t>(idx));
+    uint32_t outputBits;
+    std::memcpy(&outputBits, &output->hostElement<float>(idx),
+                sizeof(uint32_t));
+    EXPECT_EQ(inputBits[idx], outputBits);
+  }
+}
+
+TEST(BitcastNodeValidationTest, RejectsDifferentElementSizes) {
+  auto input = makeTensor("input", {2}, DataType::FLOAT32);
+  auto output = makeTensor("output", {2}, DataType::BFLOAT16);
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  EXPECT_FALSE(BitcastNode(input, output).validate().ok());
+}
+
+TEST(BitcastNodeTest, CopiesBooleans) {
+  auto input = makeTensor("input", {2}, DataType::BOOL);
+  auto output = makeTensor("output", {2}, DataType::BOOL);
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+  input->hostElement<bool>(0) = true;
+  input->hostElement<bool>(1) = false;
+
+  Status status = BitcastNode(input, output).execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  EXPECT_TRUE(output->hostElement<bool>(0));
+  EXPECT_FALSE(output->hostElement<bool>(1));
+
+  // A boolean and an 8-bit integer have the same storage size, but not the
+  // same bit width.
+  auto bytes = makeTensor("bytes", {2}, DataType::UINT8);
+  ASSERT_NE(bytes, nullptr);
+  EXPECT_FALSE(BitcastNode(input, bytes).validate().ok());
+}
+
+TEST(BitcastNodeValidationTest, RejectsTypesTheReferenceCannotExecute) {
+  // The reference does not interpret packed 4-bit floats.
+  auto input = makeTensor("input", {2}, DataType::F4E2M1FN);
+  auto output = makeTensor("output", {2}, DataType::F4E2M1FN);
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+
+  EXPECT_FALSE(BitcastNode(input, output).validate().ok());
 }
 
 TEST_P(ConstantSplatNodeTest, FillsTensorFromScalarConstant) {

@@ -1583,6 +1583,21 @@ LogicalResult AssumeShapeOp::verify() {
   return success();
 }
 
+LogicalResult BitcastOp::verify() {
+  // The shapes are equal by the op's traits. The element types are floating
+  // point or integer types by the type constraints.
+  unsigned srcWidth =
+      getSrc().getType().getElementType().getIntOrFloatBitWidth();
+  unsigned resultWidth =
+      getResult().getType().getElementType().getIntOrFloatBitWidth();
+  if (srcWidth != resultWidth) {
+    return emitOpError() << "expects the source and result element types to "
+                            "have the same bit width, but got "
+                         << srcWidth << " and " << resultWidth;
+  }
+  return success();
+}
+
 LogicalResult ReshapeOp::verify() {
   auto inputType = getInput().getType();
   auto outputType = getOutput().getType();

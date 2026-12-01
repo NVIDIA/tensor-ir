@@ -1636,6 +1636,56 @@ def TensorIR_IotaOp : TensorIR_Op<"iota", [
 }
 
 //===----------------------------------------------------------------------===//
+// BitcastOp
+//===----------------------------------------------------------------------===//
+
+def TensorIR_BitcastOp : TensorIR_Op<"bitcast", [
+    Pure,
+    OpAsmOpInterface,
+    AllShapesMatch<["src", "result"]>
+  ]> {
+  let summary = "Reinterpret the bits of each element as another type";
+  let description = [{
+    Reinterprets the bits of every element of `src` as an element of the
+    element type of `result`, which has the same shape. The element types have
+    the same bit width, and every bit is preserved: there is no rounding or
+    value conversion, and the payloads of NaNs are kept. Use `convert` to
+    change the value instead.
+
+    Floating-point and integer types, including integers of the other
+    signedness, can be mixed, as long as their bit widths are equal.
+
+    Examples:
+    ```mlir
+    // The bits of a float, as an unsigned integer.
+    %bits = nv_tensor_ir.bitcast %x : tensor<1024x16xf32> -> tensor<1024x16xui32>
+
+    // And back.
+    %y = nv_tensor_ir.bitcast %bits : tensor<1024x16xui32> -> tensor<1024x16xf32>
+    ```
+  }];
+
+  let arguments = (ins
+    Arg<TensorIR_TensorType, "Tensor whose bits are reinterpreted">:$src
+  );
+  let results = (outs
+    Arg<TensorIR_TensorType, "Tensor with the same bits and shape">:$result
+  );
+
+  let assemblyFormat = [{
+    $src attr-dict `:` type($src) `->` type($result)
+  }];
+  let hasVerifier = 1;
+  let extraClassDeclaration = [{
+    /// Uses operation name as the base for SSA result value names in the
+    /// printed textual IR.
+    void getAsmResultNames(function_ref<void(Value, StringRef)> setNameFn) {
+      setNameFn(getResult(), getOperation()->getName().stripDialect());
+    }
+  }];
+}
+
+//===----------------------------------------------------------------------===//
 // ToIndexOp
 //===----------------------------------------------------------------------===//
 

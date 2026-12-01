@@ -506,6 +506,32 @@ private:
 };
 
 // ============================================================================
+// Bitcast Node
+// ============================================================================
+
+/// Reinterprets the bits of each element of the input as an element of the
+/// output type, which has the same size in memory.
+class BitcastNode : public Node {
+public:
+  /// Construct a BitcastNode
+  ///
+  /// \param mlirOp Original MLIR operation string (optional)
+  BitcastNode(std::shared_ptr<SimplifiedTensor> input,
+              std::shared_ptr<SimplifiedTensor> output,
+              const std::string &mlirOp = "")
+      : Node("bitcast", mlirOp), input(std::move(input)),
+        output(std::move(output)) {}
+
+  Status validate() const override;
+
+private:
+  Status computeValidated() override;
+
+  std::shared_ptr<SimplifiedTensor> input;
+  std::shared_ptr<SimplifiedTensor> output;
+};
+
+// ============================================================================
 // Unary Pointwise Operation Node
 // ============================================================================
 

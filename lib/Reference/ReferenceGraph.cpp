@@ -398,6 +398,7 @@ NodeResult makeNode(Operation *op, const NodeFactory &factory) {
           [&](auto) { return factory.make<ReshapeNode, 1>(); })
       .Case<BroadcastOp>([&](auto) { return factory.make<BroadcastNode, 1>(); })
       .Case<ConvertOp>([&](auto) { return factory.make<ConvertNode, 1>(); })
+      .Case<BitcastOp>([&](auto) { return factory.make<BitcastNode, 1>(); })
       .Case<BinarySelectOp>(
           [&](auto) { return factory.make<BinarySelectNode, 3>(); })
       .Case<ConstantOp>([&](auto constant) -> NodeResult {

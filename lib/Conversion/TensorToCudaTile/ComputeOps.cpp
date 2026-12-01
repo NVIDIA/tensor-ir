@@ -729,6 +729,30 @@ private:
   cuda_tile::BytecodeVersion targetBytecodeVersion;
 };
 
+/// Lowers a bitcast to cuda_tile.bitcast. CUDA Tile integers are signless,
+/// so a bitcast between integers of different signedness keeps the tile.
+class BitcastConversion : public OpConversionPattern<BitcastOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(BitcastOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    FailureOr<cuda_tile::TileType> resultType =
+        getResultType(op, *typeConverter);
+    if (failed(resultType)) {
+      return op.emitError("staged bitcast requires a static tile result");
+    }
+    Value source = adaptor.getSrc();
+    if (source.getType() == *resultType) {
+      rewriter.replaceOp(op, source);
+      return success();
+    }
+    rewriter.replaceOpWithNewOp<cuda_tile::BitcastOp>(op, *resultType, source);
+    return success();
+  }
+};
+
 class IotaConversion : public OpConversionPattern<IotaOp> {
 public:
   using OpConversionPattern::OpConversionPattern;
@@ -1582,10 +1606,11 @@ void registerComputePatterns(RewritePatternSet &patterns,
                              cuda_tile::BytecodeVersion targetBytecodeVersion) {
   MLIRContext *context = patterns.getContext();
   patterns.add<TensorIRConstantConversion, SplatConversion, IotaConversion,
-               BroadcastConversion, ReshapeConversion, TransposeConversion,
-               SliceConversion, ConcatenateConversion, ReductionConversion,
-               MatmulConversion, UserDefinedReductionConversion,
-               ReductionYieldConversion>(typeConverter, context);
+               BitcastConversion, BroadcastConversion, ReshapeConversion,
+               TransposeConversion, SliceConversion, ConcatenateConversion,
+               ReductionConversion, MatmulConversion,
+               UserDefinedReductionConversion, ReductionYieldConversion>(
+      typeConverter, context);
   patterns.add<PointwiseConversion>(typeConverter, context,
                                     enableExperimentalCudaTileOps,
                                     targetBytecodeVersion);

@@ -1637,6 +1637,66 @@ Status ConvertNode::computeValidated() {
 }
 
 // ============================================================================
+// BitcastNode Implementation
+// ============================================================================
+
+template <typename InputT, typename OutputT>
+static void bitcastKernel(const SimplifiedTensor &input,
+                          SimplifiedTensor &output) {
+  static_assert(sizeof(InputT) == sizeof(OutputT));
+  for (int64_t linearIndex = 0; linearIndex < output.getTotalElements();
+       ++linearIndex) {
+    // Cast to void* because half and bfloat16 have protected members, which
+    // gcc rejects as a memcpy target (-Wclass-memaccess).
+    std::memcpy(
+        static_cast<void *>(&output.hostElement<OutputT>(linearIndex)),
+        static_cast<const void *>(&input.hostElement<InputT>(linearIndex)),
+        sizeof(OutputT));
+  }
+}
+
+Status BitcastNode::validate() const {
+  TIR_RETURN_IF_ERROR(validateTensors({{"Input", input}, {"Output", output}}));
+
+  TIR_RETURN_IF_ERROR(
+      validateSameShape({{"Input", input}, {"Output", output}}));
+
+  DataType inputType = input->getDataType();
+  DataType outputType = output->getDataType();
+  // A boolean is only the same type as another boolean, and a type of size 0
+  // is not one the reference can execute.
+  const bool booleanMismatch =
+      (inputType == DataType::BOOL || outputType == DataType::BOOL) &&
+      inputType != outputType;
+  if (booleanMismatch || getDataTypeSize(inputType) == 0 ||
+      getDataTypeSize(inputType) != getDataTypeSize(outputType)) {
+    return Status::InvalidArgument(
+        "Unsupported input/output type combination for bitcast: " +
+        std::string(getEnumName(inputType)) + " -> " +
+        std::string(getEnumName(outputType)));
+  }
+
+  return Status::Ok();
+}
+
+Status BitcastNode::computeValidated() {
+  return dispatchDataType(input->getDataType(), [&](auto inputTypeTag) {
+    using InputT = typename decltype(inputTypeTag)::Type;
+    return dispatchDataType(output->getDataType(), [&](auto outputTypeTag) {
+      using OutputT = typename decltype(outputTypeTag)::Type;
+      if constexpr (std::is_same_v<InputT, bool> ==
+                        std::is_same_v<OutputT, bool> &&
+                    sizeof(InputT) == sizeof(OutputT)) {
+        bitcastKernel<InputT, OutputT>(*input, *output);
+        return Status::Ok();
+      }
+      return Status::InvalidArgument(
+          "Unsupported input/output type combination for bitcast");
+    });
+  });
+}
+
+// ============================================================================
 // UnaryPointwiseNode Implementation
 // ============================================================================
 
