@@ -1,5 +1,5 @@
 // RUN: tensor_ir-opt %s \
-// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides),test-layout-normalization)' \
+// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(tir-decompose-reshape,materialize-default-strides),test-layout-normalization)' \
 // RUN:   --split-input-file --verify-diagnostics -o /dev/null
 
 // All graph results are streaming: no result supplies the iteration carrier.

@@ -1,5 +1,5 @@
 // RUN: tensor_ir-opt %s \
-// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides,tile-selection),tir-bufferize,func.func(tir-form-grid))' \
+// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(tir-decompose-reshape,materialize-default-strides,tile-selection),tir-bufferize,func.func(tir-form-grid))' \
 // RUN:   --split-input-file --verify-diagnostics
 
 nv_tensor_ir.graph @unsupported_body_op(%initial: tensor<2x8xf32>, %values: tensor<5x2x8xf32>)

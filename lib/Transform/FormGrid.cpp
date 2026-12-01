@@ -46,6 +46,7 @@
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Utils/IndexingUtils.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/IRMapping.h"
@@ -185,7 +186,8 @@ inferOperandLayouts(Operation *op, LayoutSourceAttrInterface layout,
     llvm::fill(operandLayouts, layout);
     return operandLayouts;
   }
-  if (isa<ReshapeOp, TransposeOp, BroadcastOp, SliceOp>(op)) {
+  if (isa<tensor::CollapseShapeOp, tensor::ExpandShapeOp, TransposeOp,
+          BroadcastOp, SliceOp>(op)) {
     operandLayouts.front() = layout;
     return operandLayouts;
   }
@@ -1280,7 +1282,8 @@ public:
 
     // These operations only modify logical addressing. Their analyzed layout
     // is passed to the underlying source load, so no tile compute remains.
-    if (isa<ReshapeOp, BroadcastOp, TransposeOp, SliceOp>(op)) {
+    if (isa<tensor::CollapseShapeOp, tensor::ExpandShapeOp, BroadcastOp,
+            TransposeOp, SliceOp>(op)) {
       MLIR_ASSIGN_OR_RETURN(
           Value result, materialize(op->getOperand(0), operandLayouts.front(),
                                     coordinates, tileShape, builder));
@@ -1448,15 +1451,17 @@ private:
     for (Operation &operation : body.without_terminator()) {
       if (!isa<AddOp, MulOp, ExpOp, SubOp, DivOp, MinOp, MaxOp, NegOp, NegIOp,
                AbsOp, LogOp, SqrtOp, RsqrtOp, ReciprocalOp, SinOp, CosOp,
-               TanhFwdOp, CeilOp, FloorOp, ConvertOp, ReshapeOp, BroadcastOp,
-               ReduceOp>(operation)) {
+               TanhFwdOp, CeilOp, FloorOp, ConvertOp, tensor::CollapseShapeOp,
+               tensor::ExpandShapeOp, BroadcastOp, ReduceOp>(operation)) {
         return operation.emitOpError("is not supported inside scan_slice");
       }
-      if (auto reshape = dyn_cast<ReshapeOp>(operation)) {
-        auto input = reshape.getInput().getType().getShape();
-        auto output = reshape.getOutput().getType().getShape();
+      if (isa<tensor::CollapseShapeOp, tensor::ExpandShapeOp>(operation)) {
+        auto input =
+            cast<ShapedType>(operation.getOperand(0).getType()).getShape();
+        auto output =
+            cast<ShapedType>(operation.getResult(0).getType()).getShape();
         if (failed(mapScanSliceDimensions(input, input, output))) {
-          return reshape.emitError(
+          return operation.emitError(
               "scan_slice body reshape only supports inserting "
               "or removing unit dimensions");
         }
@@ -1581,7 +1586,7 @@ private:
           cast<TensorType>(mapping.lookup(operation.getOperand(0)).getType());
       SmallVector<int64_t> resultShape(tiledInput.getShape());
       auto resultAxes = axes.lookup(operation.getOperand(0));
-      if (isa<ReshapeOp>(operation)) {
+      if (isa<tensor::CollapseShapeOp, tensor::ExpandShapeOp>(operation)) {
         auto reshaped = mapScanSliceDimensions(inputType.getShape(),
                                                resultShape, type.getShape());
         if (failed(reshaped)) {
@@ -1634,6 +1639,16 @@ private:
         }
       }
       axes[operation.getResult(0)] = std::move(resultAxes);
+      if (isa<tensor::CollapseShapeOp, tensor::ExpandShapeOp>(operation)) {
+        // On tiles, the view only inserts or removes unit dimensions: a
+        // reshape of the tiled operand.
+        Value tiled = ReshapeOp::create(
+            builder, operation.getLoc(),
+            RankedTensorType::get(resultShape, type.getElementType()),
+            mapping.lookup(operation.getOperand(0)));
+        mapping.map(operation.getResult(0), tiled);
+        continue;
+      }
       Operation *clone = builder.clone(operation, mapping);
       removeAnalysisAttrs(clone);
       clone->getResult(0).setType(

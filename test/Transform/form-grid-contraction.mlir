@@ -1,5 +1,5 @@
 // RUN: tensor_ir-opt %s --pass-pipeline='builtin.module(nv_tensor_ir.graph( \
-// RUN:    materialize-default-strides, \
+// RUN:    tir-decompose-reshape, materialize-default-strides, \
 // RUN:    tir-expand-ops, \
 // RUN:    tile-selection), \
 // RUN:    tir-bufferize, \

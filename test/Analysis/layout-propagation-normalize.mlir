@@ -1,5 +1,5 @@
-// RUN: tensor_ir-opt -test-layout-normalization -split-input-file %s -o /dev/null | FileCheck %s
-// RUN: tensor_ir-opt -materialize-default-strides -test-layout-normalization -split-input-file %s -o /dev/null | FileCheck %s
+// RUN: tensor_ir-opt -tir-decompose-reshape -test-layout-normalization -split-input-file %s -o /dev/null | FileCheck %s
+// RUN: tensor_ir-opt -tir-decompose-reshape -materialize-default-strides -test-layout-normalization -split-input-file %s -o /dev/null | FileCheck %s
 
 // Tests for the normalize() utility function.
 

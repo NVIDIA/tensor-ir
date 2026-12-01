@@ -288,6 +288,27 @@ static void modelReshape(ShapeRelationBuilder &builder, ReshapeOp reshape) {
   builder.equate(inputVolume, outputVolume, reshape);
 }
 
+/// Equates each dimension of `low` with the product of the dimensions of
+/// `high` in its reassociation group, as tensor.collapse_shape and
+/// tensor.expand_shape relate them. A rank-0 `low` has no groups, but still
+/// holds as many elements as `high`: one.
+static void modelReassociation(ShapeRelationBuilder &builder, Operation *op,
+                               Value low, Value high,
+                               ArrayRef<ReassociationIndices> groups) {
+  if (groups.empty()) {
+    builder.equate(builder.getConstant(1), getVolume(builder, high), op);
+    return;
+  }
+  for (auto [dim, group] : llvm::enumerate(groups)) {
+    PolyExpr product = builder.getConstant(1);
+    for (int64_t highDim : group) {
+      product = product * builder.getExpr(high, highDim);
+    }
+    builder.equate(builder.getExpr(low, dim), product, op,
+                   static_cast<int64_t>(dim));
+  }
+}
+
 /// Equates all ranked shaped operand and result shapes of operations whose
 /// traits require identical shapes. Returns true if a ranked shaped operand
 /// determines the result shapes.
@@ -362,6 +383,18 @@ void nv_tensor_ir::detail::populateShapeRelations(
           })
           .Case([&](ReshapeOp reshape) {
             modelReshape(builder, reshape);
+            return true;
+          })
+          .Case([&](tensor::CollapseShapeOp collapse) {
+            modelReassociation(builder, collapse, collapse.getResult(),
+                               collapse.getSrc(),
+                               collapse.getReassociationIndices());
+            return true;
+          })
+          .Case([&](tensor::ExpandShapeOp expand) {
+            modelReassociation(builder, expand, expand.getSrc(),
+                               expand.getResult(),
+                               expand.getReassociationIndices());
             return true;
           })
           .Default(false);

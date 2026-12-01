@@ -1,5 +1,5 @@
 // RUN: tensor_ir-opt %s \
-// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides,tile-selection),tir-bufferize,func.func(tir-form-grid))' \
+// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(tir-decompose-reshape,materialize-default-strides,tile-selection),tir-bufferize,func.func(tir-form-grid))' \
 // RUN:   --split-input-file \
 // RUN:   | FileCheck %s \
 // RUN:   --implicit-check-not="= nv_tensor_ir.scan_slice(" --implicit-check-not="{{[^_]}}layout =" --implicit-check-not="nv_tensor_ir.iter_space_id"

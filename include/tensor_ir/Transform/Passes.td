@@ -387,6 +387,49 @@ def HostToLLVMPass : Pass<"tir-host-to-llvm", "ModuleOp"> {
   ];
 }
 
+def DecomposeReshapePass : Pass<"tir-decompose-reshape"> {
+  let summary = "Replace reshape with tensor.collapse_shape and tensor.expand_shape";
+  let description = [{
+    Replaces each `nv_tensor_ir.reshape` by a `tensor.collapse_shape`, a
+    `tensor.expand_shape`, or a `collapse_shape` followed by an `expand_shape`.
+
+    A reshape that only merges or only splits dimensions becomes one operation,
+    with the reassociation that `mlir::getReassociationIndicesForReshape` finds
+    for its types. Otherwise the input and result shapes are partitioned into
+    the shortest runs of consecutive dimensions with equal element counts: the
+    input is collapsed to one dimension per run and then expanded, and the
+    reassociations are the runs themselves. A run is complete when its static
+    products are equal and both sides contain a dynamic extent or neither does.
+    Dynamic extents are therefore paired by run, not strictly by position: a
+    run may absorb several dynamic dimensions on a side when static factors
+    force it to grow, for example `?x?x6 -> 2x?x3`. A reshape that changes
+    nothing is replaced by its input.
+
+    The expansion takes the extents of the dynamic result dimensions from the
+    `dynamic_dims` operands of the reshape.
+
+    A reshape only guarantees that its input and result hold the same number of
+    elements, so runs with dynamic extents may exchange elements: `?x? -> ?x?`
+    may turn a 2x6 input into a 3x4 result. The pass decomposes a reshape only
+    if at most one run has dynamic extents whose requested extents are not
+    proven. A run is proven when `ShapeOracle` shows that its input dimensions
+    hold as many elements as its requested result dimensions, which sees
+    through operations between the queried tensor and the reshape and through
+    `tir-resolve-dim-queries`.
+
+    A reshape is left unchanged when it cannot be decomposed this way:
+    * the shapes cannot be partitioned into runs, for example because the
+      dynamic dimensions cannot be paired between input and result;
+    * more than one run has dynamic extents that are not proven;
+    * a static extent is 0;
+    * the input or the result tensor type has an encoding;
+    * the reshape needs an expansion with dynamic result dimensions and does
+      not list their extents.
+  }];
+  let dependentDialects = ["::mlir::nv_tensor_ir::TensorIRDialect",
+                           "::mlir::tensor::TensorDialect"];
+}
+
 def CudaTileInsertGdcWaitPass : Pass<"tir-cuda-tile-insert-gdc-wait", "::mlir::cuda_tile::EntryOp"> {
   let summary = "Conservatively insert a grid dependency wait into a CUDA Tile entry";
   let description = [{

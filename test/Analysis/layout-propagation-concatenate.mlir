@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt -test-layout-propagation -split-input-file %s -o /dev/null | FileCheck %s
+// RUN: tensor_ir-opt -tir-decompose-reshape -test-layout-propagation -split-input-file %s -o /dev/null | FileCheck %s
 
 // CHECK-LABEL: @concatenate_simple
 // CHECK: nv_tensor_ir.concatenate: #nv_tensor_ir.concat_source<dim = 0, #nv_tensor_ir.tensor_source<0, 0, "(8):(1)">, #nv_tensor_ir.tensor_source<1, 0, "(16):(1)">>
@@ -153,7 +153,7 @@ nv_tensor_ir.graph @reshape_right_concat_dim_join(
 // -----
 
 // CHECK-LABEL: @reshape_left_concat_dim
-// CHECK: nv_tensor_ir.reshape: #nv_tensor_ir.concat_source<dim = 0, #nv_tensor_ir.tensor_source<0, 0, "(1,2,32):(0,32,1)">, #nv_tensor_ir.tensor_source<1, 0, "(2,2,32):(64,32,1)">>
+// CHECK: tensor.expand_shape: #nv_tensor_ir.concat_source<dim = 0, #nv_tensor_ir.tensor_source<0, 0, "(1,2,32):(0,32,1)">, #nv_tensor_ir.tensor_source<1, 0, "(2,2,32):(64,32,1)">>
 nv_tensor_ir.graph @reshape_left_concat_dim(
         %in0: tensor<2x4x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [32, 8, 1]>},
         %in1: tensor<4x4x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [32, 8, 1]>}) -> tensor<3x2x32xf32> {
@@ -166,7 +166,7 @@ nv_tensor_ir.graph @reshape_left_concat_dim(
 // -----
 
 // CHECK-LABEL: @reshape_middle_concat_dim
-// CHECK: nv_tensor_ir.reshape: #nv_tensor_ir.concat_source<dim = 1, #nv_tensor_ir.tensor_source<0, 0, "(4,1,16):(16,0,1)">, #nv_tensor_ir.tensor_source<1, 0, "(4,2,16):(32,16,1)">>
+// CHECK: tensor.expand_shape: #nv_tensor_ir.concat_source<dim = 1, #nv_tensor_ir.tensor_source<0, 0, "(4,1,16):(16,0,1)">, #nv_tensor_ir.tensor_source<1, 0, "(4,2,16):(32,16,1)">>
 nv_tensor_ir.graph @reshape_middle_concat_dim(
         %in0: tensor<4x2x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 8, 1]>},
         %in1: tensor<4x4x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [32, 8, 1]>}) -> tensor<4x3x16xf32> {
@@ -179,7 +179,7 @@ nv_tensor_ir.graph @reshape_middle_concat_dim(
 // -----
 
 // CHECK-LABEL: @reshape_right_concat_dim
-// CHECK: nv_tensor_ir.reshape: #nv_tensor_ir.concat_source<dim = 1, #nv_tensor_ir.tensor_source<0, 0, "(32,1,2):(2,0,1)">, #nv_tensor_ir.tensor_source<1, 0, "(32,2,2):(4,2,1)">>
+// CHECK: tensor.expand_shape: #nv_tensor_ir.concat_source<dim = 1, #nv_tensor_ir.tensor_source<0, 0, "(32,1,2):(2,0,1)">, #nv_tensor_ir.tensor_source<1, 0, "(32,2,2):(4,2,1)">>
 nv_tensor_ir.graph @reshape_right_concat_dim(
         %in0: tensor<4x8x2xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 2, 1]>},
         %in1: tensor<4x8x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [32, 4, 1]>}) -> tensor<32x3x2xf32> {
@@ -192,7 +192,7 @@ nv_tensor_ir.graph @reshape_right_concat_dim(
 // -----
 
 // CHECK-LABEL: @reshape_skip_unit_dims
-// CHECK: nv_tensor_ir.reshape: #nv_tensor_ir.concat_source<dim = 1, #nv_tensor_ir.tensor_source<0, 0, "(1,1,10):(0,0,1)">, #nv_tensor_ir.tensor_source<1, 0, "(1,2,10):(0,10,1)">>
+// CHECK: tensor.expand_shape: #nv_tensor_ir.concat_source<dim = 1, #nv_tensor_ir.tensor_source<0, 0, "(1,1,10):(0,0,1)">, #nv_tensor_ir.tensor_source<1, 0, "(1,2,10):(0,10,1)">>
 nv_tensor_ir.graph @reshape_skip_unit_dims(
         %in0: tensor<10xf32>,
         %in1: tensor<20xf32>) -> tensor<1x3x10xf32> {

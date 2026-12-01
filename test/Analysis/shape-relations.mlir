@@ -823,3 +823,42 @@ nv_tensor_ir.graph @omitted_dynamic_extents(%input: tensor<1xf32>, %scalar: f32)
   %result = add %broadcast, %splat : tensor<?xf32>
   results %result : tensor<?xf32>
 }
+
+// -----
+
+// tensor.collapse_shape and tensor.expand_shape relate each dimension of the
+// lower-rank side to the product of its group on the other side, so a dynamic
+// extent created by tensor.expand_shape is known in terms of the source.
+nv_tensor_ir.graph @collapse_expand_groups(%a: tensor<?x4xf32>, %b: tensor<?xf32>)
+    -> (tensor<?xf32>, tensor<?x4xf32>) {
+  %collapsed = tensor.collapse_shape %a [[0, 1]] : tensor<?x4xf32> into tensor<?xf32>
+  %b_extent = nv_tensor_ir.dim %b dimension = 0 : tensor<?xf32>
+  %four_rows = arith.constant 4 : index
+  %rows = arith.divui %b_extent, %four_rows : index
+  %expanded = tensor.expand_shape %b [[0, 1]] output_shape [%rows, 4] : tensor<?xf32> into tensor<?x4xf32>
+  %c0 = nv_tensor_ir.dim %collapsed dimension = 0 : tensor<?xf32>
+  %a0 = nv_tensor_ir.dim %a dimension = 0 : tensor<?x4xf32>
+  %four = arith.constant 4 : index
+  %a0_times_four = arith.muli %a0, %four : index
+  // expected-remark @below {{collapsed_extent: true}}
+  %collapsed_extent = arith.cmpi eq, %c0, %a0_times_four {test.shape_query = "collapsed_extent"} : index
+  %b0 = nv_tensor_ir.dim %b dimension = 0 : tensor<?xf32>
+  %e0 = nv_tensor_ir.dim %expanded dimension = 0 : tensor<?x4xf32>
+  %e0_times_four = arith.muli %e0, %four : index
+  // expected-remark @below {{expanded_extent: true}}
+  %expanded_extent = arith.cmpi eq, %b0, %e0_times_four {test.shape_query = "expanded_extent"} : index
+  results %collapsed, %expanded : tensor<?xf32>, tensor<?x4xf32>
+}
+
+// -----
+
+// A collapse to a scalar has no dimension groups, but still holds one element,
+// so the single dimension of its source has extent 1.
+nv_tensor_ir.graph @collapse_to_scalar(%a: tensor<?xf32>) -> tensor<f32> {
+  %collapsed = tensor.collapse_shape %a [] : tensor<?xf32> into tensor<f32>
+  %extent = nv_tensor_ir.dim %a dimension = 0 : tensor<?xf32>
+  %one = arith.constant 1 : index
+  // expected-remark @below {{extent_is_one: true}}
+  %is_one = arith.cmpi eq, %extent, %one {test.shape_query = "extent_is_one"} : index
+  results %collapsed : tensor<f32>
+}

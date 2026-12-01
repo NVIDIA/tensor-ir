@@ -35,10 +35,20 @@ void buildGraphAnalysisPipeline(mlir::OpPassManager &pm,
       nv_tensor_ir::createDisableUnalignedTmaStoresPass());
 
   pm.addPass(nv_tensor_ir::createExpandOpsPass());
+  const bool layoutPropagation = opts.cudaTile.codegenStrategy ==
+                                 CudaTileCodegenStrategy::LayoutPropagation;
+  if (layoutPropagation) {
+    // Layout propagation and grid formation see reshapes as
+    // tensor.collapse_shape and tensor.expand_shape; a reshape that cannot be
+    // decomposed is rejected. Runs before ResolveDimQueries, which then relates
+    // dimensions through the per-group shape relations of the collapse and
+    // expand ops instead of the whole-tensor element count of the reshape.
+    pm.addNestedPass<nv_tensor_ir::GraphOp>(
+        nv_tensor_ir::createDecomposeReshapePass());
+  }
   pm.addNestedPass<nv_tensor_ir::GraphOp>(
       nv_tensor_ir::createResolveDimQueriesPass());
-  if (opts.cudaTile.codegenStrategy ==
-      CudaTileCodegenStrategy::LayoutPropagation) {
+  if (layoutPropagation) {
     if (opts.codegen.tileSize.empty() && opts.cudaTile.maxTileCandidates > 0) {
       TileAnalyzerPassOptions tileOpts;
       tileOpts.max_candidates = opts.cudaTile.maxTileCandidates;

@@ -1621,9 +1621,13 @@ LogicalResult ReshapeOp::verify() {
 
 LayoutSourceAttrInterface
 ReshapeOp::inferResultLayout(ArrayRef<LayoutSourceAttrInterface> inputLayouts) {
-  assert(inputLayouts.size() == 1 && "expects one input layout");
-  auto outputTy = getOutput().getType();
-  return inputLayouts[0].reshape(outputTy.getShape());
+  // Layout propagation sees reshapes as tensor.collapse_shape and
+  // tensor.expand_shape. A reshape that reaches it is one that
+  // tir-decompose-reshape could not decompose (or the pass did not run), so
+  // the message describes the reshape rather than the pass order.
+  emitOpError("cannot propagate layout through a reshape that cannot be "
+              "decomposed into tensor.collapse_shape and tensor.expand_shape");
+  return {};
 }
 
 SmallVector<AffineMap> BroadcastOp::getOperandIndexingMaps() {

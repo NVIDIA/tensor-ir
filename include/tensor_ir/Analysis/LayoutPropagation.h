@@ -80,8 +80,10 @@ struct LayoutBoundary {
 /// Starting from `LayoutBoundary::inputs`, propagation visits operations in
 /// forward topological (block) order and invokes
 /// `LayoutPropInterface::inferResultLayout` on operand layouts. Views
-/// (`ReshapeOp`, `TransposeOp`, `BroadcastOp`, `SliceOp`) transform coordinate
-/// mappings while retaining source IDs; multi-input pointwise operations
+/// (`tensor.collapse_shape`, `tensor.expand_shape`, `TransposeOp`,
+/// `BroadcastOp`, `SliceOp`) transform coordinate mappings while retaining
+/// source IDs; `ReshapeOp` must be decomposed into `tensor.collapse_shape` and
+/// `tensor.expand_shape` first (tir-decompose-reshape); multi-input pointwise operations
 /// combine distinct sources into composites. ScanSlice bodies are excluded:
 /// `ScanSliceSourceAttr` summarizes the scan_slice, and scan_slice conversion separately lowers
 /// its body against loop-carried tiles. This is one forward pass, without

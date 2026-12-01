@@ -12,6 +12,7 @@
 #include "tensor_ir/Transform/TranslateToArtifact.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/Pass/PassManager.h"
 
@@ -180,7 +181,7 @@ static bool isSupportedTensorIrOp(Operation *op) {
   return isa<GraphOp, ResultsOp,
              // Data movement.
              TransposeOp, ConcatenateOp, ScanSliceOp, SliceOp, ReshapeOp,
-             BroadcastOp, DimOp,
+             tensor::CollapseShapeOp, tensor::ExpandShapeOp, BroadcastOp, DimOp,
              // Type conversion.
              ConvertOp,
              // Unary pointwise.

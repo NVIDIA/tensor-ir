@@ -1,11 +1,11 @@
 // RUN: tensor_ir-opt %s -layout-propagation-pipeline -split-input-file | FileCheck %s
 // RUN: tensor_ir-opt %s \
-// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides),test-layout-normalization)' \
+// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(tir-decompose-reshape,materialize-default-strides),test-layout-normalization)' \
 // RUN:   --split-input-file -o /dev/null \
 // RUN:   | FileCheck %s --check-prefix=LAYOUT
 
 // RUN: tensor_ir-opt %s \
-// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides,tile-analyzer,tile-selection),tir-bufferize,func.func(tir-form-grid{reduction-tile-size=4}))' \
+// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(tir-decompose-reshape,materialize-default-strides,tile-analyzer,tile-selection),tir-bufferize,func.func(tir-form-grid{reduction-tile-size=4}))' \
 // RUN:   --split-input-file \
 // RUN:   | FileCheck %s --check-prefix=GRID \
 // RUN:   --implicit-check-not='nv_tensor_ir.scan_slice' --implicit-check-not='scan_reduction'

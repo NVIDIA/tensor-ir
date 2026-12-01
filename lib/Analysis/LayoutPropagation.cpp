@@ -8,6 +8,7 @@
 #include "tensor_ir/Utils/Utils.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/AttrTypeSubElements.h"
 
 #include "llvm/ADT/DenseMap.h"
@@ -305,10 +306,9 @@ liftResultToCarrier(Value result, Value carrierAnchor,
           return;
         }
 
-        if (auto reshape = transportCoordinates
-                               ? dyn_cast<ReshapeOp>(definingOp)
-                               : nullptr) {
-          Value operand = reshape.getInput();
+        if (transportCoordinates &&
+            isa<tensor::CollapseShapeOp, tensor::ExpandShapeOp>(definingOp)) {
+          Value operand = definingOp->getOperand(0);
           if (!hasCarrierAncestor(operand)) {
             return;
           }
@@ -609,6 +609,9 @@ static LogicalResult processOperation(Operation *op, LayoutMap &layouts) {
     } else {
       result = CompositeSourceAttr::get(ctx, srcList);
     }
+  } else if (isa<tensor::CollapseShapeOp, tensor::ExpandShapeOp>(op)) {
+    // Merging or splitting dimensions keeps the linear order of the elements.
+    result = sources[0].reshape(tensorTy.getShape());
   } else if (auto layoutProp = dyn_cast<LayoutPropInterface>(op)) {
     // Infer the result layout from operand layouts in the forward SSA
     // direction. The result retains source provenance for later passes that

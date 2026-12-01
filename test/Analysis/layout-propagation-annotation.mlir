@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt -materialize-default-strides -test-layout-propagation -split-input-file %s -o /dev/null | FileCheck %s
+// RUN: tensor_ir-opt -tir-decompose-reshape -materialize-default-strides -test-layout-propagation -split-input-file %s -o /dev/null | FileCheck %s
 
 // Tests for the layout propagation annotation pass.
 
@@ -8,7 +8,7 @@
 
 // Join dimensions: (4,16) -> (64) = (64):(1)
 // CHECK-LABEL: @reshape_join_dims
-// CHECK: nv_tensor_ir.reshape: #nv_tensor_ir.tensor_source<0, 0, "(64):(1)">
+// CHECK: tensor.collapse_shape: #nv_tensor_ir.tensor_source<0, 0, "(64):(1)">
 nv_tensor_ir.graph @reshape_join_dims(%in: tensor<4x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 4]>}) -> (tensor<64xf32>) {
     %transposed = transpose %in permutation = [1, 0] : tensor<4x16xf32> -> tensor<16x4xf32>
     %out = reshape %transposed : tensor<16x4xf32> -> tensor<64xf32>
@@ -369,7 +369,7 @@ nv_tensor_ir.graph @splat_with_input(%in: tensor<4x16xf32> {nv_tensor_ir.mem_lay
 // Composite through reshape - all sources reshaped
 // CHECK-LABEL: @composite_through_reshape
 // CHECK: nv_tensor_ir.add: #nv_tensor_ir.composite_source<
-// CHECK: nv_tensor_ir.reshape: #nv_tensor_ir.composite_source<#nv_tensor_ir.tensor_source<0, 0, "(64):(1)">, #nv_tensor_ir.tensor_source<1, 0, "(64):(1)">>
+// CHECK: tensor.collapse_shape: #nv_tensor_ir.composite_source<#nv_tensor_ir.tensor_source<0, 0, "(64):(1)">, #nv_tensor_ir.tensor_source<1, 0, "(64):(1)">>
 nv_tensor_ir.graph @composite_through_reshape(%a: tensor<4x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 4]>},
                                                %b: tensor<4x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 4]>}) -> (tensor<64xf32>) {
     %sum = add %a, %b : tensor<4x16xf32>
@@ -426,7 +426,7 @@ nv_tensor_ir.graph @composite_through_slice(%a: tensor<16xf32>,
 
 // Chain: reshape -> transpose -> slice
 // CHECK-LABEL: @chain_reshape_transpose_slice
-// CHECK: nv_tensor_ir.reshape: #nv_tensor_ir.tensor_source<0, 0, "(8,8):(8,1)">
+// CHECK: tensor.expand_shape: #nv_tensor_ir.tensor_source<0, 0, "(8,8):(8,1)">
 // CHECK: nv_tensor_ir.slice: #nv_tensor_ir.tensor_source<0, 0, "(4,4):(16,2)">
 nv_tensor_ir.graph @chain_reshape_transpose_slice(%in: tensor<4x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 4]>}) -> (tensor<4x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 4]>}) {
     %transposed = transpose %in permutation = [1, 0] : tensor<4x16xf32> -> tensor<16x4xf32>
@@ -439,8 +439,8 @@ nv_tensor_ir.graph @chain_reshape_transpose_slice(%in: tensor<4x16xf32> {nv_tens
 
 // Chain: multiple reshapes
 // CHECK-LABEL: @chain_multiple_reshapes
-// CHECK: nv_tensor_ir.reshape: #nv_tensor_ir.tensor_source<0, 0, "(8,8):(8,1)">
-// CHECK: nv_tensor_ir.reshape: #nv_tensor_ir.tensor_source<0, 0, "(64):(1)">
+// CHECK: tensor.expand_shape: #nv_tensor_ir.tensor_source<0, 0, "(8,8):(8,1)">
+// CHECK: tensor.collapse_shape: #nv_tensor_ir.tensor_source<0, 0, "(64):(1)">
 // CHECK: nv_tensor_ir.transpose: #nv_tensor_ir.tensor_source<0, 0, "(2,32):(1,2)">
 nv_tensor_ir.graph @chain_multiple_reshapes(%in: tensor<4x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 4]>}) -> (tensor<2x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 2]>}) {
     %transposed = transpose %in permutation = [1, 0] : tensor<4x16xf32> -> tensor<16x4xf32>
@@ -457,7 +457,7 @@ nv_tensor_ir.graph @chain_multiple_reshapes(%in: tensor<4x16xf32> {nv_tensor_ir.
 // CHECK-LABEL: @composite_through_chain
 // CHECK: nv_tensor_ir.add: #nv_tensor_ir.composite_source<
 // CHECK: nv_tensor_ir.transpose: #nv_tensor_ir.composite_source<
-// CHECK: nv_tensor_ir.reshape: #nv_tensor_ir.composite_source<#nv_tensor_ir.tensor_source<0, 0, "(8,8):(8,1)">, #nv_tensor_ir.tensor_source<1, 0, "(8,8):(8,1)">>
+// CHECK: tensor.expand_shape: #nv_tensor_ir.composite_source<#nv_tensor_ir.tensor_source<0, 0, "(8,8):(8,1)">, #nv_tensor_ir.tensor_source<1, 0, "(8,8):(8,1)">>
 nv_tensor_ir.graph @composite_through_chain(%a: tensor<4x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 4]>},
                                              %b: tensor<4x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 4]>}) -> (tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 8]>}) {
     %sum = add %a, %b : tensor<4x16xf32>
@@ -488,8 +488,8 @@ nv_tensor_ir.graph @diamond_double_transpose(%in: tensor<8x16xf32> {nv_tensor_ir
 
 // Two paths with same reshape - same layout so single TensorSourceAttr
 // CHECK-LABEL: @diamond_two_reshape_paths
-// CHECK: nv_tensor_ir.reshape: #nv_tensor_ir.tensor_source<0, 0, "(64):(1)">
-// CHECK: nv_tensor_ir.reshape: #nv_tensor_ir.tensor_source<0, 0, "(64):(1)">
+// CHECK: tensor.collapse_shape: #nv_tensor_ir.tensor_source<0, 0, "(64):(1)">
+// CHECK: tensor.collapse_shape: #nv_tensor_ir.tensor_source<0, 0, "(64):(1)">
 // CHECK: nv_tensor_ir.add: #nv_tensor_ir.tensor_source<0, 0, "(64):(1)">
 nv_tensor_ir.graph @diamond_two_reshape_paths(%in: tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 8]>}) -> (tensor<64xf32>) {
     %transposed = transpose %in permutation = [1, 0] : tensor<8x8xf32> -> tensor<8x8xf32>

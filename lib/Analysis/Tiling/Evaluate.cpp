@@ -7,6 +7,8 @@
 #include "tensor_ir/Support/TCutegen.h"
 #include "tensor_ir/Utils/Utils.h"
 
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
+
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Debug.h"
@@ -136,7 +138,8 @@ findPivots(GraphOp graph, const LayoutPropagationAnalysis &propagation,
 
     // Skip the layout modification operations (already applied).
     Operation *op = value.getDefiningOp();
-    if (isa<ReshapeOp, TransposeOp, BroadcastOp, SliceOp>(op)) {
+    if (isa<tensor::CollapseShapeOp, tensor::ExpandShapeOp, TransposeOp,
+            BroadcastOp, SliceOp>(op)) {
       return process(op->getOperand(0), layout);
     }
 
@@ -549,7 +552,8 @@ bool checkMmaTypes(MatmulOp matmul) {
 
 bool isGraphInputValue(Value value) {
   while (Operation *op = value.getDefiningOp()) {
-    if (!isa<ReshapeOp, TransposeOp, BroadcastOp, SliceOp>(op)) {
+    if (!isa<tensor::CollapseShapeOp, tensor::ExpandShapeOp, TransposeOp,
+             BroadcastOp, SliceOp>(op)) {
       return false;
     }
     value = op->getOperand(0);

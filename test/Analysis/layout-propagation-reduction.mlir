@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt -test-layout-propagation -split-input-file %s -o /dev/null | FileCheck %s
+// RUN: tensor_ir-opt -tir-decompose-reshape -test-layout-propagation -split-input-file %s -o /dev/null | FileCheck %s
 
 // CHECK-LABEL: @reduction_single_dim
 // CHECK: nv_tensor_ir.reduce: #nv_tensor_ir.reduction_source<"(128,1,(64)):(64,0,(1))", #nv_tensor_ir.tensor_source<0, 0, "(128,64):(1,128)">>

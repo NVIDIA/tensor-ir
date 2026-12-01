@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt %s --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides,tile-selection),tir-bufferize,func.func(tir-form-grid))' | FileCheck %s
+// RUN: tensor_ir-opt %s --pass-pipeline='builtin.module(nv_tensor_ir.graph(tir-decompose-reshape,materialize-default-strides,tile-selection),tir-bufferize,func.func(tir-form-grid))' | FileCheck %s
 // RUN: tensor_ir-opt %s -layout-propagation-pipeline | FileCheck %s --check-prefix=LAYOUT
 
 // The transposed bias keeps the common iteration space split into (2,4).

@@ -45,7 +45,7 @@ are in `lib/Compiler/CudaTile/Pipelines.cpp`.
 
 | Stage | Builder | Passes |
 | :--- | :--- | :--- |
-| Graph analysis | `buildGraphAnalysisPipeline` | `materialize-default-strides`, `tir-disable-unaligned-tma-stores`, `tir-expand-ops`, `tir-resolve-dim-queries`, then `tile-analyzer` (LayoutPropagation) or `discover-iteration-space-info` (AffineMap) |
+| Graph analysis | `buildGraphAnalysisPipeline` | `materialize-default-strides`, `tir-disable-unaligned-tma-stores`, `tir-expand-ops`, `tir-decompose-reshape` (LayoutPropagation), `tir-resolve-dim-queries`, then `tile-analyzer` (LayoutPropagation) or `discover-iteration-space-info` (AffineMap) |
 | Tile selection | `buildTileSelectionPipeline` | `tile-selection` (LayoutPropagation) |
 | Program formation | `buildTensorIRTiledProgramFormationPipeline` | `tir-bufferize`, `tir-form-grid`, `tir-static-persistence` (static persistence only), `outline-tensor-ir-kernel` (LayoutPropagation) |
 | Device conversion | `buildTensorToCudaTileConversionOnlyPipeline` | `convert-tensor-to-cuda-tile`, cleanup, `tir-cuda-tile-insert-gdc-wait` (conservative GDC insertion on SM90+) |
