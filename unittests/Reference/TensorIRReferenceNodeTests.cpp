@@ -22,6 +22,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -29,6 +30,8 @@
 
 using namespace mlir::nv_tensor_ir::reference;
 using mlir::nv_tensor_ir::Comparator;
+using mlir::nv_tensor_ir::GatherMode;
+using IndexRangeList = llvm::SmallVector<std::pair<int64_t, int64_t>>;
 using mlir::nv_tensor_ir::ReductionMode;
 using mlir::nv_tensor_ir::Status;
 using mlir::nv_tensor_ir::StatusOr;
@@ -2685,6 +2688,294 @@ TEST(SliceNodeTest, SlicesWithStartsLimitsAndStrides) {
   }
 }
 
+TEST(GatherNodeTest, AppliesTheOutOfRangeModes) {
+  // Rows 0..3 of a 4x2 table hold 10*row + column.
+  auto table = makeTensor("table", {4, 2});
+  ASSERT_NE(table, nullptr);
+  for (int64_t row = 0; row < 4; ++row) {
+    for (int64_t column = 0; column < 2; ++column) {
+      table->hostElement<float>(row * 2 + column) =
+          static_cast<float>(10 * row + column);
+    }
+  }
+  auto indices = makeTensor("indices", {3, 1}, DataType::INT64);
+  ASSERT_NE(indices, nullptr);
+  indices->hostElement<int64_t>(0) = 2;
+  indices->hostElement<int64_t>(1) = -1;
+  indices->hostElement<int64_t>(2) = 7;
+
+  auto clamped = makeTensor("clamped", {3, 1, 2});
+  Status status = GatherNode(table, indices, clamped, /*dims=*/{0},
+                             /*batchDims=*/0, GatherMode::Clamp)
+                      .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  EXPECT_EQ(hostDataFloat(clamped)[0], 20.0f);
+  EXPECT_EQ(hostDataFloat(clamped)[2], 0.0f);
+  EXPECT_EQ(hostDataFloat(clamped)[5], 31.0f);
+
+  auto filled = makeTensor("filled", {3, 1, 2});
+  status = GatherNode(table, indices, filled, /*dims=*/{0}, /*batchDims=*/0,
+                      GatherMode::ZeroFill)
+               .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  EXPECT_EQ(hostDataFloat(filled)[1], 21.0f);
+  EXPECT_EQ(hostDataFloat(filled)[3], 0.0f);
+  EXPECT_EQ(hostDataFloat(filled)[4], 0.0f);
+
+  auto unchecked = makeTensor("unchecked", {3, 1, 2});
+  status = GatherNode(table, indices, unchecked, /*dims=*/{0},
+                      /*batchDims=*/0, GatherMode::Unchecked)
+               .execute();
+  EXPECT_FALSE(status.ok());
+}
+
+TEST(GatherNodeTest, GathersAlongInnerDimension) {
+  auto table = makeTensor("table", {2, 5});
+  auto indices = makeTensor("indices", {3, 1}, DataType::INT32);
+  auto output = makeTensor("output", {3, 2, 1});
+  ASSERT_NE(output, nullptr);
+  fillContiguous(table, 0.0f);
+  hostDataI32(indices)[0] = 4;
+  hostDataI32(indices)[1] = 0;
+  hostDataI32(indices)[2] = 4;
+  Status status = GatherNode(table, indices, output, /*dims=*/{1},
+                             /*batchDims=*/0, GatherMode::Clamp)
+                      .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  // Each window is a column of the table.
+  const std::vector<float> expected = {4, 9, 0, 5, 4, 9};
+  for (size_t i = 0; i < expected.size(); ++i) {
+    EXPECT_EQ(hostDataFloat(output)[i], expected[i]);
+  }
+}
+
+TEST(GatherNodeTest, NarrowsRandomIndicesToItsMode) {
+  auto table = makeTensor("table", {6, 2});
+  auto indices = makeTensor("indices", {256, 1}, DataType::INT64);
+  auto output = makeTensor("output", {256, 1, 2});
+  for (auto [mode, low, high] : {std::tuple{GatherMode::Unchecked, 0, 5},
+                                 std::tuple{GatherMode::Clamp, -1, 6}}) {
+    GatherNode node(table, indices, output, /*dims=*/{0}, /*batchDims=*/0,
+                    mode);
+    Node::IndexRanges ranges;
+    ASSERT_TRUE(node.narrowRandomIndexRanges({indices}, ranges).ok());
+    EXPECT_EQ(ranges.lookup(indices.get()), (IndexRangeList{{low, high}}));
+  }
+}
+
+TEST(GatherNodeTest, NarrowsRandomIndicesToWhatTheIndexTypeCanHold) {
+  // An si8 index cannot address rows past 127 of a 300-row source.
+  auto table = makeTensor("table", {300, 2});
+  auto indices = makeTensor("indices", {256, 1}, DataType::INT8);
+  auto output = makeTensor("output", {256, 1, 2});
+  ASSERT_NE(output, nullptr);
+  GatherNode node(table, indices, output, /*dims=*/{0}, /*batchDims=*/0,
+                  GatherMode::Unchecked);
+  Node::IndexRanges ranges;
+  ASSERT_TRUE(node.narrowRandomIndexRanges({indices}, ranges).ok());
+  EXPECT_EQ(ranges.lookup(indices.get()), (IndexRangeList{{0, 127}}));
+}
+
+// Windows of 2x3 at two-component starts, the first component along the
+// columns. A start that fits as an element but not as a window is out of
+// bounds: clamp moves it back, and zero-fill zeros the whole window.
+TEST(GatherNodeTest, GathersWindowsAtMultiComponentStarts) {
+  // Element [row, column] of the 4x5 table is 5 * row + column.
+  auto table = makeTensor("table", {4, 5});
+  auto indices = makeTensor("indices", {2, 2}, DataType::INT32);
+  ASSERT_NE(table, nullptr);
+  ASSERT_NE(indices, nullptr);
+  fillContiguous(table, 0.0f);
+  // Window 0 at column 1, row 1; window 1 at column 3, row 0.
+  hostDataI32(indices)[0] = 1;
+  hostDataI32(indices)[1] = 1;
+  hostDataI32(indices)[2] = 3;
+  hostDataI32(indices)[3] = 0;
+
+  auto clamped = makeTensor("clamped", {2, 2, 3});
+  Status status = GatherNode(table, indices, clamped, /*dims=*/{1, 0},
+                             /*batchDims=*/0, GatherMode::Clamp)
+                      .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  expectFloatData(clamped, {6, 7, 8, 11, 12, 13, 2, 3, 4, 7, 8, 9});
+
+  auto filled = makeTensor("filled", {2, 2, 3});
+  status = GatherNode(table, indices, filled, /*dims=*/{1, 0},
+                      /*batchDims=*/0, GatherMode::ZeroFill)
+               .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  expectFloatData(filled, {6, 7, 8, 11, 12, 13, 0, 0, 0, 0, 0, 0});
+}
+
+// A dimension that is not indexed starts at 0, and its window may be partial.
+TEST(GatherNodeTest, StartsDimensionsThatAreNotIndexedAtZero) {
+  auto table = makeTensor("table", {4, 5});
+  auto indices = makeTensor("indices", {1, 1}, DataType::INT32);
+  auto output = makeTensor("output", {1, 2, 2});
+  ASSERT_NE(output, nullptr);
+  fillContiguous(table, 0.0f);
+  hostDataI32(indices)[0] = 2;
+  Status status = GatherNode(table, indices, output, /*dims=*/{0},
+                             /*batchDims=*/0, GatherMode::Clamp)
+                      .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  expectFloatData(output, {10, 11, 15, 16});
+}
+
+// Each batch of the indices reads its own batch of the source.
+TEST(GatherNodeTest, GathersWithinEachBatch) {
+  // Element [batch, row, column] of the 2x3x2 source is
+  // 6 * batch + 2 * row + column.
+  auto source = makeTensor("source", {2, 3, 2});
+  auto indices = makeTensor("indices", {2, 1, 1}, DataType::INT32);
+  auto output = makeTensor("output", {2, 1, 1, 2});
+  ASSERT_NE(output, nullptr);
+  fillContiguous(source, 0.0f);
+  hostDataI32(indices)[0] = 2;
+  hostDataI32(indices)[1] = 0;
+  Status status = GatherNode(source, indices, output, /*dims=*/{1},
+                             /*batchDims=*/1, GatherMode::Clamp)
+                      .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  expectFloatData(output, {4, 5, 6, 7});
+}
+
+TEST(GatherNodeValidationTest, RejectsMismatchedBatchesAndWindows) {
+  auto source = makeTensor("source", {2, 3, 2});
+  auto indices = makeTensor("indices", {3, 1, 1}, DataType::INT32);
+  auto output = makeTensor("output", {2, 1, 1, 2});
+  ASSERT_NE(output, nullptr);
+  // The indices have three batches, the source two.
+  EXPECT_FALSE(GatherNode(source, indices, output, /*dims=*/{1},
+                          /*batchDims=*/1, GatherMode::Clamp)
+                   .validate()
+                   .ok());
+  // A batch dimension cannot be indexed.
+  auto batchIndices = makeTensor("batchIndices", {2, 1, 1}, DataType::INT32);
+  EXPECT_FALSE(GatherNode(source, batchIndices, output, /*dims=*/{0},
+                          /*batchDims=*/1, GatherMode::Clamp)
+                   .validate()
+                   .ok());
+  // A window of 4 rows does not fit in 3.
+  auto wide = makeTensor("wide", {2, 1, 4, 2});
+  EXPECT_FALSE(GatherNode(source, batchIndices, wide, /*dims=*/{1},
+                          /*batchDims=*/1, GatherMode::Clamp)
+                   .validate()
+                   .ok());
+}
+
+// The random starts of each component are drawn so that the window fits along
+// its dimension.
+TEST(GatherNodeTest, NarrowsRandomStartsPerComponent) {
+  auto table = makeTensor("table", {6, 10});
+  auto indices = makeTensor("indices", {256, 2}, DataType::INT64);
+  auto output = makeTensor("output", {256, 2, 3});
+  ASSERT_NE(output, nullptr);
+  GatherNode node(table, indices, output, /*dims=*/{0, 1}, /*batchDims=*/0,
+                  GatherMode::Unchecked);
+  Node::IndexRanges ranges;
+  ASSERT_TRUE(node.narrowRandomIndexRanges({indices}, ranges).ok());
+  EXPECT_EQ(ranges.lookup(indices.get()), (IndexRangeList{{0, 4}, {0, 7}}));
+}
+
+/// Fills the inputs of the graph \p source with random values and checks that
+/// its index input \p indexInput lies in [\p low, \p high] and that the graph
+/// executes.
+static void expectRandomIndicesIn(const char *source, size_t indexInput,
+                                  int32_t low, int32_t high) {
+  mlir::MLIRContext context;
+  context.getOrLoadDialect<mlir::nv_tensor_ir::TensorIRDialect>();
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(source, &context);
+  ASSERT_TRUE(module);
+  ReferenceGraph graph;
+  Status status = graph.buildFromMLIR(*module);
+  ASSERT_TRUE(status.ok()) << status.message();
+  status = graph.fillInputTensorsRandom(-1000.0f, 1000.0f, /*seed=*/0);
+  ASSERT_TRUE(status.ok()) << status.message();
+  auto indices = graph.getInputTensors()[indexInput];
+  std::set<int32_t> seen;
+  for (int64_t i = 0; i < indices->getTotalElements(); ++i) {
+    int32_t index = indices->hostElement<int32_t>(i);
+    EXPECT_GE(index, low);
+    EXPECT_LE(index, high);
+    seen.insert(index);
+  }
+  // Every accepted value is drawn, not only the ones of a single node.
+  EXPECT_EQ(seen.size(), static_cast<size_t>(high - low + 1));
+  status = graph.execute();
+  EXPECT_TRUE(status.ok()) << status.message();
+}
+
+// Two gathers share their indices, and each accepts values the other does
+// not: the clamp gather of a one-row source accepts [-1, 1], and the unchecked
+// gather of a ten-row source [0, 9]. In either order, the indices are drawn
+// from [0, 1], which both accept.
+TEST(ReferenceGraphTest, DrawsSharedRandomIndicesEveryGatherAccepts) {
+  expectRandomIndicesIn(R"MLIR(
+    nv_tensor_ir.graph @shared(%one: tensor<1x4xf32>, %ten: tensor<10x4xf32>,
+                               %idx: tensor<64x1xsi32>)
+        -> (tensor<64x1x4xf32>, tensor<64x1x4xf32>) {
+      %a = gather %ten[%idx] dims = [0] mode = unchecked
+          : tensor<10x4xf32>, tensor<64x1xsi32> -> tensor<64x1x4xf32>
+      %b = gather %one[%idx] dims = [0]
+          : tensor<1x4xf32>, tensor<64x1xsi32> -> tensor<64x1x4xf32>
+      results %a, %b : tensor<64x1x4xf32>, tensor<64x1x4xf32>
+    }
+  )MLIR",
+                        /*indexInput=*/2, /*low=*/0, /*high=*/1);
+  expectRandomIndicesIn(R"MLIR(
+    nv_tensor_ir.graph @shared(%one: tensor<1x4xf32>, %ten: tensor<10x4xf32>,
+                               %idx: tensor<64x1xsi32>)
+        -> (tensor<64x1x4xf32>, tensor<64x1x4xf32>) {
+      %a = gather %one[%idx] dims = [0]
+          : tensor<1x4xf32>, tensor<64x1xsi32> -> tensor<64x1x4xf32>
+      %b = gather %ten[%idx] dims = [0] mode = unchecked
+          : tensor<10x4xf32>, tensor<64x1xsi32> -> tensor<64x1x4xf32>
+      results %a, %b : tensor<64x1x4xf32>, tensor<64x1x4xf32>
+    }
+  )MLIR",
+                        /*indexInput=*/2, /*low=*/0, /*high=*/1);
+}
+
+TEST(ConstantNodeTest, RejectsIntegerLiteralForNonIntegerOutput) {
+  for (DataType dtype : {DataType::FLOAT32, DataType::BOOL}) {
+    auto output = makeTensor("output", {2}, dtype);
+    ASSERT_NE(output, nullptr);
+    Status status = ConstantNode(output, llvm::APInt(32, 7)).execute();
+    EXPECT_FALSE(status.ok()) << getEnumName(dtype);
+  }
+}
+
+TEST(GatherNodeTest, KeepsHugeUnsignedIndicesPastTheEnd) {
+  // An index above the largest int64_t stays out of bounds instead of
+  // wrapping to a negative index.
+  auto table = makeTensor("table", {4, 1});
+  auto indices = makeTensor("indices", {1, 1}, DataType::UINT64);
+  ASSERT_NE(indices, nullptr);
+  fillContiguous(table, 0.0f);
+  indices->hostElement<uint64_t>(0) = std::numeric_limits<uint64_t>::max();
+
+  auto clamped = makeTensor("clamped", {1, 1, 1});
+  ASSERT_TRUE(GatherNode(table, indices, clamped, /*dims=*/{0},
+                         /*batchDims=*/0, GatherMode::Clamp)
+                  .execute()
+                  .ok());
+  EXPECT_EQ(hostDataFloat(clamped)[0], 3.0f);
+
+  auto filled = makeTensor("filled", {1, 1, 1});
+  ASSERT_TRUE(GatherNode(table, indices, filled, /*dims=*/{0},
+                         /*batchDims=*/0, GatherMode::ZeroFill)
+                  .execute()
+                  .ok());
+  EXPECT_EQ(hostDataFloat(filled)[0], 0.0f);
+
+  auto unchecked = makeTensor("unchecked", {1, 1, 1});
+  EXPECT_FALSE(GatherNode(table, indices, unchecked, /*dims=*/{0},
+                          /*batchDims=*/0, GatherMode::Unchecked)
+                   .execute()
+                   .ok());
+}
+
 TEST(SliceNodeTest, SlicesFusedFloatToBfloatConvertResult) {
   auto input = makeTensor("input", {1024, 2}, DataType::FLOAT32);
   auto converted = makeTensor("converted", {1024, 2}, DataType::BFLOAT16);
@@ -3366,6 +3657,55 @@ TEST(ReferenceGraphTest, SlicesPaddedStorageWithNonUnitSteps) {
     EXPECT_EQ(output->getStorageIndex(i), expectedOffsets[i]);
     EXPECT_EQ(output->hostElement<float>(i), expectedValues[i]);
   }
+}
+
+// Random indices that feed an unchecked gather are redrawn inside the source,
+// so the reference can execute the graph.
+TEST(ReferenceGraphTest, DrawsRandomGatherIndicesInRange) {
+  expectRandomIndicesIn(R"MLIR(
+    nv_tensor_ir.graph @gather_rows(%table: tensor<6x4xf32>, %idx: tensor<64x1xsi32>)
+        -> tensor<64x1x4xf32> {
+      %rows = gather %table[%idx] dims = [0] mode = unchecked
+          : tensor<6x4xf32>, tensor<64x1xsi32> -> tensor<64x1x4xf32>
+      results %rows : tensor<64x1x4xf32>
+    }
+  )MLIR",
+                        /*indexInput=*/1, /*low=*/0, /*high=*/5);
+}
+
+// Each start component of an unchecked gather is drawn so that the window
+// fits along its dimension, and the batches of a gather are interpreted.
+TEST(ReferenceGraphTest, DrawsRandomGatherStartsPerComponent) {
+  const char *source = R"MLIR(
+    nv_tensor_ir.graph @windows(%table: tensor<2x6x10xf32>,
+                                %idx: tensor<2x32x2xsi32>)
+        -> tensor<2x32x2x3xf32> {
+      %windows = gather %table[%idx] dims = [2, 1] batch_dims = 1
+          mode = unchecked
+          : tensor<2x6x10xf32>, tensor<2x32x2xsi32> -> tensor<2x32x2x3xf32>
+      results %windows : tensor<2x32x2x3xf32>
+    }
+  )MLIR";
+  mlir::MLIRContext context;
+  context.getOrLoadDialect<mlir::nv_tensor_ir::TensorIRDialect>();
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(source, &context);
+  ASSERT_TRUE(module);
+  ReferenceGraph graph;
+  Status status = graph.buildFromMLIR(*module);
+  ASSERT_TRUE(status.ok()) << status.message();
+  status = graph.fillInputTensorsRandom(-1000.0f, 1000.0f, /*seed=*/0);
+  ASSERT_TRUE(status.ok()) << status.message();
+  auto indices = graph.getInputTensors()[1];
+  // Component 0 indexes the 10 columns with windows of 3, component 1 the 6
+  // rows with windows of 2.
+  const int32_t highs[] = {7, 4};
+  for (int64_t i = 0; i < indices->getTotalElements(); ++i) {
+    int32_t start = indices->hostElement<int32_t>(i);
+    EXPECT_GE(start, 0);
+    EXPECT_LE(start, highs[i % 2]);
+  }
+  status = graph.execute();
+  EXPECT_TRUE(status.ok()) << status.message();
 }
 
 TEST(ReshapeNodeTest, PreservesCanonicalLinearOrder) {

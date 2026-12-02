@@ -94,3 +94,14 @@ func.func @mixed_coordinates(%base: memref<f32>, %column: index) {
       : tensor<8x8x8xf32>, memref<64x128x256xf32, strided<[32768, 256, 1], offset: 0>>
   return
 }
+
+func.func @gather_load(%table: memref<?x128xf32>, %offsets: tensor<4x128xsi64>,
+                       %mask: tensor<4x128xi1>) -> tensor<4x128xf32> {
+  // CHECK-LABEL: func.func @gather_load(
+  // CHECK-SAME: %[[TABLE:[^:]+]]: memref<?x128xf32>, %[[OFFSETS:[^:]+]]: tensor<4x128xsi64>, %[[MASK:[^:]+]]: tensor<4x128xi1>
+  // CHECK: %[[TILE:.*]] = nv_tensor_ir.gather_load %[[TABLE]][%[[OFFSETS]]] mask %[[MASK]] padding <zero>
+  // CHECK: return %[[TILE]]
+  %tile = nv_tensor_ir.gather_load %table[%offsets] mask %mask padding <zero>
+      : memref<?x128xf32>, tensor<4x128xsi64>, tensor<4x128xi1> to tensor<4x128xf32>
+  return %tile : tensor<4x128xf32>
+}

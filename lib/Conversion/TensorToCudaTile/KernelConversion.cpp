@@ -22,6 +22,7 @@
 
 #include "cuda_tile/Dialect/CudaTile/IR/Ops.h"
 #include <cstdint>
+#include <limits>
 
 namespace mlir::nv_tensor_ir::tensor_to_cuda_tile {
 namespace {
@@ -460,6 +461,104 @@ public:
           tile, partition, indices, /*token=*/nullptr, hints);
       rewriter.eraseOp(op);
     }
+    return success();
+  }
+};
+
+/// The value of a padding mode, as a tile of `type`.
+static Value createPaddingTile(ConversionPatternRewriter &rewriter,
+                               Location loc, cuda_tile::TileType type,
+                               TilePadding padding) {
+  if (!isa<FloatType>(type.getElementType())) {
+    return createConstant(rewriter, loc, type, int64_t{0});
+  }
+  double value = 0.0;
+  switch (padding) {
+  case TilePadding::Zero:
+    break;
+  case TilePadding::NegZero:
+    value = -0.0;
+    break;
+  case TilePadding::NaN:
+    value = std::numeric_limits<double>::quiet_NaN();
+    break;
+  case TilePadding::PosInf:
+    value = std::numeric_limits<double>::infinity();
+    break;
+  case TilePadding::NegInf:
+    value = -std::numeric_limits<double>::infinity();
+    break;
+  }
+  return createConstant(rewriter, loc, type, value);
+}
+
+/// The pointers to the elements `offsets` past the origin of a memref: its
+/// aligned base plus its offset, broadcast to the shape of `offsets`.
+static FailureOr<Value>
+createElementPointers(ConversionPatternRewriter &rewriter, Location loc,
+                      MemRefType memrefType, ValueRange descriptor,
+                      Value offsets) {
+  FailureOr<ConvertedMemRef> decoded =
+      decodeMemRef(rewriter, loc, memrefType, descriptor);
+  if (failed(decoded)) {
+    return failure();
+  }
+  Type elementType =
+      convertElementType(rewriter.getContext(), memrefType.getElementType());
+  auto [strides, staticOffset] = memrefType.getStridesAndOffset();
+  Value origin = applyOffsetAndAlignment(
+      rewriter, loc, decoded->base, decoded->offset,
+      ShapedType::isDynamic(staticOffset) ? 1 : staticOffset,
+      /*alignment=*/0, elementType);
+  ArrayRef<int64_t> shape =
+      cast<cuda_tile::TileType>(offsets.getType()).getShape();
+  auto pointerType = cuda_tile::PointerType::get(elementType);
+  Value pointers = origin;
+  if (!shape.empty()) {
+    auto unitType = cuda_tile::TileType::get(
+        SmallVector<int64_t>(shape.size(), 1), pointerType);
+    auto pointersType = cuda_tile::TileType::get(shape, pointerType);
+    pointers = cuda_tile::ReshapeOp::create(rewriter, loc, unitType, origin);
+    pointers =
+        cuda_tile::BroadcastOp::create(rewriter, loc, pointersType, pointers);
+  }
+  return cuda_tile::OffsetOp::create(rewriter, loc, pointers, offsets)
+      .getResult();
+}
+
+/// Lowers a gather load to a load through a tile of pointers: the origin of
+/// the memref broadcast to the tile shape and advanced by the offsets.
+class GatherLoadConversion : public OpConversionPattern<GatherLoadOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(GatherLoadOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    auto tileType = getTypeConverter()->convertType<cuda_tile::TileType>(
+        op.getTile().getType());
+    if (!tileType) {
+      return failure();
+    }
+    FailureOr<Value> pointers = createElementPointers(
+        rewriter, loc, cast<MemRefType>(op.getSource().getType()),
+        adaptor.getSource(), adaptor.getOffsets().front());
+    if (failed(pointers)) {
+      return rewriter.notifyMatchFailure(op, "failed to decode the memref");
+    }
+    Value mask = op.getMask() ? adaptor.getMask().front() : Value();
+    Value padding;
+    if (std::optional<TilePadding> mode = op.getPadding()) {
+      padding = createPaddingTile(rewriter, loc, tileType, *mode);
+    }
+    auto load = cuda_tile::LoadPtrTkoOp::create(
+        rewriter, loc, tileType,
+        cuda_tile::TokenType::get(rewriter.getContext()),
+        cuda_tile::MemoryOrderingSemantics::WEAK, /*memory_scope=*/nullptr,
+        *pointers, mask, padding, /*token=*/nullptr,
+        /*optimization_hints=*/nullptr);
+    rewriter.replaceOp(op, load.getResult());
     return success();
   }
 };
@@ -917,8 +1016,9 @@ LogicalResult convertKernels(ModuleOp module,
   patterns.add<KernelFuncConversion>(typeConverter, context, optimizationHints);
   patterns.add<
       ReturnConversion, UnrealizedCastConversion, TiledMemoryConversion<LoadOp>,
-      TiledMemoryConversion<StoreOp>, BlockIdConversion, GridDimConversion,
-      ForConversion, IfConversion, YieldConversion, ArithConstantConversion,
+      TiledMemoryConversion<StoreOp>, GatherLoadConversion, BlockIdConversion,
+      GridDimConversion, ForConversion, IfConversion, YieldConversion,
+      ArithConstantConversion,
       IndexCastConversion<arith::IndexCastOp, cuda_tile::Signedness::Signed>,
       IndexCastConversion<arith::IndexCastUIOp,
                           cuda_tile::Signedness::Unsigned>,

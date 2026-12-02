@@ -165,3 +165,49 @@ func.func @degenerate_store(%view: memref<1x16xf32>, %tile: tensor<1x16xf32>) {
   nv_tensor_ir.store %tile, %view tile_indices [0, 0], alignment 4 : tensor<1x16xf32>, memref<1x16xf32>
   return
 }
+
+// -----
+
+func.func @gather_load_wrong_element_type(%source: memref<16xf32>, %offsets: tensor<4xsi64>) {
+  // expected-error @below {{expects the source and the tile to have the same element type}}
+  %tile = nv_tensor_ir.gather_load %source[%offsets]
+      : memref<16xf32>, tensor<4xsi64> to tensor<4xf16>
+  return
+}
+
+// -----
+
+func.func @gather_load_wrong_mask_shape(%source: memref<16xf32>, %offsets: tensor<4xsi64>,
+                                        %mask: tensor<8xi1>) {
+  // expected-error @below {{expects the offsets and the mask to have the shape of the tile}}
+  %tile = nv_tensor_ir.gather_load %source[%offsets] mask %mask
+      : memref<16xf32>, tensor<4xsi64>, tensor<8xi1> to tensor<4xf32>
+  return
+}
+
+// -----
+
+func.func @gather_load_integer_infinity(%source: memref<16xsi32>, %offsets: tensor<4xsi64>) {
+  // expected-error @below {{padding pos_inf requires a floating-point element type, got 'si32'}}
+  %tile = nv_tensor_ir.gather_load %source[%offsets] padding <pos_inf>
+      : memref<16xsi32>, tensor<4xsi64> to tensor<4xsi32>
+  return
+}
+
+// -----
+
+func.func @gather_load_fp8_infinity(%source: memref<16xf8E4M3FN>, %offsets: tensor<4xsi64>) {
+  // expected-error @below {{padding pos_inf is not a value of the element type 'f8E4M3FN'}}
+  %tile = nv_tensor_ir.gather_load %source[%offsets] padding <pos_inf>
+      : memref<16xf8E4M3FN>, tensor<4xsi64> to tensor<4xf8E4M3FN>
+  return
+}
+
+// -----
+
+func.func @gather_load_fp4_nan(%source: memref<16xf4E2M1FN>, %offsets: tensor<4xsi64>) {
+  // expected-error @below {{padding nan is not a value of the element type 'f4E2M1FN'}}
+  %tile = nv_tensor_ir.gather_load %source[%offsets] padding <nan>
+      : memref<16xf4E2M1FN>, tensor<4xsi64> to tensor<4xf4E2M1FN>
+  return
+}

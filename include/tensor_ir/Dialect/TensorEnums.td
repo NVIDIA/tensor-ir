@@ -246,4 +246,29 @@ def DimState : I32EnumAttr<
   }];
 }
 
+//
+// GatherMode
+//
+def GATHER_CLAMP : I32EnumAttrCase<"Clamp", 0, "clamp">;
+def GATHER_ZERO_FILL : I32EnumAttrCase<"ZeroFill", 1, "zero_fill">;
+def GATHER_UNCHECKED : I32EnumAttrCase<"Unchecked", 2, "unchecked">;
+
+def GatherMode: I32EnumAttr<
+    "GatherMode",
+    "GatherMode enum",
+    [GATHER_CLAMP, GATHER_ZERO_FILL, GATHER_UNCHECKED]> {
+  let cppNamespace = TensorIR_Dialect.cppNamespace;
+  let genSpecializedAttr = 1;
+  let description = [{
+    This enum describes what `gather` does with a window that does not lie
+    fully inside the source. A negative start is out of bounds; it is not
+    wrapped around.
+    - clamp: Move each start the least amount that makes the window fit.
+    - zero_fill: Produce a window of zeros.
+    - unchecked: The behavior is undefined.
+    Enum cases: }]
+     # !interleave(!foreach(case, enumerants, " " # case.str), ",")
+     # "\n";
+}
+
 #endif  // TENSORIR_DIALECT_TENSORENUMS_TD

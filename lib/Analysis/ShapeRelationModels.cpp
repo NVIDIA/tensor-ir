@@ -259,6 +259,32 @@ static void modelConcatenate(ShapeRelationBuilder &builder,
   }
 }
 
+/// Equates the extents a gather requires to be equal: the batch extents agree
+/// across the source, indices and result, the result holds as many windows
+/// as the indices, and a dynamic window covers its whole source dimension.
+static void modelGather(ShapeRelationBuilder &builder, GatherOp gather) {
+  Value src = gather.getSrc();
+  Value indices = gather.getIndices();
+  Value result = gather.getResult();
+  const int64_t batchDims = gather.getBatchDims();
+  for (int64_t dim = 0; dim < batchDims; ++dim) {
+    PolyExpr extent = builder.getExpr(src, dim);
+    builder.equate(extent, builder.getExpr(indices, dim), gather, dim);
+    builder.equate(extent, builder.getExpr(result, dim), gather, dim);
+  }
+  builder.equate(builder.getExpr(indices, batchDims),
+                 builder.getExpr(result, batchDims), gather, batchDims);
+  // Result dimension d + 1 is the window extent in source dimension d. The
+  // verifier allows a dynamic one only where it is the whole source extent.
+  auto resultType = cast<RankedTensorType>(result.getType());
+  for (int64_t dim = batchDims; dim + 1 < resultType.getRank(); ++dim) {
+    if (resultType.isDynamicDim(dim + 1)) {
+      builder.equate(builder.getExpr(src, dim),
+                     builder.getExpr(result, dim + 1), gather, dim + 1);
+    }
+  }
+}
+
 /// Equates the data-operand and result dimensions that index the same loop.
 static void modelIterationDomain(ShapeRelationBuilder &builder,
                                  IterationDomainOpInterface domain) {
@@ -371,6 +397,10 @@ void nv_tensor_ir::detail::populateShapeRelations(
           })
           .Case([&](AssumeShapeOp assume) {
             modelAssumeShape(builder, assume);
+            return true;
+          })
+          .Case([&](GatherOp gather) {
+            modelGather(builder, gather);
             return true;
           })
           .Case([&](UpdateSliceOp updateSlice) {

@@ -7,6 +7,7 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLExtras.h"
 
 #include "ConstantUtils.h"
 #include "DataTypeDispatch.h"
@@ -18,6 +19,7 @@
 #include <cuda_fp8.h>
 #include <functional>
 #include <limits>
+#include <random>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -639,7 +641,6 @@ Status ConstantNode::validate() const {
   if (!isSupportedConstantDataType(dtype)) {
     return unsupportedDataType(dtype, "constant");
   }
-
   return dispatchDataType(dtype, [&](auto typeTag) -> Status {
     using T = typename decltype(typeTag)::Type;
     if (const auto *exact = std::get_if<llvm::APInt>(&literal)) {
@@ -1035,12 +1036,258 @@ Status SliceNode::computeValidated() {
 }
 
 // ============================================================================
+// Gather Node
+// ============================================================================
+
+/// The integer element of \p tensor at \p coord. An unsigned element above
+/// the largest int64_t saturates to it rather than wrapping to a negative
+/// index, so it stays past the end of any extent.
+static StatusOr<int64_t> readIndex(const SimplifiedTensor &tensor,
+                                   llvm::ArrayRef<int64_t> coord) {
+  int64_t value = 0;
+  TIR_RETURN_IF_ERROR(
+      dispatchDataType(tensor.getDataType(), [&](auto tag) -> Status {
+        using T = typename decltype(tag)::Type;
+        if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
+          T element = tensor.hostElement<T>(coord);
+          if constexpr (std::is_unsigned_v<T> && sizeof(T) >= sizeof(int64_t)) {
+            constexpr uint64_t largest =
+                static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
+            value = element > largest ? std::numeric_limits<int64_t>::max()
+                                      : static_cast<int64_t>(element);
+          } else {
+            value = static_cast<int64_t>(element);
+          }
+          return Status::Ok();
+        } else {
+          return Status::InvalidArgument("indices must have an integer type");
+        }
+      }));
+  return value;
+}
+
+/// The smallest and largest values of an integer index type, the largest
+/// saturated to int64_t.
+static StatusOr<std::pair<int64_t, int64_t>> getIndexLimits(DataType dtype) {
+  std::pair<int64_t, int64_t> limits;
+  TIR_RETURN_IF_ERROR(dispatchDataType(dtype, [&](auto tag) -> Status {
+    using T = typename decltype(tag)::Type;
+    if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
+      limits.first = static_cast<int64_t>(std::numeric_limits<T>::min());
+      limits.second =
+          static_cast<uint64_t>(std::numeric_limits<T>::max()) >
+                  static_cast<uint64_t>(std::numeric_limits<int64_t>::max())
+              ? std::numeric_limits<int64_t>::max()
+              : static_cast<int64_t>(std::numeric_limits<T>::max());
+      return Status::Ok();
+    } else {
+      return Status::InvalidArgument("indices must have an integer type");
+    }
+  }));
+  return limits;
+}
+
+/// Whether \p tensor is one of the graph inputs \p inputs.
+static bool
+isGraphInput(const std::shared_ptr<SimplifiedTensor> &tensor,
+             llvm::ArrayRef<std::shared_ptr<SimplifiedTensor>> inputs) {
+  return llvm::is_contained(inputs, tensor);
+}
+
+Status GatherNode::validate() const {
+  TIR_RETURN_IF_ERROR(validateTensors(
+      {{"Source", source}, {"Indices", indices}, {"Output", output}}));
+  TIR_RETURN_IF_ERROR(
+      validateSameType({{"Source", source}, {"Output", output}}));
+  if (getDataTypeSize(source->getDataType()) == 0) {
+    return unsupportedDataType(source->getDataType(), "gather");
+  }
+  if (!isIntegerDataType(indices->getDataType()) ||
+      indices->getDataType() == DataType::BOOL) {
+    return Status::InvalidArgument("Gather indices must have an integer type");
+  }
+  const auto &sourceDims = source->getDims();
+  const auto &indexDims = indices->getDims();
+  const auto &outputDims = output->getDims();
+  const int64_t rank = static_cast<int64_t>(sourceDims.size());
+  if (batchDims < 0 || batchDims >= rank) {
+    return Status::InvalidArgument(
+        "Gather batch dimensions " + std::to_string(batchDims) +
+        " must be fewer than the source rank " + std::to_string(rank));
+  }
+  if (dims.empty()) {
+    return Status::InvalidArgument("Gather needs at least one indexed "
+                                   "dimension");
+  }
+  std::vector<bool> indexed(rank, false);
+  for (int64_t dim : dims) {
+    if (dim < batchDims || dim >= rank || indexed[dim]) {
+      return Status::InvalidArgument(
+          "Gather dimension " + std::to_string(dim) +
+          " must be a distinct non-batch source dimension");
+    }
+    indexed[dim] = true;
+  }
+  if (static_cast<int64_t>(indexDims.size()) != batchDims + 2 ||
+      indexDims.back() != static_cast<int64_t>(dims.size())) {
+    return Status::InvalidArgument(
+        "Gather indices must have the batch dimensions, the windows, and " +
+        std::to_string(dims.size()) + " start components");
+  }
+  if (static_cast<int64_t>(outputDims.size()) != rank + 1) {
+    return Status::InvalidArgument("Gather output rank must be the source "
+                                   "rank plus one");
+  }
+  for (int64_t dim = 0; dim < batchDims; ++dim) {
+    if (indexDims[dim] != sourceDims[dim] ||
+        outputDims[dim] != sourceDims[dim]) {
+      return Status::InvalidArgument("Gather batch dimension " +
+                                     std::to_string(dim) +
+                                     " must match the source");
+    }
+  }
+  if (outputDims[batchDims] != indexDims[batchDims]) {
+    return Status::InvalidArgument("Gather output must have one window per "
+                                   "start");
+  }
+  for (int64_t dim = batchDims; dim < rank; ++dim) {
+    if (outputDims[dim + 1] > sourceDims[dim]) {
+      return Status::InvalidArgument(
+          "Gather window exceeds the source in dimension " +
+          std::to_string(dim));
+    }
+  }
+  return Status::Ok();
+}
+
+Status GatherNode::narrowRandomIndexRanges(
+    llvm::ArrayRef<std::shared_ptr<SimplifiedTensor>> inputs,
+    IndexRanges &ranges) const {
+  if (!isGraphInput(indices, inputs)) {
+    return Status::Ok();
+  }
+  const int64_t margin = mode == GatherMode::Unchecked ? 0 : 1;
+  // The starts are drawn from what the index type can hold, so a narrow type
+  // does not wrap them.
+  TIR_ASSIGN_OR_RETURN(auto limits, getIndexLimits(indices->getDataType()));
+  llvm::SmallVector<std::pair<int64_t, int64_t>> columns;
+  for (int64_t dim : dims) {
+    const int64_t highest = source->getDims()[dim] - output->getDims()[dim + 1];
+    const int64_t low = std::max(-margin, limits.first);
+    const int64_t high = std::min(highest + margin, limits.second);
+    if (low > high) {
+      return Status::InvalidArgument(
+          "Gather indices cannot hold a start of the source extent");
+    }
+    columns.push_back({low, high});
+  }
+  auto [it, inserted] = ranges.try_emplace(indices.get(), columns);
+  if (!inserted) {
+    for (auto [range, column] : llvm::zip_equal(it->second, columns)) {
+      range = {std::max(range.first, column.first),
+               std::min(range.second, column.second)};
+    }
+  }
+  return Status::Ok();
+}
+
+Status fillRandomIndices(SimplifiedTensor &tensor,
+                         llvm::ArrayRef<std::pair<int64_t, int64_t>> ranges,
+                         std::mt19937 &gen) {
+  const int64_t columns =
+      tensor.getDims().empty() ? 1 : tensor.getDims().back();
+  if (static_cast<int64_t>(ranges.size()) != columns) {
+    return Status::InvalidArgument("Index input needs one range per position "
+                                   "along its last dimension");
+  }
+  std::vector<std::uniform_int_distribution<int64_t>> distributions;
+  for (auto [low, high] : ranges) {
+    distributions.emplace_back(low, high);
+  }
+  return dispatchDataType(tensor.getDataType(), [&](auto tag) -> Status {
+    using T = typename decltype(tag)::Type;
+    if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
+      for (int64_t i = 0, e = tensor.getTotalElements(); i < e; ++i) {
+        tensor.hostElement<T>(i) =
+            static_cast<T>(distributions[i % columns](gen));
+      }
+      return Status::Ok();
+    } else {
+      return Status::InvalidArgument("indices must have an integer type");
+    }
+  });
+}
+
+Status GatherNode::computeValidated() {
+  const size_t elementSize = getDataTypeSize(output->getDataType());
+  const auto *sourcePtr = static_cast<const char *>(source->hostPtr());
+  auto *outputPtr = static_cast<char *>(output->hostPtr());
+  const auto &sourceDims = source->getDims();
+  const auto &outputDims = output->getDims();
+  const int64_t rank = static_cast<int64_t>(sourceDims.size());
+  // The starts of the current window, which the output visits one after
+  // another since the window extents are its innermost dimensions.
+  std::vector<int64_t> windowCoord;
+  std::vector<int64_t> start(rank, 0);
+  bool outOfBounds = false;
+  for (int64_t linearIndex = 0, e = output->getTotalElements(); linearIndex < e;
+       ++linearIndex) {
+    std::vector<int64_t> coord = unravelIndex(linearIndex, outputDims);
+    char *destination =
+        outputPtr + output->getStorageIndex(coord) * elementSize;
+    std::vector<int64_t> window(coord.begin(), coord.begin() + batchDims + 1);
+    if (window != windowCoord) {
+      windowCoord = window;
+      outOfBounds = false;
+      std::vector<int64_t> indexCoord(window);
+      indexCoord.push_back(0);
+      for (auto [component, dim] : llvm::enumerate(dims)) {
+        indexCoord.back() = static_cast<int64_t>(component);
+        TIR_ASSIGN_OR_RETURN(int64_t value, readIndex(*indices, indexCoord));
+        const int64_t highest = sourceDims[dim] - outputDims[dim + 1];
+        if (value < 0 || value > highest) {
+          switch (mode) {
+          case GatherMode::Clamp:
+            value = std::clamp<int64_t>(value, 0, highest);
+            break;
+          case GatherMode::ZeroFill:
+            outOfBounds = true;
+            break;
+          case GatherMode::Unchecked:
+            return Status::InvalidArgument(
+                "Gather start " + std::to_string(value) +
+                " is out of range for an unchecked window of extent " +
+                std::to_string(outputDims[dim + 1]) + " in a dimension of " +
+                std::to_string(sourceDims[dim]));
+          }
+        }
+        start[dim] = value;
+      }
+    }
+    if (outOfBounds) {
+      std::memset(destination, 0, elementSize);
+      continue;
+    }
+    std::vector<int64_t> sourceCoord(coord.begin(), coord.begin() + batchDims);
+    for (int64_t dim = batchDims; dim < rank; ++dim) {
+      sourceCoord.push_back(start[dim] + coord[dim + 1]);
+    }
+    std::memcpy(destination,
+                sourcePtr + source->getStorageIndex(sourceCoord) * elementSize,
+                elementSize);
+  }
+  return Status::Ok();
+}
+
+// ============================================================================
 // ToIndex Node
 // ============================================================================
 
-/// The integer element of \p tensor at \p coord.
-static StatusOr<int64_t> readIndex(const SimplifiedTensor &tensor,
-                                   llvm::ArrayRef<int64_t> coord) {
+/// The integer element of \p tensor at \p coord, converted by value. Unlike
+/// readIndex, an unsigned 64-bit element above the largest int64_t keeps its
+/// bit pattern, as arith.index_castui does.
+static StatusOr<int64_t> readElement(const SimplifiedTensor &tensor,
+                                     llvm::ArrayRef<int64_t> coord) {
   int64_t value = 0;
   TIR_RETURN_IF_ERROR(
       dispatchDataType(tensor.getDataType(), [&](auto tag) -> Status {
@@ -1087,7 +1334,7 @@ Status ToIndexNode::validate() const {
 Status ToIndexNode::computeValidated() {
   TIR_ASSIGN_OR_RETURN(
       int64_t value,
-      readIndex(*input, std::vector<int64_t>(input->getDims().size(), 0)));
+      readElement(*input, std::vector<int64_t>(input->getDims().size(), 0)));
   return writeIndex(*output, std::vector<int64_t>(output->getDims().size(), 0),
                     value);
 }

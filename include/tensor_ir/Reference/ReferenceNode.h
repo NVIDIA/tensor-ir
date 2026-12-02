@@ -9,9 +9,15 @@
 #include "tensor_ir/Support/Status.h"
 
 #include "llvm/ADT/APInt.h"
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallVector.h"
 
 #include <memory>
+#include <optional>
+#include <random>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -47,6 +53,25 @@ public:
   Status execute() {
     TIR_RETURN_IF_ERROR(validate());
     return computeValidated();
+  }
+
+  /// The range of values, inclusive, that each random index input may take,
+  /// one range per position along its last dimension: column k of a gather
+  /// index matrix holds start component k.
+  using IndexRanges =
+      llvm::DenseMap<const SimplifiedTensor *,
+                     llvm::SmallVector<std::pair<int64_t, int64_t>>>;
+
+  /// Narrow \p ranges to the values this node accepts for those of its index
+  /// operands that are among the graph inputs \p inputs, as of indices whose
+  /// out-of-range behavior is undefined and would make the reference result
+  /// arbitrary. The graph intersects the ranges of every node before it
+  /// draws the index inputs, so an input shared by several nodes gets values
+  /// that all of them accept.
+  virtual Status narrowRandomIndexRanges(
+      llvm::ArrayRef<std::shared_ptr<SimplifiedTensor>> inputs,
+      IndexRanges &ranges) const {
+    return Status::Ok();
   }
 
   /// Getters
@@ -289,6 +314,50 @@ private:
   std::vector<int64_t> limits;
   std::vector<int64_t> sliceStrides;
   std::vector<std::shared_ptr<SimplifiedTensor>> dynamicStarts;
+};
+
+// ============================================================================
+// Gather Node
+// ============================================================================
+
+/// Node for gathering windows of a tensor at computed starts.
+///
+/// For `batchDims` leading batch dimensions B, the indices have shape
+/// `[batch..., N, K]` and the output `[batch..., N, w...]`, with one window
+/// extent per non-batch source dimension. Element `[b, n, w]` of the output is
+/// element `[b, start + w]` of the source, where the start along `dims[k]` is
+/// `indices[b, n, k]` and 0 along the other dimensions. A window that does not
+/// fit in the source is clamped, gives zeros, or is an error, following the
+/// gather mode.
+class GatherNode : public Node {
+public:
+  GatherNode(std::shared_ptr<SimplifiedTensor> source,
+             std::shared_ptr<SimplifiedTensor> indices,
+             std::shared_ptr<SimplifiedTensor> output,
+             std::vector<int64_t> dims, int64_t batchDims, GatherMode mode,
+             const std::string &mlirOp = "")
+      : Node("gather", mlirOp), source(std::move(source)),
+        indices(std::move(indices)), output(std::move(output)),
+        dims(std::move(dims)), batchDims(batchDims), mode(mode) {}
+
+  Status validate() const override;
+
+  /// Random starts of a graph input are drawn from the valid range of each
+  /// component, or for the clamp and zero-fill modes from one more on each
+  /// side.
+  Status narrowRandomIndexRanges(
+      llvm::ArrayRef<std::shared_ptr<SimplifiedTensor>> inputs,
+      IndexRanges &ranges) const override;
+
+private:
+  Status computeValidated() override;
+
+  std::shared_ptr<SimplifiedTensor> source;
+  std::shared_ptr<SimplifiedTensor> indices;
+  std::shared_ptr<SimplifiedTensor> output;
+  std::vector<int64_t> dims;
+  int64_t batchDims;
+  GatherMode mode;
 };
 
 // ============================================================================
@@ -799,6 +868,13 @@ private:
   std::shared_ptr<SimplifiedTensor> B_;
   std::shared_ptr<SimplifiedTensor> C_;
 };
+/// Fill the integer \p tensor with values drawn uniformly from \p ranges:
+/// the element at position k along the last dimension from range k, or from
+/// the single range for a tensor of rank 0.
+Status fillRandomIndices(SimplifiedTensor &tensor,
+                         llvm::ArrayRef<std::pair<int64_t, int64_t>> ranges,
+                         std::mt19937 &gen);
+
 } // namespace mlir::nv_tensor_ir::reference
 
 #endif // TENSOR_IR_REFERENCE_REFERENCENODE_H

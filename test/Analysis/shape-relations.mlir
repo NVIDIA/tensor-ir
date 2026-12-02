@@ -880,3 +880,30 @@ nv_tensor_ir.graph @update_slice_extents(
   %eq1 = arith.cmpi eq, %d1, %o1 {test.shape_query = "cols_equal"} : index
   results %out : tensor<?x?xf32>
 }
+
+// -----
+
+// The batch extents of a gather agree across the source, indices and result,
+// the result holds as many windows as the indices, and a dynamic window is
+// the whole source extent.
+nv_tensor_ir.graph @gather_extents(
+    %src: tensor<?x?x128xf32>, %idx: tensor<?x?x1xsi32>) -> tensor<?x?x?x4xf32> {
+  %out = gather %src[%idx] dims = [2] batch_dims = 1
+      : tensor<?x?x128xf32>, tensor<?x?x1xsi32> -> tensor<?x?x?x4xf32>
+  %s0 = nv_tensor_ir.dim %src dimension = 0 : tensor<?x?x128xf32>
+  %s1 = nv_tensor_ir.dim %src dimension = 1 : tensor<?x?x128xf32>
+  %i0 = nv_tensor_ir.dim %idx dimension = 0 : tensor<?x?x1xsi32>
+  %i1 = nv_tensor_ir.dim %idx dimension = 1 : tensor<?x?x1xsi32>
+  %o0 = nv_tensor_ir.dim %out dimension = 0 : tensor<?x?x?x4xf32>
+  %o1 = nv_tensor_ir.dim %out dimension = 1 : tensor<?x?x?x4xf32>
+  %o2 = nv_tensor_ir.dim %out dimension = 2 : tensor<?x?x?x4xf32>
+  // expected-remark @below {{index_batch: true}}
+  %eq0 = arith.cmpi eq, %s0, %i0 {test.shape_query = "index_batch"} : index
+  // expected-remark @below {{result_batch: true}}
+  %eq1 = arith.cmpi eq, %s0, %o0 {test.shape_query = "result_batch"} : index
+  // expected-remark @below {{windows: true}}
+  %eq2 = arith.cmpi eq, %i1, %o1 {test.shape_query = "windows"} : index
+  // expected-remark @below {{whole_window: true}}
+  %eq3 = arith.cmpi eq, %s1, %o2 {test.shape_query = "whole_window"} : index
+  results %out : tensor<?x?x?x4xf32>
+}

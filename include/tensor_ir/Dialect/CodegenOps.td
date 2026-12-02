@@ -102,6 +102,35 @@ def TensorIR_LoadOp : TensorIR_TiledMemoryOp<"load"> {
       "TilePaddingAttr":$padding, "bool":$allowTma)>];
 }
 
+def TensorIR_GatherLoadOp : TensorIR_Op<"gather_load"> {
+  let summary = "Load a tile of elements at computed offsets of a memref";
+  let description = [{
+    Loads element `i` of the result from `offsets[i]` elements past the origin
+    of `source`: its aligned base plus its offset. The strides and sizes of
+    `source` are not used; the offsets must address elements of the
+    allocation. Where `mask` is false, no memory is read and the element is
+    `padding`, or unspecified when padding is absent. Nonzero padding modes
+    require floating-point elements.
+
+    `offsets` and `mask` have the shape of the result.
+
+    ```mlir
+    %rows = nv_tensor_ir.gather_load %table[%offsets] mask %inBounds padding <zero>
+        : memref<?x128xf32>, tensor<4x128xsi64>, tensor<4x128xi1> to tensor<4x128xf32>
+    ```
+  }];
+  let arguments = (ins Arg<AnyMemRef, "", [MemRead]>:$source,
+                       TensorIR_IntTensor:$offsets,
+                       Optional<TensorIR_BoolTensor>:$mask,
+                       OptionalAttr<TilePaddingAttr>:$padding);
+  let results = (outs TensorIR_TensorType:$tile);
+  let assemblyFormat = [{
+    $source `[` $offsets `]` (`mask` $mask^)? (`padding` $padding^)? attr-dict
+    `:` type($source) `,` type($offsets) (`,` type($mask)^)? `to` type($tile)
+  }];
+  let hasVerifier = 1;
+}
+
 def TensorIR_StoreOp : TensorIR_TiledMemoryOp<"store"> {
   let summary = "Store a tensor tile to a strided memref view";
   let description = [{

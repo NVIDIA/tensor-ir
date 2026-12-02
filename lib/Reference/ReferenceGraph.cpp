@@ -468,6 +468,11 @@ NodeResult makeNode(Operation *op, const NodeFactory &factory) {
         return factory.make<TransposeNode, 1>(
             copyIndices(transpose.getPermutation()));
       })
+      .Case<GatherOp>([&](auto gather) {
+        return factory.make<GatherNode, 2>(copyIndices(gather.getDims()),
+                                           gather.getBatchDims(),
+                                           gather.getMode());
+      })
       .Case<ConcatenateOp>([&](auto concat) -> NodeResult {
         auto inputs = factory.tensors.drop_back();
         return std::unique_ptr<Node>(std::make_unique<ConcatenateNode>(
@@ -679,6 +684,30 @@ Status ReferenceGraph::fillInputTensorsRandom(float minVal, float maxVal,
           "' with random data of type " +
           std::string(getEnumName(inputTensors[i]->getDataType())));
     }
+  }
+  // Index inputs whose random values would make an operation undefined are
+  // drawn again, once, from the values every operation that reads them
+  // accepts.
+  Node::IndexRanges ranges;
+  for (const std::unique_ptr<Node> &node : nodes) {
+    TIR_RETURN_IF_ERROR(node->narrowRandomIndexRanges(inputTensors, ranges));
+  }
+  // The inputs are drawn in their order, so a seed gives the same values.
+  for (const std::shared_ptr<SimplifiedTensor> &input : inputTensors) {
+    auto it = ranges.find(input.get());
+    if (it == ranges.end()) {
+      continue;
+    }
+    // Every gather range holds 0, so this guards the ranges of other
+    // operations.
+    for (auto [low, high] : it->second) {
+      if (low > high) {
+        return Status::InvalidArgument(
+            "Index input '" + input->getName() +
+            "' has no value that every operation reading it accepts");
+      }
+    }
+    TIR_RETURN_IF_ERROR(fillRandomIndices(*input, it->second, gen));
   }
   return Status::Ok();
 }

@@ -594,6 +594,44 @@ LogicalResult LoadOp::verify() {
 
 LogicalResult StoreOp::verify() { return verifyViewOperands(*this); }
 
+LogicalResult GatherLoadOp::verify() {
+  auto tileType = cast<RankedTensorType>(getTile().getType());
+  if (cast<MemRefType>(getSource().getType()).getElementType() !=
+      tileType.getElementType()) {
+    return emitOpError("expects the source and the tile to have the same "
+                       "element type");
+  }
+  if (getOffsets().getType().getShape() != tileType.getShape() ||
+      (getMask() && getMask().getType().getShape() != tileType.getShape())) {
+    return emitOpError("expects the offsets and the mask to have the shape of "
+                       "the tile");
+  }
+  std::optional<TilePadding> padding = getPadding();
+  if (padding && *padding != TilePadding::Zero &&
+      !isa<FloatType>(tileType.getElementType())) {
+    return emitOpError() << "padding " << stringifyTilePadding(*padding)
+                         << " requires a floating-point element type, got "
+                         << tileType.getElementType();
+  }
+  // Infinity and NaN padding must be values of the element type: an fp8 type
+  // without infinities would turn infinity into another value.
+  if (padding) {
+    if (auto floatType = dyn_cast<FloatType>(tileType.getElementType())) {
+      const llvm::fltSemantics &semantics = floatType.getFloatSemantics();
+      bool infinity =
+          *padding == TilePadding::PosInf || *padding == TilePadding::NegInf;
+      if ((infinity && !llvm::APFloat::semanticsHasInf(semantics)) ||
+          (*padding == TilePadding::NaN &&
+           !llvm::APFloat::semanticsHasNaN(semantics))) {
+        return emitOpError()
+               << "padding " << stringifyTilePadding(*padding)
+               << " is not a value of the element type " << floatType;
+      }
+    }
+  }
+  return success();
+}
+
 void GraphOp::getAsmBlockArgumentNames(Region &region,
                                        OpAsmSetValueNameFn setNameFn) {
   // TODO: use an attribute on the graph to name the inputs.
@@ -2586,6 +2624,111 @@ LogicalResult IotaOp::verify() {
 LogicalResult NegIOp::verify() {
   if (getOverflow() == IntegerOverflow::NUW) {
     return emitOpError("'no_unsigned_wrap' overflow flag is not supported");
+  }
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// GatherOp
+//===----------------------------------------------------------------------===//
+
+/// Returns `extent` as text, with `?` for a dynamic extent.
+static std::string extentToString(int64_t extent) {
+  return ShapedType::isDynamic(extent) ? "?" : std::to_string(extent);
+}
+
+LogicalResult GatherOp::verify() {
+  RankedTensorType srcType = getSrc().getType();
+  RankedTensorType indicesType = getIndices().getType();
+  RankedTensorType resultType = getResult().getType();
+  int64_t rank = srcType.getRank();
+  if (rank < 1) {
+    return emitOpError("expects the source to have rank at least 1");
+  }
+  int64_t batchDims = getBatchDims();
+  if (batchDims >= rank) {
+    return emitOpError() << "expects batch_dims " << batchDims
+                         << " to be less than the source rank " << rank;
+  }
+
+  ArrayRef<int64_t> dims = getDims();
+  if (dims.empty()) {
+    return emitOpError("expects dims to list at least one dimension");
+  }
+  SmallVector<bool> indexed(rank, false);
+  for (auto [index, dim] : llvm::enumerate(dims)) {
+    if (dim < batchDims || dim >= rank) {
+      return emitOpError() << "expects dims entry #" << index << " (" << dim
+                           << ") to be a non-batch source dimension, in ["
+                           << batchDims << ", " << rank << ")";
+    }
+    if (indexed[dim]) {
+      return emitOpError() << "expects dims to be distinct, but " << dim
+                           << " is listed twice";
+    }
+    indexed[dim] = true;
+  }
+
+  if (indicesType.getRank() != batchDims + 2) {
+    return emitOpError() << "expects indices to have rank " << batchDims + 2
+                         << " (the batch dimensions, the windows, then the "
+                            "start components), but got "
+                         << indicesType.getRank();
+  }
+  int64_t components = indicesType.getDimSize(batchDims + 1);
+  if (components != static_cast<int64_t>(dims.size())) {
+    return emitOpError() << "expects indices to have " << dims.size()
+                         << " start components, one per entry of dims, but "
+                            "got "
+                         << extentToString(components);
+  }
+  if (resultType.getRank() != rank + 1) {
+    return emitOpError() << "expects the result to have rank " << rank + 1
+                         << " (the batch dimensions, the windows, then one "
+                            "dimension per non-batch source dimension), but "
+                            "got "
+                         << resultType.getRank();
+  }
+
+  for (int64_t dim = 0; dim < batchDims; ++dim) {
+    int64_t extent = srcType.getDimSize(dim);
+    if (indicesType.getDimSize(dim) != extent ||
+        resultType.getDimSize(dim) != extent) {
+      return emitOpError() << "expects batch dimension #" << dim
+                           << " to have the same extent in the source, the "
+                              "indices and the result, but got "
+                           << extentToString(extent) << ", "
+                           << extentToString(indicesType.getDimSize(dim))
+                           << " and "
+                           << extentToString(resultType.getDimSize(dim));
+    }
+  }
+  int64_t windows = indicesType.getDimSize(batchDims);
+  if (resultType.getDimSize(batchDims) != windows) {
+    return emitOpError() << "expects result dimension #" << batchDims
+                         << " to have extent " << extentToString(windows)
+                         << ", the number of windows in the indices, but got "
+                         << extentToString(resultType.getDimSize(batchDims));
+  }
+  for (int64_t dim = batchDims; dim < rank; ++dim) {
+    int64_t window = resultType.getDimSize(dim + 1);
+    int64_t extent = srcType.getDimSize(dim);
+    if (ShapedType::isDynamic(window)) {
+      // A dynamic window extent is the source extent, which only a window
+      // starting at 0 can cover.
+      if (!ShapedType::isDynamic(extent) || indexed[dim]) {
+        return emitOpError()
+               << "expects the window extent in source dimension #" << dim
+               << " to be static, or dynamic only for a dynamic dimension "
+                  "that is not in dims";
+      }
+      continue;
+    }
+    if (!ShapedType::isDynamic(extent) && window > extent) {
+      return emitOpError() << "expects the window extent " << window
+                           << " in source dimension #" << dim
+                           << " not to exceed the source extent " << extent;
+    }
   }
   return success();
 }

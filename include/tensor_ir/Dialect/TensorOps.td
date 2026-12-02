@@ -1825,6 +1825,102 @@ def TensorIR_UpdateSliceOp : TensorIR_Op<"update_slice", [
   }];
 }
 
+//===----------------------------------------------------------------------===//
+// GatherOp
+//===----------------------------------------------------------------------===//
+
+def TensorIR_GatherOp : TensorIR_Op<"gather", [
+    Pure,
+    OpAsmOpInterface,
+    AllElementTypesMatch<["src", "result"]>
+  ]> {
+  let summary = "Gather windows of a tensor at computed starts";
+  let description = [{
+    Reads windows of `src` whose starts are given by `indices`, and returns
+    them one after another.
+
+    The leading `batch_dims` dimensions (B, 0 by default) are batch
+    dimensions, shared by `src`, `indices` and `result`: the windows of batch
+    `b` are read from batch `b` of `src`. For a rank-r `src`, `indices` is a
+    tensor of integers of rank B + 2 whose last two dimensions are the number
+    N of windows and the number K of start components. `dims` lists K distinct
+    non-batch dimensions of `src`. `result` has rank r + 1: the batch
+    dimensions, the windows, then the window extents `w_B, ..., w_r-1`, one
+    per non-batch dimension of `src`. Then
+
+    ```text
+    start[d] = indices[b, n, k]    if d == dims[k]
+             = 0                   for a non-batch d not in dims
+    result[b, n, w_B, ..., w_r-1] = src[b, start[B] + w_B, ..., start[r-1] + w_r-1]
+    ```
+
+    The same start may occur several times, and windows may overlap. A single
+    element along an indexed dimension is a window of extent 1; use `reshape`
+    to drop it, and to gather with indices of another rank.
+
+    A window is out of bounds when a start along a dimension `d` in `dims` is
+    outside `[0, S_d - w_d]`, for the extent `S_d` of `src`: the window does
+    not lie fully inside `src`. Negative starts are out of bounds and are not
+    wrapped around. `mode` selects what happens then:
+    * `clamp` (the default): each start is moved the least amount that makes
+      the window fit, as for `gather` of StableHLO;
+    * `zero_fill`: the whole window is zero;
+    * `unchecked`: the behavior is undefined.
+
+    K is static. A batch extent of `result` is the extent of `src` and of
+    `indices` in that dimension, and the number of windows is that of
+    `indices`: static and equal, or all dynamic. A window extent is static
+    and at most the extent of `src`, or dynamic when the window covers a
+    dynamic dimension of `src` that is not in `dims`. No operand carries the
+    dynamic extents. A static window extent above a dynamic extent of `src`
+    is undefined behavior.
+
+    Examples:
+    ```mlir
+    // Pick 64 rows of a table.
+    %rows = nv_tensor_ir.gather %table[%idx] dims = [0]
+            : tensor<8192x128xf32>, tensor<64x1xsi32> -> tensor<64x1x128xf32>
+
+    // Pick columns, producing zeros for starts that are out of bounds.
+    %cols = nv_tensor_ir.gather %table[%idx] dims = [1] mode = zero_fill
+            : tensor<8x128xf32>, tensor<?x1xsi64> -> tensor<?x8x1xf32>
+
+    // Read 4x16 windows at two-component starts.
+    %tiles = nv_tensor_ir.gather %image[%corners] dims = [0, 1]
+             : tensor<64x64xf16>, tensor<10x2xsi32> -> tensor<10x4x16xf16>
+
+    // Pick 8 rows of each batch of a table.
+    %picked = nv_tensor_ir.gather %table[%idx] dims = [1] batch_dims = 1
+              : tensor<4x100x32xf32>, tensor<4x8x1xsi32> -> tensor<4x8x1x32xf32>
+    ```
+  }];
+
+  let arguments = (ins
+    Arg<TensorIR_TensorType, "Tensor to gather from">:$src,
+    Arg<TensorIR_IntTensor, "Start of each window">:$indices,
+    DenseI64ArrayAttr:$dims,
+    DefaultValuedAttr<ConfinedAttr<I64Attr, [IntNonNegative]>, "0">:$batch_dims,
+    DefaultValuedAttr<GatherMode, "GatherMode::Clamp">:$mode
+  );
+  let results = (outs
+    Arg<TensorIR_TensorType, "Gathered windows">:$result
+  );
+
+  let assemblyFormat = [{
+    $src `[` $indices `]` `dims` `=` $dims
+    (`batch_dims` `=` $batch_dims^)? (`mode` `=` $mode^)? attr-dict
+    `:` type($src) `,` type($indices) `->` type($result)
+  }];
+  let hasVerifier = 1;
+  let extraClassDeclaration = [{
+    /// Uses operation name as the base for SSA result value names in the
+    /// printed textual IR.
+    void getAsmResultNames(function_ref<void(Value, StringRef)> setNameFn) {
+      setNameFn(getResult(), getOperation()->getName().stripDialect());
+    }
+  }];
+}
+
 include "tensor_ir/Dialect/CodegenOps.td"
 
 #endif // TENSORIR_DIALECT_TENSOROPS_TD
