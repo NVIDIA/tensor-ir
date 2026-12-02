@@ -95,6 +95,16 @@ func.func @mixed_coordinates(%base: memref<f32>, %column: index) {
   return
 }
 
+func.func @scatter_store(%table: memref<?x128xf32>, %rows: tensor<4x128xf32>,
+                         %offsets: tensor<4x128xsi64>, %mask: tensor<4x128xi1>) {
+  // CHECK-LABEL: func.func @scatter_store(
+  // CHECK-SAME: %[[TABLE:[^:]+]]: memref<?x128xf32>, %[[ROWS:[^:]+]]: tensor<4x128xf32>, %[[OFFSETS:[^:]+]]: tensor<4x128xsi64>, %[[MASK:[^:]+]]: tensor<4x128xi1>
+  // CHECK: nv_tensor_ir.scatter_store %[[ROWS]], %[[TABLE]][%[[OFFSETS]]] mask %[[MASK]]
+  nv_tensor_ir.scatter_store %rows, %table[%offsets] mask %mask
+      : tensor<4x128xf32>, memref<?x128xf32>, tensor<4x128xsi64>, tensor<4x128xi1>
+  return
+}
+
 func.func @gather_load(%table: memref<?x128xf32>, %offsets: tensor<4x128xsi64>,
                        %mask: tensor<4x128xi1>) -> tensor<4x128xf32> {
   // CHECK-LABEL: func.func @gather_load(

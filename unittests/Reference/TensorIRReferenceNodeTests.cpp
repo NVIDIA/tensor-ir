@@ -33,6 +33,8 @@ using mlir::nv_tensor_ir::Comparator;
 using mlir::nv_tensor_ir::GatherMode;
 using IndexRangeList = llvm::SmallVector<std::pair<int64_t, int64_t>>;
 using mlir::nv_tensor_ir::ReductionMode;
+using mlir::nv_tensor_ir::ScatterCombiner;
+using mlir::nv_tensor_ir::ScatterMode;
 using mlir::nv_tensor_ir::Status;
 using mlir::nv_tensor_ir::StatusOr;
 
@@ -3057,6 +3059,118 @@ TEST(SliceNodeValidationTest, RejectsInvalidBoundsBeforeWritingOutput) {
   }
 }
 
+TEST(ScatterNodeTest, ReplacesAndAddsWindows) {
+  // Windows of 1x2 rows at rows 2 and 0 of a 4x2 destination of zeros.
+  auto dest = makeTensor("dest", {4, 2});
+  auto indices = makeTensor("indices", {2, 1}, DataType::INT32);
+  auto updates = makeTensor("updates", {2, 1, 2});
+  ASSERT_NE(updates, nullptr);
+  for (int64_t i = 0; i < 8; ++i) {
+    dest->hostElement<float>(i) = 1.0f;
+  }
+  hostDataI32(indices)[0] = 2;
+  hostDataI32(indices)[1] = 0;
+  fillContiguous(updates, 10.0f);
+
+  auto replaced = makeTensor("replaced", {4, 2});
+  Status status =
+      ScatterNode(dest, indices, updates, replaced, /*dims=*/{0},
+                  ScatterCombiner::Replace, ScatterMode::Skip, /*unique=*/true)
+          .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  const std::vector<float> expectedReplaced = {12, 13, 1, 1, 10, 11, 1, 1};
+  for (size_t i = 0; i < expectedReplaced.size(); ++i) {
+    EXPECT_EQ(hostDataFloat(replaced)[i], expectedReplaced[i]);
+  }
+
+  auto added = makeTensor("added", {4, 2});
+  status = ScatterNode(dest, indices, updates, added, /*dims=*/{0},
+                       ScatterCombiner::Add, ScatterMode::Skip,
+                       /*unique=*/true)
+               .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  const std::vector<float> expectedAdded = {13, 14, 1, 1, 11, 12, 1, 1};
+  for (size_t i = 0; i < expectedAdded.size(); ++i) {
+    EXPECT_EQ(hostDataFloat(added)[i], expectedAdded[i]);
+  }
+}
+
+TEST(ScatterNodeTest, AppliesTheOutOfRangeModesAndChecksUniqueness) {
+  auto dest = makeTensor("dest", {4});
+  auto indices = makeTensor("indices", {2, 1}, DataType::INT64);
+  auto updates = makeTensor("updates", {2, 2});
+  ASSERT_NE(updates, nullptr);
+  fillContiguous(dest, 0.0f);
+  fillContiguous(updates, 10.0f);
+  // The second window of two elements would start past the last start, 2.
+  indices->hostElement<int64_t>(0) = 0;
+  indices->hostElement<int64_t>(1) = 3;
+
+  auto skipped = makeTensor("skipped", {4});
+  Status status =
+      ScatterNode(dest, indices, updates, skipped, /*dims=*/{0},
+                  ScatterCombiner::Replace, ScatterMode::Skip, /*unique=*/true)
+          .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  const std::vector<float> expectedSkipped = {10, 11, 2, 3};
+  for (size_t i = 0; i < expectedSkipped.size(); ++i) {
+    EXPECT_EQ(hostDataFloat(skipped)[i], expectedSkipped[i]);
+  }
+
+  auto clamped = makeTensor("clamped", {4});
+  status = ScatterNode(dest, indices, updates, clamped, /*dims=*/{0},
+                       ScatterCombiner::Replace, ScatterMode::Clamp,
+                       /*unique=*/false)
+               .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  const std::vector<float> expectedClamped = {10, 11, 12, 13};
+  for (size_t i = 0; i < expectedClamped.size(); ++i) {
+    EXPECT_EQ(hostDataFloat(clamped)[i], expectedClamped[i]);
+  }
+
+  // Clamped to start 1, the second window overlaps the first.
+  indices->hostElement<int64_t>(1) = 1;
+  auto overlapping = makeTensor("overlapping", {4});
+  status =
+      ScatterNode(dest, indices, updates, overlapping, /*dims=*/{0},
+                  ScatterCombiner::Replace, ScatterMode::Clamp, /*unique=*/true)
+          .execute();
+  EXPECT_FALSE(status.ok());
+}
+
+/// Places random windows for \p node alone into \p indices.
+static Status
+placeRandomWindowsFor(const ScatterNode &node,
+                      const std::shared_ptr<SimplifiedTensor> &indices,
+                      std::mt19937 &gen) {
+  Node::WindowPlacements placements;
+  TIR_RETURN_IF_ERROR(node.narrowRandomWindowPlacements({indices}, placements));
+  return placeRandomWindows(*indices, placements.lookup(indices.get()), gen);
+}
+
+TEST(ScatterNodeTest, DrawsDisjointRandomWindows) {
+  auto dest = makeTensor("dest", {16, 8});
+  auto indices = makeTensor("indices", {6, 2}, DataType::INT32);
+  auto updates = makeTensor("updates", {6, 2, 4});
+  auto output = makeTensor("output", {16, 8});
+  ASSERT_NE(output, nullptr);
+  fillContiguous(dest, 0.0f);
+  fillContiguous(updates, 100.0f);
+  std::mt19937 gen(0);
+  ScatterNode node(dest, indices, updates, output, /*dims=*/{0, 1},
+                   ScatterCombiner::Add, ScatterMode::Clamp, /*unique=*/true);
+  ASSERT_TRUE(placeRandomWindowsFor(node, indices, gen).ok());
+  for (int64_t n = 0; n < 6; ++n) {
+    EXPECT_EQ(hostDataI32(indices)[2 * n] % 2, 0);
+    EXPECT_LE(hostDataI32(indices)[2 * n], 14);
+    EXPECT_EQ(hostDataI32(indices)[2 * n + 1] % 4, 0);
+    EXPECT_LE(hostDataI32(indices)[2 * n + 1], 4);
+  }
+  // The windows are disjoint, which the unique scatter checks.
+  Status status = node.execute();
+  EXPECT_TRUE(status.ok()) << status.message();
+}
+
 TEST(SliceNodeTest, ReadsDynamicStartsFromTensors) {
   auto input = makeTensor("input", {4, 5});
   auto start = makeTensor("start", {}, DataType::INT32);
@@ -3608,6 +3722,96 @@ TEST(ReferenceGraphTest, WritesUpdateSliceThroughToIndexAndStridedStorage) {
   EXPECT_EQ(hostDataFloat(output)[7], -7.0f);
 }
 
+TEST(ScatterNodeTest, DrawsDisjointRandomWindowsAlongEveryDimension) {
+  // Four 2x2 windows fit a 4x4 destination only when they are placed along
+  // both scattered dimensions.
+  auto dest = makeTensor("dest", {4, 4});
+  auto indices = makeTensor("indices", {4, 2}, DataType::INT32);
+  auto updates = makeTensor("updates", {4, 2, 2});
+  auto output = makeTensor("output", {4, 4});
+  ASSERT_NE(output, nullptr);
+  fillContiguous(dest, 0.0f);
+  fillContiguous(updates, 100.0f);
+  std::mt19937 gen(0);
+  ScatterNode node(dest, indices, updates, output, /*dims=*/{0, 1},
+                   ScatterCombiner::Replace, ScatterMode::Unchecked,
+                   /*unique=*/true);
+  Status status = placeRandomWindowsFor(node, indices, gen);
+  ASSERT_TRUE(status.ok()) << status.message();
+  status = node.execute();
+  EXPECT_TRUE(status.ok()) << status.message();
+}
+
+TEST(ScatterNodeTest, DrawsOverlappingRandomWindowsToAdd) {
+  // Three windows of one element fit a two-element destination only if they
+  // may overlap, which a non-unique scatter that adds allows.
+  auto dest = makeTensor("dest", {2});
+  auto indices = makeTensor("indices", {3, 1}, DataType::INT32);
+  auto updates = makeTensor("updates", {3, 1});
+  auto output = makeTensor("output", {2});
+  ASSERT_NE(output, nullptr);
+  fillContiguous(dest, 0.0f);
+  fillContiguous(updates, 1.0f);
+  std::mt19937 gen(0);
+  ScatterNode node(dest, indices, updates, output, /*dims=*/{0},
+                   ScatterCombiner::Add, ScatterMode::Clamp,
+                   /*unique=*/false);
+  Status status = placeRandomWindowsFor(node, indices, gen);
+  ASSERT_TRUE(status.ok()) << status.message();
+  status = node.execute();
+  EXPECT_TRUE(status.ok()) << status.message();
+
+  // Replaced values of overlapping windows are unspecified, so a scatter
+  // that replaces still needs disjoint windows.
+  ScatterNode replace(dest, indices, updates, output, /*dims=*/{0},
+                      ScatterCombiner::Replace, ScatterMode::Clamp,
+                      /*unique=*/false);
+  EXPECT_FALSE(placeRandomWindowsFor(replace, indices, gen).ok());
+}
+
+TEST(ScatterNodeTest, LeavesNoRoomForTheSkippedWindow) {
+  // Only one window of two elements fits a two-element destination; the
+  // second starts past the end and is skipped.
+  auto dest = makeTensor("dest", {2});
+  auto indices = makeTensor("indices", {2, 1}, DataType::INT32);
+  auto updates = makeTensor("updates", {2, 2});
+  auto output = makeTensor("output", {2});
+  ASSERT_NE(output, nullptr);
+  fillContiguous(dest, 0.0f);
+  fillContiguous(updates, 10.0f);
+  std::mt19937 gen(0);
+  ScatterNode node(dest, indices, updates, output, /*dims=*/{0},
+                   ScatterCombiner::Replace, ScatterMode::Skip,
+                   /*unique=*/true);
+  Status status = placeRandomWindowsFor(node, indices, gen);
+  ASSERT_TRUE(status.ok()) << status.message();
+  EXPECT_EQ(hostDataI32(indices)[0], 0);
+  EXPECT_EQ(hostDataI32(indices)[1], 1);
+  status = node.execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  expectFloatData(output, {10.0f, 11.0f});
+}
+
+TEST(ScatterNodeTest, ClampsHugeUnsignedStartsToTheLastStart) {
+  // A start above the largest int64_t clamps to the last start instead of
+  // wrapping to a negative start that clamps to 0.
+  auto dest = makeTensor("dest", {4, 1});
+  auto indices = makeTensor("indices", {1, 1}, DataType::UINT64);
+  auto updates = makeTensor("updates", {1, 1, 1});
+  auto output = makeTensor("output", {4, 1});
+  ASSERT_NE(output, nullptr);
+  fillContiguous(dest, 0.0f);
+  hostDataFloat(updates)[0] = 100.0f;
+  indices->hostElement<uint64_t>(0) = std::numeric_limits<uint64_t>::max();
+  Status status = ScatterNode(dest, indices, updates, output, /*dims=*/{0},
+                              ScatterCombiner::Replace, ScatterMode::Clamp,
+                              /*unique=*/false)
+                      .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  EXPECT_EQ(hostDataFloat(output)[0], 0.0f);
+  EXPECT_EQ(hostDataFloat(output)[3], 100.0f);
+}
+
 TEST(ReferenceGraphTest, SlicesPaddedStorageWithNonUnitSteps) {
   const char *source = R"MLIR(
     nv_tensor_ir.graph @strided_slice(
@@ -3706,6 +3910,349 @@ TEST(ReferenceGraphTest, DrawsRandomGatherStartsPerComponent) {
   }
   status = graph.execute();
   EXPECT_TRUE(status.ok()) << status.message();
+}
+
+/// Fills the inputs of the graph \p source with random values, expects the
+/// starts of its index input \p indexInput to be among \p starts, and
+/// executes the graph.
+static void expectRandomStartsIn(const char *source, size_t indexInput,
+                                 llvm::ArrayRef<int32_t> starts) {
+  mlir::MLIRContext context;
+  context.getOrLoadDialect<mlir::nv_tensor_ir::TensorIRDialect>();
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(source, &context);
+  ASSERT_TRUE(module);
+  ReferenceGraph graph;
+  Status status = graph.buildFromMLIR(*module);
+  ASSERT_TRUE(status.ok()) << status.message();
+  status = graph.fillInputTensorsRandom(-1000.0f, 1000.0f, /*seed=*/0);
+  ASSERT_TRUE(status.ok()) << status.message();
+  auto indices = graph.getInputTensors()[indexInput];
+  for (int64_t i = 0; i < indices->getTotalElements(); ++i) {
+    EXPECT_TRUE(llvm::is_contained(starts, indices->hostElement<int32_t>(i)))
+        << indices->hostElement<int32_t>(i);
+  }
+  status = graph.execute();
+  EXPECT_TRUE(status.ok()) << status.message();
+}
+
+// Random starts that feed a unique scatter are redrawn so that the windows
+// fit and do not overlap, which the reference checks when it executes.
+TEST(ReferenceGraphTest, DrawsDisjointRandomScatterWindows) {
+  expectRandomStartsIn(R"MLIR(
+    nv_tensor_ir.graph @scatter_rows(%table: tensor<16x4xf32>, %idx: tensor<4x1xsi32>,
+                                     %rows: tensor<4x2x4xf32>) -> tensor<16x4xf32> {
+      %0 = scatter %table[%idx], %rows dims = [0] mode = unchecked unique
+          : tensor<16x4xf32>, tensor<4x1xsi32>, tensor<4x2x4xf32> -> tensor<16x4xf32>
+      results %0 : tensor<16x4xf32>
+    }
+  )MLIR",
+                       /*indexInput=*/1, {0, 2, 4, 6, 8, 10, 12, 14});
+}
+
+// Two scatters share their starts: a 4-row window fits an 8-row destination
+// at starts 0 to 4, and a 1-row window at 0 to 7. In either order, the two
+// starts are 0 and 4, which keep the 4-row windows inside and apart.
+TEST(ReferenceGraphTest, DrawsSharedRandomStartsEveryScatterAccepts) {
+  expectRandomStartsIn(R"MLIR(
+    nv_tensor_ir.graph @shared(%dest: tensor<8x2xf32>, %idx: tensor<2x1xsi32>,
+                               %wide: tensor<2x4x2xf32>, %narrow: tensor<2x1x2xf32>)
+        -> (tensor<8x2xf32>, tensor<8x2xf32>) {
+      %a = scatter %dest[%idx], %wide dims = [0] mode = unchecked unique
+          : tensor<8x2xf32>, tensor<2x1xsi32>, tensor<2x4x2xf32> -> tensor<8x2xf32>
+      %b = scatter %dest[%idx], %narrow dims = [0] mode = unchecked unique
+          : tensor<8x2xf32>, tensor<2x1xsi32>, tensor<2x1x2xf32> -> tensor<8x2xf32>
+      results %a, %b : tensor<8x2xf32>, tensor<8x2xf32>
+    }
+  )MLIR",
+                       /*indexInput=*/1, {0, 4});
+  expectRandomStartsIn(R"MLIR(
+    nv_tensor_ir.graph @shared(%dest: tensor<8x2xf32>, %idx: tensor<2x1xsi32>,
+                               %wide: tensor<2x4x2xf32>, %narrow: tensor<2x1x2xf32>)
+        -> (tensor<8x2xf32>, tensor<8x2xf32>) {
+      %a = scatter %dest[%idx], %narrow dims = [0] mode = unchecked unique
+          : tensor<8x2xf32>, tensor<2x1xsi32>, tensor<2x1x2xf32> -> tensor<8x2xf32>
+      %b = scatter %dest[%idx], %wide dims = [0] mode = unchecked unique
+          : tensor<8x2xf32>, tensor<2x1xsi32>, tensor<2x4x2xf32> -> tensor<8x2xf32>
+      results %a, %b : tensor<8x2xf32>, tensor<8x2xf32>
+    }
+  )MLIR",
+                       /*indexInput=*/1, {0, 4});
+}
+
+TEST(ScatterNodeTest, WritesWithinEachBatch) {
+  // A 1x2 window per batch of a 2x4x2 destination of zeros: row 1 of batch
+  // 0 and row 3 of batch 1.
+  auto dest = makeTensor("dest", {2, 4, 2});
+  auto indices = makeTensor("indices", {2, 1, 1}, DataType::INT32);
+  auto updates = makeTensor("updates", {2, 1, 1, 2});
+  auto output = makeTensor("output", {2, 4, 2});
+  ASSERT_NE(output, nullptr);
+  std::fill_n(hostDataFloat(dest), 16, 0.0f);
+  fillContiguous(updates, 10.0f);
+  hostDataI32(indices)[0] = 1;
+  hostDataI32(indices)[1] = 3;
+  auto scatter = [&] {
+    return ScatterNode({dest}, indices, {updates}, {output}, /*dims=*/{1},
+                       /*batchDims=*/1, ScatterCombiner::Replace,
+                       ScatterMode::Skip, /*unique=*/true)
+        .execute();
+  };
+  Status status = scatter();
+  ASSERT_TRUE(status.ok()) << status.message();
+  std::vector<float> expected(16, 0.0f);
+  expected[2] = 10;
+  expected[3] = 11;
+  expected[14] = 12;
+  expected[15] = 13;
+  for (int64_t i = 0; i < 16; ++i) {
+    EXPECT_EQ(hostDataFloat(output)[i], expected[i]) << "element " << i;
+  }
+
+  // Windows at the same start of different batches do not overlap.
+  hostDataI32(indices)[1] = 1;
+  status = scatter();
+  EXPECT_TRUE(status.ok()) << status.message();
+}
+
+TEST(ScatterNodeTest, MultipliesAndTakesExtremes) {
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  auto dest = makeTensor("dest", {4});
+  auto indices = makeTensor("indices", {4, 1}, DataType::INT32);
+  auto updates = makeTensor("updates", {4, 1});
+  ASSERT_NE(updates, nullptr);
+  const float destValues[] = {2, 2, nan, 2};
+  const int32_t starts[] = {0, 0, 2, 3};
+  const float updateValues[] = {3, 5, 1, nan};
+  for (int64_t i = 0; i < 4; ++i) {
+    hostDataFloat(dest)[i] = destValues[i];
+    hostDataI32(indices)[i] = starts[i];
+    hostDataFloat(updates)[i] = updateValues[i];
+  }
+  // Element 0 combines 2 with 3 and 5; a NaN on either side propagates.
+  const std::pair<ScatterCombiner, float> combiners[] = {
+      {ScatterCombiner::Mul, 30.0f},
+      {ScatterCombiner::Min, 2.0f},
+      {ScatterCombiner::Max, 5.0f}};
+  for (auto [combiner, first] : combiners) {
+    SCOPED_TRACE(stringifyScatterCombiner(combiner).str());
+    auto output = makeTensor("output", {4});
+    ASSERT_NE(output, nullptr);
+    Status status = ScatterNode(dest, indices, updates, output, /*dims=*/{0},
+                                combiner, ScatterMode::Skip, /*unique=*/false)
+                        .execute();
+    ASSERT_TRUE(status.ok()) << status.message();
+    EXPECT_EQ(hostDataFloat(output)[0], first);
+    EXPECT_EQ(hostDataFloat(output)[1], 2.0f);
+    EXPECT_TRUE(std::isnan(hostDataFloat(output)[2]));
+    EXPECT_TRUE(std::isnan(hostDataFloat(output)[3]));
+  }
+
+  // Integers use their signed ordering.
+  auto intDest = makeTensor("intDest", {2}, DataType::INT32);
+  auto intIndices = makeTensor("intIndices", {3, 1}, DataType::INT32);
+  auto intUpdates = makeTensor("intUpdates", {3, 1}, DataType::INT32);
+  ASSERT_NE(intUpdates, nullptr);
+  hostDataI32(intDest)[0] = 4;
+  hostDataI32(intDest)[1] = -1;
+  const int32_t intStarts[] = {0, 1, 1};
+  const int32_t intUpdateValues[] = {-3, 7, -5};
+  for (int64_t i = 0; i < 3; ++i) {
+    hostDataI32(intIndices)[i] = intStarts[i];
+    hostDataI32(intUpdates)[i] = intUpdateValues[i];
+  }
+  const std::tuple<ScatterCombiner, int32_t, int32_t> intCombiners[] = {
+      {ScatterCombiner::Mul, -12, 35},
+      {ScatterCombiner::Min, -3, -5},
+      {ScatterCombiner::Max, 4, 7}};
+  for (auto [combiner, first, second] : intCombiners) {
+    SCOPED_TRACE(stringifyScatterCombiner(combiner).str());
+    auto output = makeTensor("output", {2}, DataType::INT32);
+    ASSERT_NE(output, nullptr);
+    Status status =
+        ScatterNode(intDest, intIndices, intUpdates, output, /*dims=*/{0},
+                    combiner, ScatterMode::Skip, /*unique=*/false)
+            .execute();
+    ASSERT_TRUE(status.ok()) << status.message();
+    EXPECT_EQ(hostDataI32(output)[0], first);
+    EXPECT_EQ(hostDataI32(output)[1], second);
+  }
+}
+
+TEST(ScatterNodeTest, WrapsIntegerAddAndMul) {
+  // The largest int64_t plus 1 wraps to the smallest, and 65535 * 65535
+  // wraps to 1 in 16 bits instead of overflowing a promoted int.
+  auto wide = makeTensor("wide", {1}, DataType::INT64);
+  auto wideIndices = makeTensor("wideIndices", {1, 1}, DataType::INT32);
+  auto wideUpdates = makeTensor("wideUpdates", {1, 1}, DataType::INT64);
+  auto wideOutput = makeTensor("wideOutput", {1}, DataType::INT64);
+  ASSERT_NE(wideOutput, nullptr);
+  wide->hostElement<int64_t>(0) = std::numeric_limits<int64_t>::max();
+  hostDataI32(wideIndices)[0] = 0;
+  wideUpdates->hostElement<int64_t>(0) = 1;
+  Status status =
+      ScatterNode(wide, wideIndices, wideUpdates, wideOutput, /*dims=*/{0},
+                  ScatterCombiner::Add, ScatterMode::Skip, /*unique=*/false)
+          .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  EXPECT_EQ(wideOutput->hostElement<int64_t>(0),
+            std::numeric_limits<int64_t>::min());
+
+  auto narrow = makeTensor("narrow", {1}, DataType::UINT16);
+  auto narrowIndices = makeTensor("narrowIndices", {1, 1}, DataType::INT32);
+  auto narrowUpdates = makeTensor("narrowUpdates", {1, 1}, DataType::UINT16);
+  auto narrowOutput = makeTensor("narrowOutput", {1}, DataType::UINT16);
+  ASSERT_NE(narrowOutput, nullptr);
+  narrow->hostElement<uint16_t>(0) = 65535;
+  hostDataI32(narrowIndices)[0] = 0;
+  narrowUpdates->hostElement<uint16_t>(0) = 65535;
+  status = ScatterNode(narrow, narrowIndices, narrowUpdates, narrowOutput,
+                       /*dims=*/{0}, ScatterCombiner::Mul, ScatterMode::Skip,
+                       /*unique=*/false)
+               .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  EXPECT_EQ(narrowOutput->hostElement<uint16_t>(0), 1);
+}
+
+TEST(ScatterNodeTest, WritesSeveralDestinationsTogether) {
+  // Two destinations of different types share the windows; the window at 5
+  // is skipped in both.
+  auto values = makeTensor("values", {4});
+  auto counts = makeTensor("counts", {4}, DataType::INT32);
+  auto indices = makeTensor("indices", {2, 1}, DataType::INT32);
+  auto newValues = makeTensor("newValues", {2, 1});
+  auto newCounts = makeTensor("newCounts", {2, 1}, DataType::INT32);
+  auto valuesOut = makeTensor("valuesOut", {4});
+  auto countsOut = makeTensor("countsOut", {4}, DataType::INT32);
+  ASSERT_NE(countsOut, nullptr);
+  std::fill_n(hostDataFloat(values), 4, 0.0f);
+  std::fill_n(hostDataI32(counts), 4, 1);
+  hostDataI32(indices)[0] = 1;
+  hostDataI32(indices)[1] = 5;
+  hostDataFloat(newValues)[0] = 1.5f;
+  hostDataFloat(newValues)[1] = 2.5f;
+  hostDataI32(newCounts)[0] = 7;
+  hostDataI32(newCounts)[1] = 8;
+  Status status = ScatterNode({values, counts}, indices, {newValues, newCounts},
+                              {valuesOut, countsOut}, /*dims=*/{0},
+                              /*batchDims=*/0, ScatterCombiner::Add,
+                              ScatterMode::Skip, /*unique=*/false)
+                      .execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  const float expectedValues[] = {0, 1.5f, 0, 0};
+  const int32_t expectedCounts[] = {1, 8, 1, 1};
+  for (int64_t i = 0; i < 4; ++i) {
+    EXPECT_EQ(hostDataFloat(valuesOut)[i], expectedValues[i]);
+    EXPECT_EQ(hostDataI32(countsOut)[i], expectedCounts[i]);
+  }
+}
+
+TEST(ScatterNodeValidationTest, RejectsInvalidBatchesOperandsAndCombiners) {
+  auto dest = makeTensor("dest", {2, 4});
+  auto output = makeTensor("output", {2, 4});
+  auto updates = makeTensor("updates", {2, 1, 1});
+  auto batchIndices = makeTensor("batchIndices", {3, 1, 1}, DataType::INT32);
+  auto indices = makeTensor("indices", {2, 1, 1}, DataType::INT32);
+  ASSERT_NE(indices, nullptr);
+  // The indices have 3 batches, the destination 2.
+  EXPECT_FALSE(ScatterNode({dest}, batchIndices, {updates}, {output},
+                           /*dims=*/{1}, /*batchDims=*/1,
+                           ScatterCombiner::Replace, ScatterMode::Skip,
+                           /*unique=*/false)
+                   .validate()
+                   .ok());
+  // A batch dimension cannot be indexed.
+  EXPECT_FALSE(ScatterNode({dest}, indices, {updates}, {output}, /*dims=*/{0},
+                           /*batchDims=*/1, ScatterCombiner::Replace,
+                           ScatterMode::Skip, /*unique=*/false)
+                   .validate()
+                   .ok());
+  // Two destinations need two updates.
+  EXPECT_FALSE(ScatterNode({dest, dest}, indices, {updates}, {output, output},
+                           /*dims=*/{1}, /*batchDims=*/1,
+                           ScatterCombiner::Replace, ScatterMode::Skip,
+                           /*unique=*/false)
+                   .validate()
+                   .ok());
+  // The reference does not interpret custom combiners.
+  Status status = ScatterNode({dest}, indices, {updates}, {output},
+                              /*dims=*/{1}, /*batchDims=*/1,
+                              ScatterCombiner::Custom, ScatterMode::Skip,
+                              /*unique=*/false)
+                      .validate();
+  EXPECT_FALSE(status.ok());
+  EXPECT_NE(status.message().find("custom combiner"), std::string::npos)
+      << status.message();
+}
+
+// The windows of a unique batched scatter are disjoint within each batch:
+// two 2-row windows of a 4-row batch start at 0 and 2.
+TEST(ReferenceGraphTest, DrawsDisjointRandomScatterWindowsPerBatch) {
+  expectRandomStartsIn(R"MLIR(
+    nv_tensor_ir.graph @batched(%dest: tensor<3x4x2xf32>, %idx: tensor<3x2x1xsi32>,
+                                %rows: tensor<3x2x2x2xf32>) -> tensor<3x4x2xf32> {
+      %0 = scatter %dest[%idx], %rows dims = [1] batch_dims = 1 mode = unchecked unique
+          : tensor<3x4x2xf32>, tensor<3x2x1xsi32>, tensor<3x2x2x2xf32> -> tensor<3x4x2xf32>
+      results %0 : tensor<3x4x2xf32>
+    }
+  )MLIR",
+                       /*indexInput=*/1, {0, 2});
+}
+
+// An index input read by both an unchecked gather and a scatter is drawn once,
+// with starts that keep the windows inside the gather source as well as the
+// scatter destination.
+TEST(ReferenceGraphTest, DrawsStartsSharedByGatherAndScatter) {
+  expectRandomStartsIn(R"MLIR(
+    nv_tensor_ir.graph @shared(%table: tensor<6x4xf32>, %dest: tensor<10x4xf32>,
+                               %idx: tensor<3x1xsi32>)
+        -> (tensor<3x1x4xf32>, tensor<10x4xf32>) {
+      %rows = gather %table[%idx] dims = [0] mode = unchecked
+          : tensor<6x4xf32>, tensor<3x1xsi32> -> tensor<3x1x4xf32>
+      %out = scatter %dest[%idx], %rows dims = [0]
+          : tensor<10x4xf32>, tensor<3x1xsi32>, tensor<3x1x4xf32> -> tensor<10x4xf32>
+      results %rows, %out : tensor<3x1x4xf32>, tensor<10x4xf32>
+    }
+  )MLIR",
+                       /*indexInput=*/2, {0, 1, 2, 3, 4, 5});
+}
+
+TEST(ReferenceGraphTest, ExecutesScatterOfSeveralDestinations) {
+  const char *source = R"MLIR(
+    nv_tensor_ir.graph @several(%a: tensor<4xf32>, %b: tensor<4xsi32>,
+                                %idx: tensor<1x1xsi32>, %ua: tensor<1x1xf32>,
+                                %ub: tensor<1x1xsi32>) -> (tensor<4xf32>, tensor<4xsi32>) {
+      %0:2 = scatter (%a, %b)[%idx], (%ua, %ub) dims = [0] combiner = max
+          : (tensor<4xf32>, tensor<4xsi32>), tensor<1x1xsi32>,
+            (tensor<1x1xf32>, tensor<1x1xsi32>) -> (tensor<4xf32>, tensor<4xsi32>)
+      results %0#0, %0#1 : tensor<4xf32>, tensor<4xsi32>
+    }
+  )MLIR";
+  mlir::MLIRContext context;
+  context.getOrLoadDialect<mlir::nv_tensor_ir::TensorIRDialect>();
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(source, &context);
+  ASSERT_TRUE(module);
+  ReferenceGraph graph;
+  Status status = graph.buildFromMLIR(*module);
+  ASSERT_TRUE(status.ok()) << status.message();
+  status = graph.fillInputTensorsRandom(-1000.0f, 1000.0f, /*seed=*/0);
+  ASSERT_TRUE(status.ok()) << status.message();
+  auto inputs = graph.getInputTensors();
+  ASSERT_EQ(inputs.size(), 5u);
+  std::fill_n(hostDataFloat(inputs[0]), 4, 1.0f);
+  std::fill_n(hostDataI32(inputs[1]), 4, 1);
+  hostDataI32(inputs[2])[0] = 2;
+  hostDataFloat(inputs[3])[0] = 9.0f;
+  hostDataI32(inputs[4])[0] = -9;
+  status = graph.execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  auto outputs = graph.getOutputTensors();
+  ASSERT_EQ(outputs.size(), 2u);
+  const float expectedA[] = {1, 1, 9, 1};
+  const int32_t expectedB[] = {1, 1, 1, 1};
+  for (int64_t i = 0; i < 4; ++i) {
+    EXPECT_EQ(hostDataFloat(outputs[0])[i], expectedA[i]);
+    EXPECT_EQ(hostDataI32(outputs[1])[i], expectedB[i]);
+  }
 }
 
 TEST(ReshapeNodeTest, PreservesCanonicalLinearOrder) {

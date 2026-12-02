@@ -285,6 +285,33 @@ static void modelGather(ShapeRelationBuilder &builder, GatherOp gather) {
   }
 }
 
+/// Equates the extents a scatter requires to be equal: every destination and
+/// result have the shape of the first destination, every update has the shape
+/// of the first update, the batch extents agree
+/// across the destinations, indices and updates, and the indices and updates
+/// hold as many windows.
+static void modelScatter(ShapeRelationBuilder &builder, ScatterOp scatter) {
+  Value dest = scatter.getDests().front();
+  for (auto [other, result] :
+       llvm::zip_equal(scatter.getDests(), scatter.getResults())) {
+    equateShapes(builder, scatter, dest, other);
+    equateShapes(builder, scatter, dest, result);
+  }
+  Value indices = scatter.getIndices();
+  Value updates = scatter.getUpdates().front();
+  for (Value other : scatter.getUpdates()) {
+    equateShapes(builder, scatter, updates, other);
+  }
+  const int64_t batchDims = scatter.getBatchDims();
+  for (int64_t dim = 0; dim < batchDims; ++dim) {
+    PolyExpr extent = builder.getExpr(dest, dim);
+    builder.equate(extent, builder.getExpr(indices, dim), scatter, dim);
+    builder.equate(extent, builder.getExpr(updates, dim), scatter, dim);
+  }
+  builder.equate(builder.getExpr(indices, batchDims),
+                 builder.getExpr(updates, batchDims), scatter, batchDims);
+}
+
 /// Equates the data-operand and result dimensions that index the same loop.
 static void modelIterationDomain(ShapeRelationBuilder &builder,
                                  IterationDomainOpInterface domain) {
@@ -401,6 +428,10 @@ void nv_tensor_ir::detail::populateShapeRelations(
           })
           .Case([&](GatherOp gather) {
             modelGather(builder, gather);
+            return true;
+          })
+          .Case([&](ScatterOp scatter) {
+            modelScatter(builder, scatter);
             return true;
           })
           .Case([&](UpdateSliceOp updateSlice) {

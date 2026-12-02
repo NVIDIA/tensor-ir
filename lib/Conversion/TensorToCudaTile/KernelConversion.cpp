@@ -563,6 +563,57 @@ public:
   }
 };
 
+/// Lowers a scatter store to a store through a tile of pointers, ordered by
+/// the tokens of the stores that precede it in its block: token-ordered
+/// operations are not ordered by their position in the program.
+class ScatterStoreConversion : public OpConversionPattern<ScatterStoreOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(ScatterStoreOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    FailureOr<Value> pointers = createElementPointers(
+        rewriter, loc, cast<MemRefType>(op.getDest().getType()),
+        adaptor.getDest(), adaptor.getOffsets().front());
+    if (failed(pointers)) {
+      return rewriter.notifyMatchFailure(op, "failed to decode the memref");
+    }
+    // The operations before `op` in its block are converted already: the
+    // conversion visits a block in order and inserts the operations it
+    // creates before the ones they replace. The scan stops at the store of
+    // the previous scatter, the only pointer store this conversion creates,
+    // whose token already follows the stores before it.
+    SmallVector<Value> tokens;
+    for (Operation &previous : llvm::reverse(
+             llvm::make_range(op->getBlock()->begin(), op->getIterator()))) {
+      if (isa<cuda_tile::StoreViewTkoOp, cuda_tile::StorePtrTkoOp>(previous)) {
+        tokens.push_back(previous.getResults().back());
+      }
+      if (isa<cuda_tile::StorePtrTkoOp>(previous)) {
+        break;
+      }
+    }
+    // Program order, so the joined tokens read like the stores.
+    std::reverse(tokens.begin(), tokens.end());
+    auto tokenType = cuda_tile::TokenType::get(rewriter.getContext());
+    Value token;
+    if (tokens.size() == 1) {
+      token = tokens.front();
+    } else if (tokens.size() > 1) {
+      token = cuda_tile::JoinTokensOp::create(rewriter, loc, tokenType, tokens);
+    }
+    Value mask = op.getMask() ? adaptor.getMask().front() : Value();
+    cuda_tile::StorePtrTkoOp::create(
+        rewriter, loc, tokenType, cuda_tile::MemoryOrderingSemantics::WEAK,
+        /*memory_scope=*/nullptr, *pointers, adaptor.getTile().front(), mask,
+        token, /*optimization_hints=*/nullptr);
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
 template <typename GpuOp, typename CudaOp>
 class LaunchCoordinateConversion : public OpConversionPattern<GpuOp> {
 public:
@@ -1016,9 +1067,9 @@ LogicalResult convertKernels(ModuleOp module,
   patterns.add<KernelFuncConversion>(typeConverter, context, optimizationHints);
   patterns.add<
       ReturnConversion, UnrealizedCastConversion, TiledMemoryConversion<LoadOp>,
-      TiledMemoryConversion<StoreOp>, GatherLoadConversion, BlockIdConversion,
-      GridDimConversion, ForConversion, IfConversion, YieldConversion,
-      ArithConstantConversion,
+      TiledMemoryConversion<StoreOp>, GatherLoadConversion,
+      ScatterStoreConversion, BlockIdConversion, GridDimConversion,
+      ForConversion, IfConversion, YieldConversion, ArithConstantConversion,
       IndexCastConversion<arith::IndexCastOp, cuda_tile::Signedness::Signed>,
       IndexCastConversion<arith::IndexCastUIOp,
                           cuda_tile::Signedness::Unsigned>,

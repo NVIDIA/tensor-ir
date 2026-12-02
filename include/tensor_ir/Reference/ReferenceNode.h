@@ -74,6 +74,41 @@ public:
     return Status::Ok();
   }
 
+  /// How random windows written through one index input are placed, for all
+  /// the operations that read it. Row n of the input gives the start of
+  /// window n, one component per scattered dimension.
+  struct WindowPlacement {
+    /// The largest start along each component that keeps a window inside the
+    /// destination of every reader.
+    llvm::SmallVector<int64_t> highs;
+    /// The largest window extent along each component, so windows on a grid
+    /// of this pitch are disjoint for every reader.
+    llvm::SmallVector<int64_t> pitches;
+    /// A first-component start past the destination of every reader, given
+    /// to the last of several windows when every reader skips windows that
+    /// do not fit; std::nullopt when one does not, or the index type cannot
+    /// hold it.
+    std::optional<int64_t> pastEnd;
+    /// Whether the windows must not overlap: a reader promises unique
+    /// windows, or replaces values, which leaves the value of overlapping
+    /// windows unspecified.
+    bool disjoint = false;
+  };
+  using WindowPlacements =
+      llvm::DenseMap<const SimplifiedTensor *, WindowPlacement>;
+
+  /// Narrow \p placements to the windows this node accepts for those of its
+  /// index operands that are among the graph inputs \p inputs, as of starts
+  /// whose out-of-range or overlapping windows would make the reference
+  /// result undefined. The graph combines the placements of every node
+  /// before it draws the index inputs, so an input shared by several nodes
+  /// gets starts that all of them accept.
+  virtual Status narrowRandomWindowPlacements(
+      llvm::ArrayRef<std::shared_ptr<SimplifiedTensor>> inputs,
+      WindowPlacements &placements) const {
+    return Status::Ok();
+  }
+
   /// Getters
   const std::string &getOpName() const { return opName; }
   const std::string &getOriginalOperation() const { return originalOperation; }
@@ -417,6 +452,75 @@ private:
   std::shared_ptr<SimplifiedTensor> output;
   std::vector<int64_t> starts;
   std::vector<std::shared_ptr<SimplifiedTensor>> dynamicStarts;
+};
+
+// ============================================================================
+// Scatter Node
+// ============================================================================
+
+/// Node for writing windows of updates into copies of tensors.
+///
+/// Entry `[b, n]` of `indices` gives the start of window `n` of batch `b`
+/// along `dims`; the window is combined with the destinations at that start,
+/// in order of `n`. A window outside the destinations is skipped, clamped
+/// into them, or is an error, following the scatter mode. A unique scatter
+/// whose windows of a batch overlap is an error. The custom combiner is not
+/// supported.
+class ScatterNode : public Node {
+public:
+  /// Construct a ScatterNode of one destination without batch dimensions.
+  ScatterNode(std::shared_ptr<SimplifiedTensor> dest,
+              std::shared_ptr<SimplifiedTensor> indices,
+              std::shared_ptr<SimplifiedTensor> updates,
+              std::shared_ptr<SimplifiedTensor> output,
+              std::vector<int64_t> dims, ScatterCombiner combiner,
+              ScatterMode mode, bool unique, const std::string &mlirOp = "")
+      : ScatterNode({std::move(dest)}, std::move(indices), {std::move(updates)},
+                    {std::move(output)}, std::move(dims), /*batchDims=*/0,
+                    combiner, mode, unique, mlirOp) {}
+
+  /// Construct a ScatterNode
+  ///
+  /// \param dests The destinations, one per update and output
+  /// \param indices The starts, of shape [batch..., windows, dims.size()]
+  /// \param updates The windows, of shape [batch..., windows, window...]
+  /// \param outputs The copies of the destinations with the windows written
+  /// \param dims The destination dimensions the starts index
+  /// \param batchDims The number of leading batch dimensions
+  /// \param mlirOp Original MLIR operation string (optional)
+  ScatterNode(std::vector<std::shared_ptr<SimplifiedTensor>> dests,
+              std::shared_ptr<SimplifiedTensor> indices,
+              std::vector<std::shared_ptr<SimplifiedTensor>> updates,
+              std::vector<std::shared_ptr<SimplifiedTensor>> outputs,
+              std::vector<int64_t> dims, int64_t batchDims,
+              ScatterCombiner combiner, ScatterMode mode, bool unique,
+              const std::string &mlirOp = "")
+      : Node("scatter", mlirOp), dests(std::move(dests)),
+        indices(std::move(indices)), updates(std::move(updates)),
+        outputs(std::move(outputs)), dims(std::move(dims)),
+        batchDims(batchDims), combiner(combiner), mode(mode), unique(unique) {}
+
+  Status validate() const override;
+
+  /// Random starts of a graph input place the windows of each batch inside
+  /// the destination without overlap. In the skip mode, the last window of
+  /// each batch starts past the destination, when there are several.
+  Status narrowRandomWindowPlacements(
+      llvm::ArrayRef<std::shared_ptr<SimplifiedTensor>> inputs,
+      WindowPlacements &placements) const override;
+
+private:
+  Status computeValidated() override;
+
+  std::vector<std::shared_ptr<SimplifiedTensor>> dests;
+  std::shared_ptr<SimplifiedTensor> indices;
+  std::vector<std::shared_ptr<SimplifiedTensor>> updates;
+  std::vector<std::shared_ptr<SimplifiedTensor>> outputs;
+  std::vector<int64_t> dims;
+  int64_t batchDims;
+  ScatterCombiner combiner;
+  ScatterMode mode;
+  bool unique;
 };
 
 // ============================================================================
@@ -868,12 +972,20 @@ private:
   std::shared_ptr<SimplifiedTensor> B_;
   std::shared_ptr<SimplifiedTensor> C_;
 };
+
 /// Fill the integer \p tensor with values drawn uniformly from \p ranges:
 /// the element at position k along the last dimension from range k, or from
 /// the single range for a tensor of rank 0.
 Status fillRandomIndices(SimplifiedTensor &tensor,
                          llvm::ArrayRef<std::pair<int64_t, int64_t>> ranges,
                          std::mt19937 &gen);
+
+/// Write starts placed by \p placement into the index tensor \p indices, of
+/// shape [batch..., windows, components]: within each batch, the windows of
+/// disjoint placements lie on distinct cells of the placement grid.
+Status placeRandomWindows(SimplifiedTensor &indices,
+                          const Node::WindowPlacement &placement,
+                          std::mt19937 &gen);
 
 } // namespace mlir::nv_tensor_ir::reference
 

@@ -168,6 +168,26 @@ func.func @degenerate_store(%view: memref<1x16xf32>, %tile: tensor<1x16xf32>) {
 
 // -----
 
+func.func @scatter_store_wrong_element_type(%dest: memref<16xf32>, %tile: tensor<4xf16>,
+                                            %offsets: tensor<4xsi64>) {
+  // expected-error @below {{expects the destination and the tile to have the same element type}}
+  nv_tensor_ir.scatter_store %tile, %dest[%offsets]
+      : tensor<4xf16>, memref<16xf32>, tensor<4xsi64>
+  return
+}
+
+// -----
+
+func.func @scatter_store_wrong_offsets_shape(%dest: memref<16xf32>, %tile: tensor<4xf32>,
+                                             %offsets: tensor<8xsi64>) {
+  // expected-error @below {{expects the offsets and the mask to have the shape of the tile}}
+  nv_tensor_ir.scatter_store %tile, %dest[%offsets]
+      : tensor<4xf32>, memref<16xf32>, tensor<8xsi64>
+  return
+}
+
+// -----
+
 func.func @gather_load_wrong_element_type(%source: memref<16xf32>, %offsets: tensor<4xsi64>) {
   // expected-error @below {{expects the source and the tile to have the same element type}}
   %tile = nv_tensor_ir.gather_load %source[%offsets]

@@ -883,6 +883,36 @@ nv_tensor_ir.graph @update_slice_extents(
 
 // -----
 
+// Every destination and result of a scatter have one shape, and the batch
+// extents and window counts agree across the destinations, indices and
+// updates.
+nv_tensor_ir.graph @scatter_extents(
+    %a: tensor<?x?xf32>, %b: tensor<?x?xsi32>, %idx: tensor<?x?x1xsi32>,
+    %ua: tensor<?x?x1xf32>, %ub: tensor<?x?x1xsi32>)
+    -> (tensor<?x?xf32>, tensor<?x?xsi32>) {
+  %out:2 = scatter (%a, %b)[%idx], (%ua, %ub) dims = [1] batch_dims = 1
+      : (tensor<?x?xf32>, tensor<?x?xsi32>), tensor<?x?x1xsi32>,
+        (tensor<?x?x1xf32>, tensor<?x?x1xsi32>) -> (tensor<?x?xf32>, tensor<?x?xsi32>)
+  %a1 = nv_tensor_ir.dim %a dimension = 1 : tensor<?x?xf32>
+  %r1 = nv_tensor_ir.dim %out#1 dimension = 1 : tensor<?x?xsi32>
+  %a0 = nv_tensor_ir.dim %a dimension = 0 : tensor<?x?xf32>
+  %i0 = nv_tensor_ir.dim %idx dimension = 0 : tensor<?x?x1xsi32>
+  %u0 = nv_tensor_ir.dim %ub dimension = 0 : tensor<?x?x1xsi32>
+  %i1 = nv_tensor_ir.dim %idx dimension = 1 : tensor<?x?x1xsi32>
+  %u1 = nv_tensor_ir.dim %ua dimension = 1 : tensor<?x?x1xf32>
+  // expected-remark @below {{result_shape: true}}
+  %eq0 = arith.cmpi eq, %a1, %r1 {test.shape_query = "result_shape"} : index
+  // expected-remark @below {{index_batch: true}}
+  %eq1 = arith.cmpi eq, %a0, %i0 {test.shape_query = "index_batch"} : index
+  // expected-remark @below {{update_batch: true}}
+  %eq2 = arith.cmpi eq, %a0, %u0 {test.shape_query = "update_batch"} : index
+  // expected-remark @below {{windows: true}}
+  %eq3 = arith.cmpi eq, %i1, %u1 {test.shape_query = "windows"} : index
+  results %out#0, %out#1 : tensor<?x?xf32>, tensor<?x?xsi32>
+}
+
+// -----
+
 // The batch extents of a gather agree across the source, indices and result,
 // the result holds as many windows as the indices, and a dynamic window is
 // the whole source extent.

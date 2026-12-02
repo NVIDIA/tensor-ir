@@ -131,6 +131,35 @@ def TensorIR_GatherLoadOp : TensorIR_Op<"gather_load"> {
   let hasVerifier = 1;
 }
 
+def TensorIR_ScatterStoreOp : TensorIR_Op<"scatter_store"> {
+  let summary = "Store a tile of elements at computed offsets of a memref";
+  let description = [{
+    Stores element `i` of `tile` at `offsets[i]` elements past the origin of
+    `dest`: its aligned base plus its offset. The strides and sizes of `dest`
+    are not used; the offsets must address elements of the allocation. Where
+    `mask` is false, nothing is stored. Two elements must not have the same
+    offset.
+
+    The store is ordered after the `nv_tensor_ir.store` and
+    `nv_tensor_ir.scatter_store` operations that precede it in its block,
+    which may write the same elements.
+
+    ```mlir
+    nv_tensor_ir.scatter_store %rows, %table[%offsets] mask %valid
+        : tensor<4x128xf32>, memref<?x128xf32>, tensor<4x128xsi64>, tensor<4x128xi1>
+    ```
+  }];
+  let arguments = (ins TensorIR_TensorType:$tile,
+                       Arg<AnyMemRef, "", [MemWrite]>:$dest,
+                       TensorIR_IntTensor:$offsets,
+                       Optional<TensorIR_BoolTensor>:$mask);
+  let assemblyFormat = [{
+    $tile `,` $dest `[` $offsets `]` (`mask` $mask^)? attr-dict
+    `:` type($tile) `,` type($dest) `,` type($offsets) (`,` type($mask)^)?
+  }];
+  let hasVerifier = 1;
+}
+
 def TensorIR_StoreOp : TensorIR_TiledMemoryOp<"store"> {
   let summary = "Store a tensor tile to a strided memref view";
   let description = [{

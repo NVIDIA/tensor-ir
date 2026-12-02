@@ -493,6 +493,21 @@ static ParseResult parseReductionBody(OpAsmParser &parser, Region &body);
 static void printReductionBody(OpAsmPrinter &printer, Operation *,
                                Region &body);
 
+/// Parses one operand, or a parenthesized list of several, of a scatter.
+static ParseResult
+parseScatterOperands(OpAsmParser &parser,
+                     SmallVectorImpl<OpAsmParser::UnresolvedOperand> &operands);
+static void printScatterOperands(OpAsmPrinter &printer, Operation *,
+                                 OperandRange operands);
+/// Parses one type, or a parenthesized list of several, of a scatter.
+static ParseResult parseScatterTypes(OpAsmParser &parser,
+                                     SmallVectorImpl<Type> &types);
+static void printScatterTypes(OpAsmPrinter &printer, Operation *,
+                              TypeRange types);
+/// Parses the custom combiner of a scatter, when it is present.
+static OptionalParseResult parseScatterBody(OpAsmParser &parser, Region &body);
+static void printScatterBody(OpAsmPrinter &printer, Operation *, Region &body);
+
 #define GET_OP_CLASSES
 #include "tensor_ir/Dialect/TensorOps.cpp.inc"
 
@@ -628,6 +643,21 @@ LogicalResult GatherLoadOp::verify() {
                << " is not a value of the element type " << floatType;
       }
     }
+  }
+  return success();
+}
+
+LogicalResult ScatterStoreOp::verify() {
+  auto tileType = cast<RankedTensorType>(getTile().getType());
+  if (cast<MemRefType>(getDest().getType()).getElementType() !=
+      tileType.getElementType()) {
+    return emitOpError("expects the destination and the tile to have the "
+                       "same element type");
+  }
+  if (getOffsets().getType().getShape() != tileType.getShape() ||
+      (getMask() && getMask().getType().getShape() != tileType.getShape())) {
+    return emitOpError("expects the offsets and the mask to have the shape of "
+                       "the tile");
   }
   return success();
 }
@@ -2787,6 +2817,277 @@ LogicalResult UpdateSliceOp::verify() {
                            << " in dimension #" << dim
                            << " not to exceed the destination extent "
                            << extent;
+    }
+  }
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// ScatterOp
+//===----------------------------------------------------------------------===//
+
+static ParseResult parseScatterOperands(
+    OpAsmParser &parser,
+    SmallVectorImpl<OpAsmParser::UnresolvedOperand> &operands) {
+  if (succeeded(parser.parseOptionalLParen())) {
+    if (parser.parseOperandList(operands) || parser.parseRParen()) {
+      return failure();
+    }
+    return success();
+  }
+  return parser.parseOperand(operands.emplace_back());
+}
+
+static void printScatterOperands(OpAsmPrinter &printer, Operation *,
+                                 OperandRange operands) {
+  if (operands.size() == 1) {
+    printer << operands.front();
+    return;
+  }
+  printer << '(' << operands << ')';
+}
+
+static ParseResult parseScatterTypes(OpAsmParser &parser,
+                                     SmallVectorImpl<Type> &types) {
+  if (succeeded(parser.parseOptionalLParen())) {
+    if (parser.parseTypeList(types) || parser.parseRParen()) {
+      return failure();
+    }
+    return success();
+  }
+  return parser.parseType(types.emplace_back());
+}
+
+static void printScatterTypes(OpAsmPrinter &printer, Operation *,
+                              TypeRange types) {
+  if (types.size() == 1) {
+    printer << types.front();
+    return;
+  }
+  printer << '(' << types << ')';
+}
+
+static OptionalParseResult parseScatterBody(OpAsmParser &parser, Region &body) {
+  if (failed(parser.parseOptionalLParen())) {
+    return std::nullopt;
+  }
+  SmallVector<OpAsmParser::Argument> arguments;
+  if (parser.parseArgumentList(arguments, OpAsmParser::Delimiter::None,
+                               /*allowType=*/true) ||
+      parser.parseRParen()) {
+    return failure();
+  }
+  return parser.parseRegion(body, arguments);
+}
+
+static void printScatterBody(OpAsmPrinter &printer, Operation *op,
+                             Region &body) {
+  printReductionBody(printer, op, body);
+}
+
+LogicalResult ScatterOp::verify() {
+  if (getDests().empty()) {
+    return emitOpError("expects at least one destination");
+  }
+  if (getUpdates().size() != getDests().size() ||
+      getResults().size() != getDests().size()) {
+    return emitOpError() << "expects as many updates and results as "
+                            "destinations, but got "
+                         << getDests().size() << " destinations, "
+                         << getUpdates().size() << " updates and "
+                         << getResults().size() << " results";
+  }
+  auto destType = cast<RankedTensorType>(getDests().front().getType());
+  auto updatesType = cast<RankedTensorType>(getUpdates().front().getType());
+  RankedTensorType indicesType = getIndices().getType();
+  for (unsigned i = 0; i < getNumDests(); ++i) {
+    auto dest = cast<RankedTensorType>(getDests()[i].getType());
+    auto update = cast<RankedTensorType>(getUpdates()[i].getType());
+    if (dest.getShape() != destType.getShape()) {
+      return emitOpError() << "expects every destination to have the shape of "
+                              "destination #0, but destination #"
+                           << i << " has type " << dest;
+    }
+    if (update.getShape() != updatesType.getShape()) {
+      return emitOpError() << "expects every update to have the shape of "
+                              "update #0, but update #"
+                           << i << " has type " << update;
+    }
+    if (update.getElementType() != dest.getElementType()) {
+      return emitOpError() << "expects update #" << i
+                           << " to have the element type of destination #" << i
+                           << ", but got " << update.getElementType() << " and "
+                           << dest.getElementType();
+    }
+    if (getResults()[i].getType() != dest) {
+      return emitOpError() << "expects result #" << i
+                           << " to have the type of destination #" << i
+                           << ", but got " << getResults()[i].getType()
+                           << " and " << dest;
+    }
+  }
+
+  int64_t rank = destType.getRank();
+  if (rank < 1) {
+    return emitOpError("expects the destination to have rank at least 1");
+  }
+  int64_t batchDims = getBatchDims();
+  if (batchDims >= rank) {
+    return emitOpError() << "expects batch_dims " << batchDims
+                         << " to be less than the destination rank " << rank;
+  }
+
+  ArrayRef<int64_t> dims = getDims();
+  if (dims.empty()) {
+    return emitOpError("expects dims to list at least one dimension; use "
+                       "update_slice to write at the origin");
+  }
+  SmallVector<bool> seen(rank, false);
+  for (auto [index, dim] : llvm::enumerate(dims)) {
+    if (dim < batchDims || dim >= rank) {
+      return emitOpError() << "expects dims entry #" << index << " (" << dim
+                           << ") to be a non-batch destination dimension, in ["
+                           << batchDims << ", " << rank << ")";
+    }
+    if (seen[dim]) {
+      return emitOpError() << "expects dims to be distinct, but " << dim
+                           << " is listed twice";
+    }
+    seen[dim] = true;
+  }
+
+  if (indicesType.getRank() != batchDims + 2) {
+    return emitOpError() << "expects indices to have rank " << batchDims + 2
+                         << " (the batch dimensions, the windows, then the "
+                            "start components), but got "
+                         << indicesType.getRank();
+  }
+  if (indicesType.getDimSize(batchDims + 1) !=
+      static_cast<int64_t>(dims.size())) {
+    return emitOpError() << "expects indices to have " << dims.size()
+                         << " start components, one per entry of dims, but got "
+                         << extentToString(
+                                indicesType.getDimSize(batchDims + 1));
+  }
+  if (updatesType.getRank() != rank + 1) {
+    return emitOpError() << "expects updates to have rank " << rank + 1
+                         << " (the batch dimensions, the windows, then one "
+                            "dimension per non-batch destination dimension), "
+                            "but got "
+                         << updatesType.getRank();
+  }
+  for (int64_t dim = 0; dim < batchDims; ++dim) {
+    int64_t destExtent = destType.getDimSize(dim);
+    int64_t indexExtent = indicesType.getDimSize(dim);
+    int64_t updateExtent = updatesType.getDimSize(dim);
+    if (destExtent != indexExtent || destExtent != updateExtent) {
+      return emitOpError() << "expects batch dimension #" << dim
+                           << " to have the same extent in the destination, "
+                              "the indices and the updates, but got "
+                           << extentToString(destExtent) << ", "
+                           << extentToString(indexExtent) << " and "
+                           << extentToString(updateExtent);
+    }
+  }
+  if (updatesType.getDimSize(batchDims) != indicesType.getDimSize(batchDims)) {
+    return emitOpError()
+           << "expects indices and updates to have the same number of windows, "
+              "but got "
+           << extentToString(indicesType.getDimSize(batchDims)) << " and "
+           << extentToString(updatesType.getDimSize(batchDims));
+  }
+  for (int64_t dim = batchDims; dim < rank; ++dim) {
+    int64_t window = updatesType.getDimSize(dim + 1);
+    int64_t extent = destType.getDimSize(dim);
+    if (!ShapedType::isDynamic(window) && !ShapedType::isDynamic(extent) &&
+        window > extent) {
+      return emitOpError() << "expects the window extent " << window
+                           << " in dimension #" << dim
+                           << " not to exceed the destination extent "
+                           << extent;
+    }
+  }
+
+  // The arithmetic combiners do not apply to booleans.
+  ScatterCombiner combiner = getCombiner();
+  if (combiner != ScatterCombiner::Replace &&
+      combiner != ScatterCombiner::Custom) {
+    for (Value dest : getDests()) {
+      if (cast<RankedTensorType>(dest.getType())
+              .getElementType()
+              .isInteger(1)) {
+        return emitOpError()
+               << "expects the " << stringifyScatterCombiner(combiner)
+               << " combiner to have a floating-point or "
+                  "integer element type";
+      }
+    }
+  }
+  return success();
+}
+
+LogicalResult ScatterOp::verifyRegions() {
+  bool custom = getCombiner() == ScatterCombiner::Custom;
+  if (!custom) {
+    if (!getBody().empty()) {
+      return emitOpError() << "expects no body for the "
+                           << stringifyScatterCombiner(getCombiner())
+                           << " combiner";
+    }
+    return success();
+  }
+  if (getBody().empty()) {
+    return emitOpError("expects a body for the custom combiner");
+  }
+  Block &block = getBody().front();
+  // The body may end with a terminator of another dialect.
+  auto yield = block.empty() ? nullptr : dyn_cast<YieldOp>(block.back());
+  if (!yield) {
+    return emitOpError("expects the body to end with nv_tensor_ir.yield");
+  }
+  unsigned count = getNumDests();
+  if (block.getNumArguments() != 2 * count) {
+    return emitOpError() << "expects the body to have " << 2 * count
+                         << " arguments (the current values, then the "
+                            "updates), but got "
+                         << block.getNumArguments();
+  }
+  if (yield.getNumOperands() != count) {
+    return emitOpError() << "expects the body to yield " << count
+                         << " values, but got " << yield.getNumOperands();
+  }
+  // The op is pure, so erasing an unused scatter must not drop effects of its
+  // body.
+  Operation *effectful = nullptr;
+  block.walk([&](Operation *nested) {
+    if (isMemoryEffectFree(nested)) {
+      return WalkResult::advance();
+    }
+    effectful = nested;
+    return WalkResult::interrupt();
+  });
+  if (effectful) {
+    return emitOpError() << "expects the body to have no memory effects, but "
+                         << effectful->getName() << " may have some";
+  }
+  for (unsigned i = 0; i < count; ++i) {
+    Type elementType =
+        cast<RankedTensorType>(getDests()[i].getType()).getElementType();
+    if (elementType.isSignedInteger() || elementType.isUnsignedInteger()) {
+      elementType =
+          IntegerType::get(getContext(), elementType.getIntOrFloatBitWidth());
+    }
+    for (unsigned argument : {i, i + count}) {
+      if (block.getArgument(argument).getType() != elementType) {
+        return emitOpError() << "expects body argument #" << argument
+                             << " to have type " << elementType << ", but got "
+                             << block.getArgument(argument).getType();
+      }
+    }
+    if (yield.getOperand(i).getType() != elementType) {
+      return emitOpError() << "expects yielded value #" << i << " to have type "
+                           << elementType << ", but got "
+                           << yield.getOperand(i).getType();
     }
   }
   return success();

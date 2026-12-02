@@ -473,6 +473,27 @@ NodeResult makeNode(Operation *op, const NodeFactory &factory) {
                                            gather.getBatchDims(),
                                            gather.getMode());
       })
+      .Case<ScatterOp>([&](auto scatter) -> NodeResult {
+        // The tensors are the destinations, the indices, the updates, then
+        // the outputs, N of each but the indices.
+        const size_t count = scatter.getNumDests();
+        auto tensors = factory.tensors;
+        if (tensors.size() != 3 * count + 1) {
+          return Status::InvalidArgument(
+              "scatter operation expects as many updates and results as "
+              "destinations");
+        }
+        return std::unique_ptr<Node>(std::make_unique<ScatterNode>(
+            std::vector<TensorPtr>(tensors.begin(), tensors.begin() + count),
+            tensors[count],
+            std::vector<TensorPtr>(tensors.begin() + count + 1,
+                                   tensors.begin() + 2 * count + 1),
+            std::vector<TensorPtr>(tensors.begin() + 2 * count + 1,
+                                   tensors.end()),
+            copyIndices(scatter.getDims()), scatter.getBatchDims(),
+            scatter.getCombiner(), scatter.getMode(), scatter.getUnique(),
+            factory.operation));
+      })
       .Case<ConcatenateOp>([&](auto concat) -> NodeResult {
         auto inputs = factory.tensors.drop_back();
         return std::unique_ptr<Node>(std::make_unique<ConcatenateNode>(
@@ -489,7 +510,9 @@ NodeResult makeNode(Operation *op, const NodeFactory &factory) {
 } // namespace
 
 Status ReferenceGraph::createNode(Operation *op) {
-  if (op->getNumResults() != 1) {
+  // Only a scatter of several destinations has several results.
+  if (op->getNumResults() != 1 &&
+      !(isa<ScatterOp>(op) && op->getNumResults() > 1)) {
     return Status::NotSupported("Unsupported operation in reference graph: " +
                                 op->getName().getStringRef().str());
   }
@@ -685,29 +708,57 @@ Status ReferenceGraph::fillInputTensorsRandom(float minVal, float maxVal,
           std::string(getEnumName(inputTensors[i]->getDataType())));
     }
   }
-  // Index inputs whose random values would make an operation undefined are
-  // drawn again, once, from the values every operation that reads them
-  // accepts.
+  // Index inputs whose random values would make an operation undefined, or
+  // break a promise such as unique scatter windows, are drawn again, once,
+  // from the values every operation that reads them accepts: gathers give a
+  // range per start component, scatters a placement of their windows.
   Node::IndexRanges ranges;
+  Node::WindowPlacements placements;
   for (const std::unique_ptr<Node> &node : nodes) {
     TIR_RETURN_IF_ERROR(node->narrowRandomIndexRanges(inputTensors, ranges));
+    TIR_RETURN_IF_ERROR(
+        node->narrowRandomWindowPlacements(inputTensors, placements));
   }
   // The inputs are drawn in their order, so a seed gives the same values.
   for (const std::shared_ptr<SimplifiedTensor> &input : inputTensors) {
-    auto it = ranges.find(input.get());
-    if (it == ranges.end()) {
-      continue;
-    }
-    // Every gather range holds 0, so this guards the ranges of other
-    // operations.
-    for (auto [low, high] : it->second) {
-      if (low > high) {
-        return Status::InvalidArgument(
-            "Index input '" + input->getName() +
-            "' has no value that every operation reading it accepts");
+    auto range = ranges.find(input.get());
+    auto placement = placements.find(input.get());
+    if (range != ranges.end()) {
+      // Every gather range holds 0, so this guards the ranges of other
+      // operations.
+      for (auto [low, high] : range->second) {
+        if (low > high) {
+          return Status::InvalidArgument(
+              "Index input '" + input->getName() +
+              "' has no value that every operation reading it accepts");
+        }
       }
     }
-    TIR_RETURN_IF_ERROR(fillRandomIndices(*input, it->second, gen));
+    if (placement == placements.end()) {
+      if (range != ranges.end()) {
+        TIR_RETURN_IF_ERROR(fillRandomIndices(*input, range->second, gen));
+      }
+      continue;
+    }
+    Node::WindowPlacement combined = placement->second;
+    if (range != ranges.end()) {
+      // Read by gathers too: the placed starts, which are never negative,
+      // must also lie in the gather ranges.
+      if (range->second.size() != combined.highs.size()) {
+        return Status::InvalidArgument(
+            "Index input '" + input->getName() +
+            "' is read with different numbers of start components");
+      }
+      for (auto [high, bounds] :
+           llvm::zip_equal(combined.highs, range->second)) {
+        high = std::min(high, bounds.second);
+      }
+      if (combined.pastEnd &&
+          *combined.pastEnd > range->second.front().second) {
+        combined.pastEnd = std::nullopt;
+      }
+    }
+    TIR_RETURN_IF_ERROR(placeRandomWindows(*input, combined, gen));
   }
   return Status::Ok();
 }

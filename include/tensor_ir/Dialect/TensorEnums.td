@@ -271,4 +271,59 @@ def GatherMode: I32EnumAttr<
      # "\n";
 }
 
+//
+// ScatterMode
+//
+def SCATTER_SKIP : I32EnumAttrCase<"Skip", 0, "skip">;
+def SCATTER_CLAMP : I32EnumAttrCase<"Clamp", 1, "clamp">;
+def SCATTER_UNCHECKED : I32EnumAttrCase<"Unchecked", 2, "unchecked">;
+
+def ScatterMode: I32EnumAttr<
+    "ScatterMode",
+    "ScatterMode enum",
+    [SCATTER_SKIP, SCATTER_CLAMP, SCATTER_UNCHECKED]> {
+  let cppNamespace = TensorIR_Dialect.cppNamespace;
+  let genSpecializedAttr = 1;
+  let description = [{
+    This enum describes what `scatter` does with a window that does not lie
+    fully inside the destination. A negative start is out of bounds; it is not
+    wrapped around.
+    - skip: Do not write the window at all.
+    - clamp: Move the start the least amount that makes the window fit.
+    - unchecked: The behavior is undefined.
+    Enum cases: }]
+     # !interleave(!foreach(case, enumerants, " " # case.str), ",")
+     # "\n";
+}
+//
+// ScatterCombiner
+//
+def SCATTER_REPLACE : I32EnumAttrCase<"Replace", 0, "replace">;
+def SCATTER_ADD : I32EnumAttrCase<"Add", 1, "add">;
+def SCATTER_MUL : I32EnumAttrCase<"Mul", 2, "mul">;
+def SCATTER_MIN : I32EnumAttrCase<"Min", 3, "min">;
+def SCATTER_MAX : I32EnumAttrCase<"Max", 4, "max">;
+def SCATTER_CUSTOM : I32EnumAttrCase<"Custom", 5, "custom">;
+
+def ScatterCombiner: I32EnumAttr<
+    "ScatterCombiner",
+    "ScatterCombiner enum",
+    [SCATTER_REPLACE, SCATTER_ADD, SCATTER_MUL, SCATTER_MIN,
+     SCATTER_MAX, SCATTER_CUSTOM]> {
+  let cppNamespace = TensorIR_Dialect.cppNamespace;
+  let genSpecializedAttr = 1;
+  let description = [{
+    This enum describes how `scatter` combines an update with the value in the
+    destination.
+    - replace: The update replaces the value.
+    - add: The update is added to the value.
+    - mul: The value is multiplied by the update.
+    - min: The value becomes the smaller of the two, NaN if either is NaN.
+    - max: The value becomes the larger of the two, NaN if either is NaN.
+    - custom: The region of the scatter computes the new value.
+    Enum cases: }]
+     # !interleave(!foreach(case, enumerants, " " # case.str), ",")
+     # "\n";
+}
+
 #endif  // TENSORIR_DIALECT_TENSORENUMS_TD

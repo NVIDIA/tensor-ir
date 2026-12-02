@@ -7,6 +7,7 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 
 #include "ConstantUtils.h"
@@ -19,6 +20,7 @@
 #include <cuda_fp8.h>
 #include <functional>
 #include <limits>
+#include <numeric>
 #include <random>
 #include <string>
 #include <type_traits>
@@ -1340,6 +1342,393 @@ Status ToIndexNode::computeValidated() {
 }
 
 // ============================================================================
+// Scatter Node
+// ============================================================================
+
+Status ScatterNode::validate() const {
+  if (dests.empty() || updates.size() != dests.size() ||
+      outputs.size() != dests.size()) {
+    return Status::InvalidArgument(
+        "Scatter needs as many updates and outputs as destinations, and at "
+        "least one");
+  }
+  if (combiner == ScatterCombiner::Custom) {
+    return Status::NotSupported("Scatter with a custom combiner");
+  }
+  TIR_RETURN_IF_ERROR(validateTensors({{"Indices", indices}}));
+  for (size_t i = 0; i < dests.size(); ++i) {
+    TIR_RETURN_IF_ERROR(validateTensors(
+        {{"Dest", dests[i]}, {"Updates", updates[i]}, {"Output", outputs[i]}}));
+    TIR_RETURN_IF_ERROR(validateSameType(
+        {{"Dest", dests[i]}, {"Updates", updates[i]}, {"Output", outputs[i]}}));
+    DataType dtype = dests[i]->getDataType();
+    if (getDataTypeSize(dtype) == 0 ||
+        (combiner != ScatterCombiner::Replace && dtype == DataType::BOOL)) {
+      return unsupportedDataType(dtype, "scatter");
+    }
+    if (dests[i]->getDims() != dests.front()->getDims() ||
+        outputs[i]->getDims() != dests.front()->getDims()) {
+      return Status::InvalidArgument(
+          "Scatter destinations and outputs must have one shape");
+    }
+    if (updates[i]->getDims() != updates.front()->getDims()) {
+      return Status::InvalidArgument("Scatter updates must have one shape");
+    }
+  }
+  if (!isIntegerDataType(indices->getDataType()) ||
+      indices->getDataType() == DataType::BOOL) {
+    return Status::InvalidArgument("Scatter indices must have an integer type");
+  }
+  const auto &destDims = dests.front()->getDims();
+  const auto &indexDims = indices->getDims();
+  const auto &updateDims = updates.front()->getDims();
+  const int64_t rank = static_cast<int64_t>(destDims.size());
+  if (batchDims < 0 || batchDims >= rank) {
+    return Status::InvalidArgument(
+        "Scatter batch dimensions must leave a destination dimension");
+  }
+  if (static_cast<int64_t>(indexDims.size()) != batchDims + 2 ||
+      indexDims.back() != static_cast<int64_t>(dims.size())) {
+    return Status::InvalidArgument(
+        "Scatter indices must hold " + std::to_string(dims.size()) +
+        " start components per window of each batch");
+  }
+  if (static_cast<int64_t>(updateDims.size()) != rank + 1 ||
+      updateDims[batchDims] != indexDims[batchDims]) {
+    return Status::InvalidArgument(
+        "Scatter updates must hold one window per start of each batch");
+  }
+  for (int64_t dim = 0; dim < batchDims; ++dim) {
+    if (indexDims[dim] != destDims[dim] || updateDims[dim] != destDims[dim]) {
+      return Status::InvalidArgument(
+          "Scatter batch dimension " + std::to_string(dim) +
+          " must have one extent in the destination, indices and updates");
+    }
+  }
+  for (int64_t dim = batchDims; dim < rank; ++dim) {
+    if (updateDims[dim + 1] > destDims[dim]) {
+      return Status::InvalidArgument("Scatter window dimension " +
+                                     std::to_string(dim) +
+                                     " exceeds the destination");
+    }
+  }
+  for (auto [position, dim] : llvm::enumerate(dims)) {
+    if (dim < batchDims || dim >= rank ||
+        llvm::is_contained(llvm::ArrayRef(dims).take_front(position), dim)) {
+      return Status::InvalidArgument(
+          "Scatter dimensions must be distinct non-batch dimensions of the "
+          "destination");
+    }
+  }
+  return Status::Ok();
+}
+
+Status ScatterNode::narrowRandomWindowPlacements(
+    llvm::ArrayRef<std::shared_ptr<SimplifiedTensor>> inputs,
+    WindowPlacements &placements) const {
+  if (!isGraphInput(indices, inputs) || dims.empty()) {
+    return Status::Ok();
+  }
+  const auto &destDims = dests.front()->getDims();
+  const auto &updateDims = updates.front()->getDims();
+  // The starts are placed within what the index type can hold, so a narrow
+  // type does not wrap them.
+  TIR_ASSIGN_OR_RETURN(auto limits, getIndexLimits(indices->getDataType()));
+  WindowPlacement placement;
+  for (int64_t dim : dims) {
+    placement.highs.push_back(
+        std::min(destDims[dim] - updateDims[dim + 1], limits.second));
+    placement.pitches.push_back(std::max<int64_t>(updateDims[dim + 1], 1));
+  }
+  const int64_t pastEnd = placement.highs.front() + 1;
+  if (mode == ScatterMode::Skip && pastEnd <= limits.second) {
+    placement.pastEnd = pastEnd;
+  }
+  placement.disjoint = unique || combiner == ScatterCombiner::Replace;
+  auto [it, inserted] = placements.try_emplace(indices.get(), placement);
+  if (inserted) {
+    return Status::Ok();
+  }
+  WindowPlacement &combined = it->second;
+  if (combined.highs.size() != placement.highs.size()) {
+    return Status::InvalidArgument(
+        "Scatters sharing indices scatter along different numbers of "
+        "dimensions");
+  }
+  for (size_t c = 0; c < placement.highs.size(); ++c) {
+    combined.highs[c] = std::min(combined.highs[c], placement.highs[c]);
+    combined.pitches[c] = std::max(combined.pitches[c], placement.pitches[c]);
+  }
+  // The start must be past the end for every reader, and is only placed when
+  // every reader skips.
+  if (combined.pastEnd && placement.pastEnd) {
+    combined.pastEnd = std::max(*combined.pastEnd, *placement.pastEnd);
+  } else {
+    combined.pastEnd = std::nullopt;
+  }
+  combined.disjoint = combined.disjoint || placement.disjoint;
+  return Status::Ok();
+}
+
+Status placeRandomWindows(SimplifiedTensor &indices,
+                          const Node::WindowPlacement &placement,
+                          std::mt19937 &gen) {
+  const auto &indexDims = indices.getDims();
+  const int64_t components = static_cast<int64_t>(placement.highs.size());
+  if (indexDims.size() < 2 || indexDims.back() != components) {
+    return Status::InvalidArgument("Index input '" + indices.getName() +
+                                   "' must hold " + std::to_string(components) +
+                                   " start components per window");
+  }
+  if (llvm::any_of(placement.highs, [](int64_t high) { return high < 0; })) {
+    return Status::InvalidArgument("Index input '" + indices.getName() +
+                                   "' has no start that fits every window");
+  }
+  // The dimensions before the windows are batch dimensions; windows of
+  // different batches never overlap, so each batch is placed on its own.
+  llvm::ArrayRef<int64_t> batchShape = llvm::ArrayRef(indexDims).drop_back(2);
+  int64_t batches = 1;
+  for (int64_t extent : batchShape) {
+    batches *= extent;
+  }
+  const int64_t windows = indexDims[indexDims.size() - 2];
+  // The last of several windows starts past the end when every reader skips,
+  // so it needs no room inside.
+  const bool skipLast = placement.pastEnd && windows > 1;
+  const int64_t placed = skipLast ? windows - 1 : windows;
+  // The cells of a grid of the placement pitch along each component. The
+  // grid is capped so its size fits int64_t; its cells stay disjoint.
+  constexpr int64_t maxCells = int64_t{1} << 62;
+  llvm::SmallVector<int64_t> slots;
+  int64_t cells = 1;
+  for (auto [high, pitch] :
+       llvm::zip_equal(placement.highs, placement.pitches)) {
+    const int64_t count = std::min(high / pitch + 1, maxCells / cells);
+    slots.push_back(count);
+    cells *= count;
+  }
+  if (placement.disjoint && cells < placed) {
+    return Status::InvalidArgument(
+        "Index input '" + indices.getName() + "' has room for " +
+        std::to_string(cells) + " disjoint windows, but " +
+        std::to_string(placed) + " are scattered inside");
+  }
+  for (int64_t batch = 0; batch < batches; ++batch) {
+    std::vector<int64_t> coord = unravelIndex(batch, batchShape);
+    coord.push_back(0);
+    coord.push_back(0);
+    auto write = [&](int64_t n, int64_t c, int64_t value) {
+      coord[coord.size() - 2] = n;
+      coord.back() = c;
+      return writeIndex(indices, coord, value);
+    };
+    if (!placement.disjoint) {
+      // Windows may overlap, so every start is drawn on its own.
+      for (int64_t n = 0; n < placed; ++n) {
+        for (int64_t c = 0; c < components; ++c) {
+          std::uniform_int_distribution<int64_t> distribution(
+              0, placement.highs[c]);
+          TIR_RETURN_IF_ERROR(write(n, c, distribution(gen)));
+        }
+      }
+    } else {
+      // Distinct cells chosen uniformly (Floyd's algorithm), in random order.
+      std::vector<int64_t> chosen;
+      llvm::DenseSet<int64_t> taken;
+      for (int64_t j = cells - placed; j < cells; ++j) {
+        int64_t cell = std::uniform_int_distribution<int64_t>(0, j)(gen);
+        if (!taken.insert(cell).second) {
+          cell = j;
+          taken.insert(cell);
+        }
+        chosen.push_back(cell);
+      }
+      std::shuffle(chosen.begin(), chosen.end(), gen);
+      for (int64_t n = 0; n < placed; ++n) {
+        int64_t cell = chosen[n];
+        for (int64_t c = components - 1; c >= 0; --c) {
+          TIR_RETURN_IF_ERROR(
+              write(n, c, (cell % slots[c]) * placement.pitches[c]));
+          cell /= slots[c];
+        }
+      }
+    }
+    if (skipLast) {
+      TIR_RETURN_IF_ERROR(write(windows - 1, 0, *placement.pastEnd));
+      for (int64_t c = 1; c < components; ++c) {
+        TIR_RETURN_IF_ERROR(write(windows - 1, c, 0));
+      }
+    }
+  }
+  return Status::Ok();
+}
+
+/// Unsigned integer type at least as wide as `unsigned int` so narrow
+/// operands never promote to signed `int` during arithmetic.
+template <typename T>
+using WrappingUnsignedT =
+    std::conditional_t<(sizeof(T) < sizeof(unsigned int)), unsigned int,
+                       std::make_unsigned_t<T>>;
+
+/// Combines \p update into \p value with the arithmetic scatter combiner
+/// \p combiner. Integers wrap around, and a NaN propagates through min and
+/// max.
+template <typename ComputeT>
+static ComputeT combineScatterValues(ScatterCombiner combiner, ComputeT value,
+                                     ComputeT update) {
+  switch (combiner) {
+  case ScatterCombiner::Add:
+  case ScatterCombiner::Mul:
+    // Integers wrap around, computed unsigned so that neither a signed
+    // overflow nor the promotion of a narrow type to int is undefined.
+    if constexpr (std::is_integral_v<ComputeT>) {
+      using U = WrappingUnsignedT<ComputeT>;
+      const U lhs = static_cast<U>(value);
+      const U rhs = static_cast<U>(update);
+      return static_cast<ComputeT>(
+          combiner == ScatterCombiner::Add ? lhs + rhs : lhs * rhs);
+    } else {
+      return combiner == ScatterCombiner::Add ? value + update : value * update;
+    }
+  case ScatterCombiner::Min:
+  case ScatterCombiner::Max:
+    if constexpr (std::is_floating_point_v<ComputeT>) {
+      if (std::isnan(value) || std::isnan(update)) {
+        return std::numeric_limits<ComputeT>::quiet_NaN();
+      }
+    }
+    return combiner == ScatterCombiner::Min ? std::min(value, update)
+                                            : std::max(value, update);
+  case ScatterCombiner::Replace:
+  case ScatterCombiner::Custom:
+    break;
+  }
+  return update;
+}
+
+Status ScatterNode::computeValidated() {
+  const auto &destDims = dests.front()->getDims();
+  for (size_t i = 0; i < dests.size(); ++i) {
+    const size_t elementSize = getDataTypeSize(outputs[i]->getDataType());
+    const auto *destPtr = static_cast<const char *>(dests[i]->hostPtr());
+    auto *outputPtr = static_cast<char *>(outputs[i]->hostPtr());
+    for (int64_t linearIndex = 0, e = outputs[i]->getTotalElements();
+         linearIndex < e; ++linearIndex) {
+      std::vector<int64_t> coord = unravelIndex(linearIndex, destDims);
+      std::memcpy(outputPtr + outputs[i]->getStorageIndex(coord) * elementSize,
+                  destPtr + dests[i]->getStorageIndex(coord) * elementSize,
+                  elementSize);
+    }
+  }
+
+  const auto &updateDims = updates.front()->getDims();
+  llvm::ArrayRef<int64_t> batchShape =
+      llvm::ArrayRef(destDims).take_front(batchDims);
+  llvm::ArrayRef<int64_t> windowDims =
+      llvm::ArrayRef(updateDims).drop_front(batchDims + 1);
+  int64_t batches = 1;
+  for (int64_t extent : batchShape) {
+    batches *= extent;
+  }
+  int64_t windowElements = 1;
+  for (int64_t extent : windowDims) {
+    windowElements *= extent;
+  }
+  const int64_t windows = updateDims[batchDims];
+  const int64_t rank = static_cast<int64_t>(destDims.size());
+  std::vector<bool> written(unique ? dests.front()->getTotalElements() : 0,
+                            false);
+  for (int64_t batch = 0; batch < batches; ++batch) {
+    std::vector<int64_t> batchCoord = unravelIndex(batch, batchShape);
+    for (int64_t n = 0; n < windows; ++n) {
+      // Batch dimensions start at the batch, other dimensions at 0 unless
+      // they are indexed.
+      std::vector<int64_t> starts(rank, 0);
+      std::copy(batchCoord.begin(), batchCoord.end(), starts.begin());
+      std::vector<int64_t> indexCoord = batchCoord;
+      indexCoord.push_back(n);
+      indexCoord.push_back(0);
+      bool inside = true;
+      for (auto [component, dim] : llvm::enumerate(dims)) {
+        indexCoord.back() = static_cast<int64_t>(component);
+        TIR_ASSIGN_OR_RETURN(int64_t start, readIndex(*indices, indexCoord));
+        const int64_t high = destDims[dim] - windowDims[dim - batchDims];
+        if (start < 0 || start > high) {
+          switch (mode) {
+          case ScatterMode::Clamp:
+            start = std::clamp<int64_t>(start, 0, high);
+            break;
+          case ScatterMode::Skip:
+            inside = false;
+            break;
+          case ScatterMode::Unchecked:
+            return Status::InvalidArgument(
+                "Scatter window " + std::to_string(n) +
+                " lies outside the destination of an unchecked scatter");
+          }
+        }
+        starts[dim] = start;
+      }
+      if (!inside) {
+        continue;
+      }
+      for (int64_t position = 0; position < windowElements; ++position) {
+        std::vector<int64_t> windowCoord = unravelIndex(position, windowDims);
+        std::vector<int64_t> outputCoord(starts);
+        for (int64_t dim = batchDims; dim < rank; ++dim) {
+          outputCoord[dim] += windowCoord[dim - batchDims];
+        }
+        if (unique) {
+          int64_t outputLinear = 0;
+          for (int64_t dim = 0; dim < rank; ++dim) {
+            outputLinear = outputLinear * destDims[dim] + outputCoord[dim];
+          }
+          if (written[outputLinear]) {
+            return Status::InvalidArgument(
+                "Windows of a unique scatter overlap");
+          }
+          written[outputLinear] = true;
+        }
+        std::vector<int64_t> updateCoord = batchCoord;
+        updateCoord.push_back(n);
+        updateCoord.insert(updateCoord.end(), windowCoord.begin(),
+                           windowCoord.end());
+        for (size_t i = 0; i < dests.size(); ++i) {
+          const DataType dtype = outputs[i]->getDataType();
+          const size_t elementSize = getDataTypeSize(dtype);
+          char *destination =
+              static_cast<char *>(outputs[i]->hostPtr()) +
+              outputs[i]->getStorageIndex(outputCoord) * elementSize;
+          const char *update =
+              static_cast<const char *>(updates[i]->hostPtr()) +
+              updates[i]->getStorageIndex(updateCoord) * elementSize;
+          if (combiner == ScatterCombiner::Replace) {
+            std::memcpy(destination, update, elementSize);
+            continue;
+          }
+          TIR_RETURN_IF_ERROR(dispatchDataType(dtype, [&](auto tag) -> Status {
+            using T = typename decltype(tag)::Type;
+            if constexpr (std::is_same_v<T, bool>) {
+              return unsupportedDataType(dtype, "scatter");
+            } else {
+              using ComputeT = ReferenceComputeTypeT<T>;
+              auto *value = reinterpret_cast<T *>(destination);
+              const ComputeT combined = combineScatterValues<ComputeT>(
+                  combiner, NumericConverter<ComputeT, T>::convert(*value),
+                  NumericConverter<ComputeT, T>::convert(
+                      *reinterpret_cast<const T *>(update)));
+              *value = NumericConverter<T, ComputeT>::convert(combined);
+              return Status::Ok();
+            }
+          }));
+        }
+      }
+    }
+  }
+  return Status::Ok();
+}
+
+// ============================================================================
 // UpdateSlice Node
 // ============================================================================
 
@@ -2110,13 +2499,6 @@ static bool isSupportedUnaryPointwiseMode(DataType dtype,
     return false;
   }
 }
-
-/// Unsigned integer type at least as wide as `unsigned int` so narrow
-/// operands never promote to signed `int` during arithmetic.
-template <typename T>
-using WrappingUnsignedT =
-    std::conditional_t<(sizeof(T) < sizeof(unsigned int)), unsigned int,
-                       std::make_unsigned_t<T>>;
 
 template <typename T>
 static T evaluateUnaryPointwise(UnaryPointwiseMode mode, T value) {

@@ -923,7 +923,7 @@ def TensorIR_ReduceUDOp : TensorIR_Op<"reduce_ud",
 
 def TensorIR_YieldOp
     : TensorIR_Op<"yield", [
-        ParentOneOf<["ReduceUDOp", "ScanSliceOp"
+        ParentOneOf<["ReduceUDOp", "ScanSliceOp", "ScatterOp"
                     ]>,
         Pure, Terminator,
         DeclareOpInterfaceMethods<
@@ -1917,6 +1917,154 @@ def TensorIR_GatherOp : TensorIR_Op<"gather", [
     /// printed textual IR.
     void getAsmResultNames(function_ref<void(Value, StringRef)> setNameFn) {
       setNameFn(getResult(), getOperation()->getName().stripDialect());
+    }
+  }];
+}
+
+//===----------------------------------------------------------------------===//
+// ScatterOp
+//===----------------------------------------------------------------------===//
+
+def TensorIR_ScatterOp : TensorIR_Op<"scatter", [
+    Pure,
+    OpAsmOpInterface,
+    AttrSizedOperandSegments
+  ]> {
+  let summary = "Write windows of updates into tensors";
+  let description = [{
+    Returns copies of the tensors `dests` in which windows are written or
+    combined with the values of `updates`. There are N >= 1 destinations and
+    as many updates; `updates[i]` is written into `dests[i]`, and `result[i]`
+    has the type of `dests[i]`. All destinations have one shape, all updates
+    have one shape, and `updates[i]` has the element type of `dests[i]`.
+
+    The leading `batch_dims` dimensions (B, 0 by default) of a rank-r
+    destination are batch dimensions, shared by the destinations, `indices`
+    and `updates`: the windows of batch `b` are written into batch `b` of the
+    destinations. `indices` is a tensor of integers of rank B + 2 whose last
+    two dimensions are the number W of windows and the number K of start
+    components. `dims` lists K distinct non-batch dimensions of the
+    destination. Each update has rank r + 1: the batch dimensions, the
+    windows, then the window extents `w_B, ..., w_r-1`, one per non-batch
+    dimension of the destination. Then
+
+    ```text
+    start[d] = indices[b, n, k]    if d == dims[k]
+             = 0                   for a non-batch d not in dims
+    (result[0][b, start + w], ..., result[N-1][b, start + w]) =
+        combine((result[0][b, start + w], ..., result[N-1][b, start + w]),
+                (updates[0][b, n, w], ..., updates[N-1][b, n, w]))
+    ```
+
+    for every batch `b`, window `n` and position `w` in the window, where
+    `result` starts as `dests`. Each element is combined with the windows that
+    cover it one after another, in an unspecified order.
+
+    `combiner` selects `combine`:
+    * `replace` (the default): the updates replace the values;
+    * `add`: each update is added to its value;
+    * `mul`: each value is multiplied by its update;
+    * `min`, `max`: each value becomes the smaller or larger of itself and its
+      update, as `min` and `max` compute them, so a NaN propagates;
+    * `custom`: the `body` region computes the new values. It takes the N
+      current values, then the N updates, and yields the N new values, each
+      of the element type of its destination, with signed and unsigned integer
+      types as signless integers. The region is present exactly for `custom`,
+      and its operations have no memory effects.
+      When windows overlap and the result depends on the order in which they
+      are combined, it is the result of one of the orders.
+
+    `mode` selects what happens to a window that does not lie fully inside
+    the destination. A negative start is out of bounds, and starts are not
+    wrapped around. The decision is made once per window, for all N
+    destinations.
+    * `skip` (the default): the window is not written at all;
+    * `clamp`: each start is moved the least amount that makes the window fit;
+    * `unchecked`: the behavior is undefined.
+
+    The `unique` unit attribute promises that no two windows of a batch
+    overlap, in bounds. Without it, two windows with `replace` leave one of the
+    written values in the elements they share, and which one is unspecified.
+    With `add`, `mul`, `min` and `max` all the updates are combined, in an
+    unspecified order.
+
+    K is at least 1: a scatter without indexed dimensions writes every window
+    at the origin, which is `update_slice` for `replace`. A batch extent of the
+    updates is the extent of the destinations and of `indices` in that
+    dimension, and the number of windows is that of `indices`. Every window
+    extent is at most the extent of the destinations in that dimension if
+    both are static. Index types are TensorIR integer types; element types
+    are not promoted.
+
+    Examples:
+    ```mlir
+    // Write four windows of 2x32768x128 at dynamic positions of a cache.
+    %cache2 = nv_tensor_ir.scatter %cache[%starts], %new dims = [0, 1, 2, 3]
+              unique
+              : tensor<4x2x32784x128xbf16>, tensor<4x4xsi32>,
+                tensor<4x1x2x32768x128xbf16> -> tensor<4x2x32784x128xbf16>
+
+    // Accumulate rows into a table.
+    %acc = nv_tensor_ir.scatter %table[%rows], %grads dims = [0]
+           combiner = add
+           : tensor<32000x2560xf32>, tensor<32768x1xsi32>,
+             tensor<32768x1x2560xf32> -> tensor<32000x2560xf32>
+
+    // Write 8 rows into each batch of a table.
+    %rows = nv_tensor_ir.scatter %table[%idx], %new dims = [1] batch_dims = 1
+            : tensor<4x100x32xf32>, tensor<4x8x1xsi32>, tensor<4x8x1x32xf32>
+              -> tensor<4x100x32xf32>
+
+    // Keep the largest value written to each element, and its source.
+    %max:2 = nv_tensor_ir.scatter (%vals, %ids)[%idx], (%new_vals, %new_ids)
+             dims = [0] combiner = custom
+             (%val: f32, %id: i32, %new_val: f32, %new_id: i32) {
+               %greater = arith.cmpf ogt, %new_val, %val : f32
+               %max_val = arith.select %greater, %new_val, %val : f32
+               %max_id = arith.select %greater, %new_id, %id : i32
+               nv_tensor_ir.yield %max_val, %max_id : f32, i32
+             }
+             : (tensor<100xf32>, tensor<100xsi32>), tensor<16x1xsi32>,
+               (tensor<16x1xf32>, tensor<16x1xsi32>)
+               -> (tensor<100xf32>, tensor<100xsi32>)
+    ```
+  }];
+
+  let arguments = (ins
+    Arg<Variadic<TensorIR_TensorType>, "Tensors to write into">:$dests,
+    Arg<TensorIR_IntTensor, "Start of each window">:$indices,
+    Arg<Variadic<TensorIR_TensorType>, "Values of the windows">:$updates,
+    DenseI64ArrayAttr:$dims,
+    DefaultValuedAttr<ConfinedAttr<I64Attr, [IntNonNegative]>, "0">:$batch_dims,
+    DefaultValuedAttr<ScatterCombiner, "ScatterCombiner::Replace">:$combiner,
+    DefaultValuedAttr<ScatterMode, "ScatterMode::Skip">:$mode,
+    UnitAttr:$unique
+  );
+  let regions = (region MaxSizedRegion<1>:$body);
+  let results = (outs
+    Res<Variadic<TensorIR_TensorType>, "Tensors with the windows written">:$results
+  );
+
+  let assemblyFormat = [{
+    custom<ScatterOperands>($dests) `[` $indices `]` `,`
+    custom<ScatterOperands>($updates) `dims` `=` $dims
+    (`batch_dims` `=` $batch_dims^)? (`combiner` `=` $combiner^)?
+    (`mode` `=` $mode^)? (`unique` $unique^)? (custom<ScatterBody>($body)^)?
+    attr-dict `:` custom<ScatterTypes>(type($dests)) `,` type($indices) `,`
+    custom<ScatterTypes>(type($updates)) `->` custom<ScatterTypes>(type($results))
+  }];
+  let hasVerifier = 1;
+  let hasRegionVerifier = 1;
+  let extraClassDeclaration = [{
+    /// Returns the number N of destinations, updates and results.
+    unsigned getNumDests() { return getDests().size(); }
+
+    /// Uses operation name as the base for SSA result value names in the
+    /// printed textual IR.
+    void getAsmResultNames(function_ref<void(Value, StringRef)> setNameFn) {
+      if (!getResults().empty()) {
+        setNameFn(getResults().front(), getOperation()->getName().stripDialect());
+      }
     }
   }];
 }
