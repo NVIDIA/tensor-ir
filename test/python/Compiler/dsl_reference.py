@@ -60,8 +60,8 @@ _BINARY_REFERENCES: dict[str, BinaryReference] = {
     "max": torch.maximum,
     "min": torch.minimum,
     "add_square": lambda lhs, rhs: lhs + rhs * rhs,
-    "and": torch.logical_and,
-    "or": torch.logical_or,
+    "and": torch.bitwise_and,
+    "or": torch.bitwise_or,
 }
 
 _BINARY_WITH_BETA_REFERENCES: dict[

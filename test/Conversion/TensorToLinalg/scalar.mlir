@@ -384,20 +384,20 @@ nv_tensor_ir.graph @compare_ole(%a: tensor<2xf32>, %b: tensor<2xf32>) -> tensor<
 
 // -----
 
-// CHECK-LABEL: func.func @logical_and(
-nv_tensor_ir.graph @logical_and(%a: tensor<2xi1>, %b: tensor<2xi1>) -> tensor<2xi1> {
-  %r = and %a, %b : tensor<2xi1>
-  results %r : tensor<2xi1>
+// CHECK-LABEL: func.func @bitwise_and(
+nv_tensor_ir.graph @bitwise_and(%a: tensor<2xsi32>, %b: tensor<2xsi32>) -> tensor<2xsi32> {
+  %r = and %a, %b : tensor<2xsi32>
+  results %r : tensor<2xsi32>
 }
 // CHECK: arith.andi
 // CHECK: linalg.yield
 
 // -----
 
-// CHECK-LABEL: func.func @logical_or(
-nv_tensor_ir.graph @logical_or(%a: tensor<2xi1>, %b: tensor<2xi1>) -> tensor<2xi1> {
-  %r = or %a, %b : tensor<2xi1>
-  results %r : tensor<2xi1>
+// CHECK-LABEL: func.func @bitwise_or(
+nv_tensor_ir.graph @bitwise_or(%a: tensor<2xsi32>, %b: tensor<2xsi32>) -> tensor<2xsi32> {
+  %r = or %a, %b : tensor<2xsi32>
+  results %r : tensor<2xsi32>
 }
 // CHECK: arith.ori
 // CHECK: linalg.yield

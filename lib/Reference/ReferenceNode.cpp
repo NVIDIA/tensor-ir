@@ -2941,10 +2941,10 @@ const char *getEnumName(BinaryPointwiseMode mode) {
     return "TANH_BWD";
   case BinaryPointwiseMode::GELU_APPROX_TANH_BWD:
     return "GELU_APPROX_TANH_BWD";
-  case BinaryPointwiseMode::LOGICAL_AND:
-    return "LOGICAL_AND";
-  case BinaryPointwiseMode::LOGICAL_OR:
-    return "LOGICAL_OR";
+  case BinaryPointwiseMode::BITWISE_AND:
+    return "BITWISE_AND";
+  case BinaryPointwiseMode::BITWISE_OR:
+    return "BITWISE_OR";
   default:
     return "UNKNOWN";
   }
@@ -3033,8 +3033,8 @@ static bool isSupportedBinaryPointwiseMode(DataType dtype,
     case BinaryPointwiseMode::TANH_BWD:
     case BinaryPointwiseMode::GELU_APPROX_TANH_BWD:
       return true;
-    case BinaryPointwiseMode::LOGICAL_AND:
-    case BinaryPointwiseMode::LOGICAL_OR:
+    case BinaryPointwiseMode::BITWISE_AND:
+    case BinaryPointwiseMode::BITWISE_OR:
       return false;
     }
     return false;
@@ -3056,6 +3056,8 @@ static bool isSupportedBinaryPointwiseMode(DataType dtype,
     case BinaryPointwiseMode::MOD:
     case BinaryPointwiseMode::REM:
     case BinaryPointwiseMode::ADD_SQUARE:
+    case BinaryPointwiseMode::BITWISE_AND:
+    case BinaryPointwiseMode::BITWISE_OR:
       return true;
     case BinaryPointwiseMode::POW:
     case BinaryPointwiseMode::ATAN2:
@@ -3064,15 +3066,13 @@ static bool isSupportedBinaryPointwiseMode(DataType dtype,
     case BinaryPointwiseMode::SIGMOID_BWD:
     case BinaryPointwiseMode::TANH_BWD:
     case BinaryPointwiseMode::GELU_APPROX_TANH_BWD:
-    case BinaryPointwiseMode::LOGICAL_AND:
-    case BinaryPointwiseMode::LOGICAL_OR:
       return false;
     }
     return false;
   case DataType::BOOL:
     switch (mode) {
-    case BinaryPointwiseMode::LOGICAL_AND:
-    case BinaryPointwiseMode::LOGICAL_OR:
+    case BinaryPointwiseMode::BITWISE_AND:
+    case BinaryPointwiseMode::BITWISE_OR:
       return true;
     case BinaryPointwiseMode::ADD:
     case BinaryPointwiseMode::SUB:
@@ -3102,9 +3102,9 @@ template <typename T>
 static T evaluateBinaryPointwise(BinaryPointwiseMode mode, T a, T b) {
   if constexpr (std::is_same_v<T, bool>) {
     switch (mode) {
-    case BinaryPointwiseMode::LOGICAL_AND:
+    case BinaryPointwiseMode::BITWISE_AND:
       return a && b;
-    case BinaryPointwiseMode::LOGICAL_OR:
+    case BinaryPointwiseMode::BITWISE_OR:
       return a || b;
     default:
       return false;
@@ -3193,10 +3193,14 @@ static T evaluateBinaryPointwise(BinaryPointwiseMode mode, T a, T b) {
       } else {
         return evaluateGeluApproxTanhBwd(a, b);
       }
-    case BinaryPointwiseMode::LOGICAL_AND:
-      return a && b;
-    case BinaryPointwiseMode::LOGICAL_OR:
-      return a || b;
+    case BinaryPointwiseMode::BITWISE_AND:
+      if constexpr (std::is_integral_v<T>) {
+        return a & b;
+      }
+    case BinaryPointwiseMode::BITWISE_OR:
+      if constexpr (std::is_integral_v<T>) {
+        return a | b;
+      }
     }
     return T{};
   }

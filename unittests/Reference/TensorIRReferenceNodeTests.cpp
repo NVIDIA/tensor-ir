@@ -2322,10 +2322,10 @@ INSTANTIATE_TEST_SUITE_P(
 INSTANTIATE_TEST_SUITE_P(
     BoolOperations, BinaryPointwiseNodeTest,
     ::testing::Values(BinaryPointwiseCase{DataType::BOOL,
-                                          BinaryPointwiseMode::LOGICAL_AND,
+                                          BinaryPointwiseMode::BITWISE_AND,
                                           {0.0, 0.0, 0.0, 1.0, 0.0, 0.0}},
                       BinaryPointwiseCase{DataType::BOOL,
-                                          BinaryPointwiseMode::LOGICAL_OR,
+                                          BinaryPointwiseMode::BITWISE_OR,
                                           {0.0, 1.0, 1.0, 1.0, 1.0, 1.0}}),
     getBinaryPointwiseCaseName);
 
@@ -2623,11 +2623,11 @@ TEST(LogicalPointwiseNodeTest, ChainsLogicalOperationsDirectly) {
   }
 
   Status status =
-      BinaryPointwiseNode(lhs, rhs, andResult, BinaryPointwiseMode::LOGICAL_AND)
+      BinaryPointwiseNode(lhs, rhs, andResult, BinaryPointwiseMode::BITWISE_AND)
           .execute();
   ASSERT_TRUE(status.ok()) << status.message();
   status =
-      BinaryPointwiseNode(lhs, rhs, orResult, BinaryPointwiseMode::LOGICAL_OR)
+      BinaryPointwiseNode(lhs, rhs, orResult, BinaryPointwiseMode::BITWISE_OR)
           .execute();
   ASSERT_TRUE(status.ok()) << status.message();
   status =
@@ -2635,7 +2635,7 @@ TEST(LogicalPointwiseNodeTest, ChainsLogicalOperationsDirectly) {
           .execute();
   ASSERT_TRUE(status.ok()) << status.message();
   status = BinaryPointwiseNode(orResult, notResult, output,
-                               BinaryPointwiseMode::LOGICAL_AND)
+                               BinaryPointwiseMode::BITWISE_AND)
                .execute();
   ASSERT_TRUE(status.ok()) << status.message();
   expectBoolData(output, {false, true, true, false, true, true});

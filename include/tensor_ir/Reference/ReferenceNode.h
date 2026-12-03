@@ -855,8 +855,8 @@ enum class BinaryPointwiseMode {
   SIGMOID_BWD,
   TANH_BWD,
   GELU_APPROX_TANH_BWD,
-  LOGICAL_AND,
-  LOGICAL_OR,
+  BITWISE_AND,
+  BITWISE_OR,
 };
 
 /// Get string representation of BinaryPointwiseMode

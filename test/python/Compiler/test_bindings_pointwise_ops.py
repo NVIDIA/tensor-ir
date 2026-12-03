@@ -16,6 +16,7 @@ from nv_tensor_ir import dsl as tir
 from nv_tensor_ir import runtime
 from nv_tensor_ir._mlir import ir
 from nv_tensor_ir._mlir.dialects import nv_tensor_ir
+from nv_tensor_ir.dsl.dtypes import INTEGER_DTYPES
 from nv_tensor_ir.dsl.module_builder import build_mlir_module
 from dsl_test_utils import _require_runtime_launch
 
@@ -591,27 +592,26 @@ def test_float_ops_accept_supported_types(op_name, dtype):
     assert module.operation.verify()
 
 
-@pytest.mark.parametrize("operation", [tir.logical_and, tir.logical_or])
-@pytest.mark.parametrize(
-    "dtype", [tir.DataType.SI32, tir.DataType.UI32, tir.DataType.F32]
-)
-def test_logical_binary_rejects_non_boolean_operands(operation, dtype):
+@pytest.mark.parametrize("operation", [tir.bitwise_and, tir.bitwise_or])
+@pytest.mark.parametrize("dtype", [tir.DataType.F16, tir.DataType.F32])
+def test_bitwise_binary_rejects_non_integer_operands(operation, dtype):
     @tir.kernel
     def kernel(lhs, rhs):
         return operation(lhs, rhs)
 
     spec = tir.TensorSpec((4,), dtype=dtype)
-    with pytest.raises(TypeError, match="expects boolean tensor operands"):
+    with pytest.raises(TypeError, match="expects integer tensor operands"):
         tir.trace(kernel, spec, spec, output=spec)
 
 
-@pytest.mark.parametrize("operation", [tir.logical_and, tir.logical_or])
-def test_logical_binary_accepts_boolean_operands(operation):
+@pytest.mark.parametrize("operation", [tir.bitwise_and, tir.bitwise_or])
+@pytest.mark.parametrize("dtype", sorted(INTEGER_DTYPES, key=lambda d: d.name))
+def test_bitwise_binary_accepts_integer_operands(operation, dtype):
     @tir.kernel
     def kernel(lhs, rhs):
         return operation(lhs, rhs)
 
-    spec = tir.TensorSpec((4,), dtype=tir.DataType.BOOL)
+    spec = tir.TensorSpec((4,), dtype=dtype)
     module, _ = build_mlir_module(tir.trace(kernel, spec, spec, output=spec), "logical")
     assert module.operation.verify()
 

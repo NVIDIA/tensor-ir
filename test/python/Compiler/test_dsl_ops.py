@@ -231,8 +231,8 @@ def splat_cmp_kernel(a, b):
     fallback = tir.full_like(a, value=1.0)
     shifted = a + bias
     mask = tir.cmp(shifted, b, predicate="ole")
-    mask = tir.logical_and(mask, a <= b)
-    mask = tir.logical_or(mask, b <= fallback)
+    mask = tir.bitwise_and(mask, a <= b)
+    mask = tir.bitwise_or(mask, b <= fallback)
     return tir.where(mask, shifted, fallback)
 
 
@@ -384,8 +384,8 @@ def test_trace_frontend_op_mapping() -> None:
         min_value = tir.min(sigmoid_value, tanh_value)
         add_square_value = tir.add_square(max_value, min_value)
         atan2_value = tir.atan2(a, b)
-        mask = tir.logical_and(a > b, b > a)
-        mask = tir.logical_or(mask, a <= b)
+        mask = tir.bitwise_and(a > b, b > a)
+        mask = tir.bitwise_or(mask, a <= b)
         _not_mask = tir.bitwise_not(mask)
         selected = tir.where(mask, add_square_value, gelu_value)
         selected = tir.where(cmp_value, selected, splat_value)

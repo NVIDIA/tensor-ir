@@ -167,7 +167,7 @@ def dynamic_pointwise_kernel(a, b):
     upper = tir.full_like(activated, value=10.0)
     positive = tir.cmp(activated, zero, predicate="ogt")
     bounded = tir.cmp(activated, upper, predicate="olt")
-    mask = tir.logical_or(tir.logical_and(positive, bounded), positive)
+    mask = tir.bitwise_or(tir.bitwise_and(positive, bounded), positive)
     selected = tir.where(mask, activated, zero)
     return tir.convert(selected, dtype=tir.DataType.F32)
 
@@ -1027,9 +1027,9 @@ def test_public_api_surface() -> None:
         "log",
         "log2",
         "log1p",
-        "logical_and",
+        "bitwise_and",
         "bitwise_not",
-        "logical_or",
+        "bitwise_or",
         "matmul",
         "max",
         "min",

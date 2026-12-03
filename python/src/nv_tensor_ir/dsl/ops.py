@@ -82,9 +82,9 @@ __all__ = [
     "log",
     "log2",
     "log1p",
-    "logical_and",
+    "bitwise_and",
     "bitwise_not",
-    "logical_or",
+    "bitwise_or",
     "matmul",
     "max",
     "min",
@@ -262,10 +262,10 @@ def _binary_with_beta(
     )
 
 
-def _logical_binary(op: BinaryOp, lhs: object, rhs: object) -> TracedTensor:
+def _bitwise_binary(op: BinaryOp, lhs: object, rhs: object) -> TracedTensor:
     tensor = _ensure_traced(lhs, op.value)
-    if tensor.tensor_info.dtype != DataType.BOOL:
-        raise TypeError(f"tir.{op.value} expects boolean tensor operands")
+    if tensor.tensor_info.dtype not in INTEGER_DTYPES:
+        raise TypeError(f"tir.{op.value} expects integer tensor operands")
     return _integer_binary(op, tensor, rhs)
 
 
@@ -1029,8 +1029,8 @@ def pow(lhs: object, rhs: object) -> TracedTensor:
     return _binary(BinaryOp.POW, lhs, rhs)
 
 
-def logical_and(lhs: object, rhs: object) -> TracedTensor:
-    return _logical_binary(BinaryOp.AND, lhs, rhs)
+def bitwise_and(lhs: object, rhs: object) -> TracedTensor:
+    return _bitwise_binary(BinaryOp.AND, lhs, rhs)
 
 
 def bitwise_not(value: object) -> TracedTensor:
@@ -1040,8 +1040,8 @@ def bitwise_not(value: object) -> TracedTensor:
     return _unary(UnaryOp.NOT, tensor)
 
 
-def logical_or(lhs: object, rhs: object) -> TracedTensor:
-    return _logical_binary(BinaryOp.OR, lhs, rhs)
+def bitwise_or(lhs: object, rhs: object) -> TracedTensor:
+    return _bitwise_binary(BinaryOp.OR, lhs, rhs)
 
 
 def xor(lhs: object, rhs: object) -> TracedTensor:
