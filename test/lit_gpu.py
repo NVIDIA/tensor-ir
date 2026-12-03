@@ -8,6 +8,7 @@
 # tested with a fake driver; see test/Config/gpu_detection.py.
 
 import ctypes
+import sys
 from collections.abc import Callable
 from typing import Protocol
 
@@ -35,6 +36,8 @@ _COMPUTE_CAPABILITY_MINOR = 76
 
 def detect_visible_gpu_arch(
     driver_loader: CudaDriverLoader = ctypes.CDLL,
+    *,
+    platform: str = sys.platform,
 ) -> str:
     """Return the compute capability of CUDA's first visible device.
 
@@ -49,8 +52,9 @@ def detect_visible_gpu_arch(
     is safe because lit workers only ever launch tests as child processes, but
     it is the reason this runs once at configuration time instead of per test.
     """
+    driver_library = "nvcuda.dll" if platform == "win32" else "libcuda.so.1"
     try:
-        driver = driver_loader("libcuda.so.1")
+        driver = driver_loader(driver_library)
     except OSError:
         return ""
 

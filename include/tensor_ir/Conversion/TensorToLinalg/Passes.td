@@ -29,4 +29,46 @@ def TensorToLinalgConversionPass
   ];
 }
 
+def ConvertMathToLibmPass
+    : Pass<"tir-convert-math-to-libm", "mlir::ModuleOp"> {
+  let summary = "Lower Math operations with portable C99 libm symbols to libm calls";
+  let description = [{
+    Lowers Math dialect operations backed by portable ISO C99 `<math.h>`
+    library exports (`acos`..`trunc`, including `erf`, `exp`, `fma`, `log`,
+    and `tanh`) to `func.func` declarations and calls using upstream
+    `populateMathToLibmConversionPatterns`.
+
+    Operations without portable library exports across POSIX `libm` and
+    Windows UCRT (`math.absf`, `math.roundeven`, `math.rsqrt`, and integer
+    `math` operations) remain legal so subsequent LLVM conversion lowers them
+    directly to LLVM intrinsics.
+  }];
+  let dependentDialects = [
+    "mlir::arith::ArithDialect",
+    "mlir::func::FuncDialect",
+    "mlir::vector::VectorDialect",
+  ];
+}
+
+def ExpandArithOpsPass : Pass<"tir-expand-arith-ops"> {
+  let summary = "Expand Arith operations for portable LLVM lowering";
+  let description = [{
+    Expands `arith.ceildivsi`, `arith.ceildivui`, `arith.floordivsi`,
+    `arith.scaling_extf`, `arith.scaling_truncf`, IEEE-like
+    `arith.flush_denormals`, `arith.extf` (`bf16` to `f32`), and
+    default-rounded or `to_nearest_even` `arith.truncf` (`f32` to `bf16`)
+    operations on scalars and static shapes into elementary Arith integer and
+    floating-point operations.
+
+    `arith.truncf` operations with explicit directed rounding modes
+    (`downward`, `upward`, `toward_zero`, `to_nearest_away`) remain legal so
+    subsequent LLVM conversion lowers them through constrained floating-point
+    truncation intrinsics with their requested rounding semantics.
+  }];
+  let dependentDialects = [
+    "mlir::arith::ArithDialect",
+    "mlir::vector::VectorDialect",
+  ];
+}
+
 #endif // TENSOR_IR_CONVERSION_TENSORTOLINALG_PASSES

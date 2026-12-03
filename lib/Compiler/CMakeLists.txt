@@ -6,13 +6,11 @@ add_tensor_ir_library(NVTensorIRLinalgPipelines
 
   LINK_LIBS PUBLIC
     MLIRAffineToStandard
-    MLIRArithTransforms
     MLIRBufferizationTransforms
     MLIRConvertToLLVMPass
     MLIRFuncDialect
     MLIRLinalgTransforms
     MLIRMathToFuncs
-    MLIRMathToLibm
     MLIRMemRefTransforms
     MLIRPass
     MLIRReconcileUnrealizedCasts

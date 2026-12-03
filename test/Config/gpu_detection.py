@@ -30,7 +30,7 @@ def set_int(pointer, value):
 
 
 class FakeCudaDriver:
-    """A libcuda.so.1 stand-in covering the four entry points that are used."""
+    """A CUDA driver library stand-in covering the four entry points used."""
 
     def __init__(
         self,
@@ -80,6 +80,23 @@ class DetectVisibleGpuArchTest(unittest.TestCase):
         # it agrees with utils.detect_sm_version() for two-digit minors.
         self.assertEqual(detect(FakeCudaDriver(major=9, minor=0)), "90")
         self.assertEqual(detect(FakeCudaDriver(major=12, minor=1)), "121")
+
+    def test_loads_platform_driver_library(self):
+        loaded = []
+
+        def record_and_load(name):
+            loaded.append(name)
+            return FakeCudaDriver(major=8, minor=9)
+
+        self.assertEqual(
+            lit_gpu.detect_visible_gpu_arch(record_and_load, platform="linux"),
+            "89",
+        )
+        self.assertEqual(
+            lit_gpu.detect_visible_gpu_arch(record_and_load, platform="win32"),
+            "89",
+        )
+        self.assertEqual(loaded, ["libcuda.so.1", "nvcuda.dll"])
 
     def test_reports_no_gpu_when_driver_is_unavailable(self):
         def fail_to_load(_):

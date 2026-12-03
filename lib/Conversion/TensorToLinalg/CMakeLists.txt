@@ -10,6 +10,8 @@ add_tensor_ir_library(NVTensorIRLinalgScalarBuilder
 )
 
 add_tensor_ir_conversion_library(NVTensorIRToLinalgConversion
+  ConvertMathToLibm.cpp
+  ExpandArithOps.cpp
   TensorToLinalg.cpp
   PARTIAL_SOURCES_INTENDED
 
@@ -19,13 +21,16 @@ add_tensor_ir_conversion_library(NVTensorIRToLinalgConversion
   LINK_LIBS PUBLIC
   MLIRAnalysis
   MLIRArithDialect
+  MLIRArithTransforms
   MLIRArithUtils
   MLIRFuncDialect
   MLIRFuncTransforms
   MLIRLinalgDialect
   MLIRMathDialect
+  MLIRMathToLibm
   MLIRTensorDialect
   MLIRTransformUtils
+  MLIRVectorDialect
   NVTensorIR::Analysis
   NVTensorIR::Dialect
   NVTensorIR::LinalgScalarBuilder

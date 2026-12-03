@@ -51,10 +51,12 @@ static bool isValidFlagName(StringRef s) {
   }
   return all_of(s, [](char c) { return isAlnum(c) || c == '-'; });
 }
-static StringRef getCodeTemplate(const Record *record, StringRef field) {
-  StringRef text = record->getValueAsString(field);
-  text.consume_front("\n");
-  return text.rtrim(" \t");
+static std::string getCodeTemplate(const Record *record, StringRef field) {
+  std::string text = record->getValueAsString(field).str();
+  llvm::erase(text, '\r');
+  StringRef trimmed = text;
+  trimmed.consume_front("\n");
+  return trimmed.rtrim(" \t").str();
 }
 static bool isNumericCppType(StringRef cppType) {
   return cppType == "unsigned" || cppType == "int" || cppType == "int32_t" ||
@@ -395,7 +397,7 @@ void ComponentEmitter::emitParseOption(const OptionInfo &opt) {
                   enumInfo.getCppNamespace(),
                   enumInfo.getStringToSymbolFnName(), opt.varName);
   } else {
-    StringRef format = getCodeTemplate(opt.rec, "parse");
+    std::string format = getCodeTemplate(opt.rec, "parse");
     FmtContext ctx;
     ctx.addSubst("varName", opt.varName)
         .addSubst("elemType", opt.elementType)
@@ -496,7 +498,7 @@ void ComponentEmitter::emitCLOption(const OptionInfo &opt) {
     os << ",\n      llvm::cl::cat(category)};\n";
     return;
   }
-  StringRef format = getCodeTemplate(opt.rec, "clDeclaration");
+  std::string format = getCodeTemplate(opt.rec, "clDeclaration");
   FmtContext ctx;
   ctx.addSubst("cppType", opt.cppType)
       .addSubst("varName", opt.varName)
@@ -529,7 +531,7 @@ void ComponentEmitter::emitCLAccessorDefs() {
 void ComponentEmitter::emitCLAssignment(const OptionInfo &opt) {
   os << formatv("  if ({0}->{1}.getNumOccurrences())\n", comp.clStaticName(),
                 opt.varName);
-  StringRef format = getCodeTemplate(opt.rec, "clAssignment");
+  std::string format = getCodeTemplate(opt.rec, "clAssignment");
   FmtContext ctx;
   ctx.addSubst("varName", opt.varName)
       .addSubst("clStatic", comp.clStaticName())
@@ -546,7 +548,7 @@ static void emitPrintOption(raw_ostream &os, const OptionInfo &opt,
                   enumInfo.getSymbolToStringFnName(), member);
     return;
   }
-  StringRef format = getCodeTemplate(opt.rec, "print");
+  std::string format = getCodeTemplate(opt.rec, "print");
   FmtContext ctx;
   ctx.addSubst("member", member)
       .addSubst("elemType", opt.elementType)
@@ -754,7 +756,7 @@ static void emitCAPIAccessorImpl(const CAPIOption &capi, raw_ostream &os) {
       .addSubst("member", capi.member)
       .addSubst("castType", castType);
   auto format = [&](StringRef field) {
-    StringRef text = getCodeTemplate(opt.rec, field);
+    std::string text = getCodeTemplate(opt.rec, field);
     return tgfmt(text, &ctx).str();
   };
   os << formatv(R"(void {0}Set{1}({2} invocation, {3} value) {{
@@ -1000,7 +1002,8 @@ static void emitPipelineAssignment(StringRef invocationMember,
       .addSubst("elemType", opt.elementType)
       .addSubst("delim", escapeString(opt.delimiter))
       .addSubst("delimChar", opt.delimiterCharLiteral());
-  os << tgfmt(getCodeTemplate(opt.rec, "parse"), &ctx);
+  std::string format = getCodeTemplate(opt.rec, "parse");
+  os << tgfmt(format, &ctx);
   os << formatv(R"cpp(      };
       if (llvm::failed(parseValue()))
         return Status::InvalidArgument("invalid value for '{0}'");

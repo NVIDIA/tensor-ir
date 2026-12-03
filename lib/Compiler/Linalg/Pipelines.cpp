@@ -9,10 +9,8 @@
 #include "mlir/Conversion/AffineToStandard/AffineToStandard.h"
 #include "mlir/Conversion/ConvertToLLVM/ToLLVMPass.h"
 #include "mlir/Conversion/MathToFuncs/MathToFuncs.h"
-#include "mlir/Conversion/MathToLibm/MathToLibm.h"
 #include "mlir/Conversion/ReconcileUnrealizedCasts/ReconcileUnrealizedCasts.h"
 #include "mlir/Conversion/SCFToControlFlow/SCFToControlFlow.h"
-#include "mlir/Dialect/Arith/Transforms/Passes.h"
 #include "mlir/Dialect/Bufferization/Transforms/Passes.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Linalg/Passes.h"
@@ -76,11 +74,9 @@ void mlir::nv_tensor_ir::buildLinalgPipeline(
   pm.addPass(createConvertMathToFuncs());
   pm.addPass(createSCFToControlFlowPass());
   if (options.useLibm) {
-    pm.addPass(createConvertMathToLibmPass());
+    pm.addPass(nv_tensor_ir::createConvertMathToLibmPass());
   }
-  arith::ArithExpandOpsPassOptions arithOptions;
-  arithOptions.includeFlushDenormals = true;
-  pm.addPass(arith::createArithExpandOpsPass(arithOptions));
+  pm.addPass(nv_tensor_ir::createExpandArithOpsPass());
   pm.addPass(createConvertToLLVMPass());
   pm.addPass(createReconcileUnrealizedCastsPass());
 }
