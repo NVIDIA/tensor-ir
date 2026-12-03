@@ -686,18 +686,22 @@ nv_tensor_ir.graph @reduce_ud_extents(%a: tensor<?x?xf32>, %b: tensor<?x?xf32>) 
 
 // -----
 
-func.func @execute_region_extents(%a: tensor<?xf32>, %n: index) -> (tensor<?xf32>, index) {
-  %t, %i = scf.execute_region -> (tensor<?xf32>, index) {
-    scf.yield %a, %n : tensor<?xf32>, index
+func.func @compute_extents(%a: tensor<?xf32>, %n: index) -> tensor<?xf32> {
+  %t = nv_tensor_ir.compute(%a, %n) : (tensor<?xf32>, index) -> tensor<?xf32> {
+  ^bb0(%x: tensor<?xf32>, %m: index):
+    // expected-remark @below {{body_extent: s0}}
+    %extent = nv_tensor_ir.dim %x dimension = 0 {test.shape_query = "body_extent"} : tensor<?xf32>
+    %zero = arith.constant 0 : index
+    // expected-remark @below {{body_index: s1}}
+    %index = arith.addi %m, %zero {test.shape_query = "body_index"} : index
+    nv_tensor_ir.yield %x : tensor<?xf32>
   }
   %c0 = arith.constant 0 : index
   %t0 = tensor.dim %t, %c0 : tensor<?xf32>
   %a0 = tensor.dim %a, %c0 : tensor<?xf32>
-  // expected-remark @below {{region_tensor_equal: true}}
-  %tensor_equal = arith.cmpi eq, %t0, %a0 {test.shape_query = "region_tensor_equal"} : index
-  // expected-remark @below {{region_index: s1}}
-  %index = arith.addi %i, %c0 {test.shape_query = "region_index"} : index
-  return %t, %i : tensor<?xf32>, index
+  // expected-remark @below {{result_equal: true}}
+  %equal = arith.cmpi eq, %t0, %a0 {test.shape_query = "result_equal"} : index
+  return %t : tensor<?xf32>
 }
 
 // -----

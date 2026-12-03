@@ -52,20 +52,6 @@ nv_tensor_ir.graph @disconnected_contradiction(%a: tensor<8xf32>, %b: tensor<?xf
 
 // -----
 
-// A region with several blocks relates nothing and reports nothing.
-nv_tensor_ir.graph @multiblock_region(%b: tensor<?xf32>) -> tensor<?xf32> {
-  %region = scf.execute_region -> tensor<?xf32> {
-    cf.br ^next
-  ^next:
-    scf.yield %b : tensor<?xf32>
-  }
-  // expected-remark @below {{region_input_extent: s0}}
-  %extent = nv_tensor_ir.dim %b dimension = 0 {test.shape_query = "region_input_extent"} : tensor<?xf32>
-  results %region : tensor<?xf32>
-}
-
-// -----
-
 nv_tensor_ir.graph @disconnected_invalid_dimension(%a: tensor<8xf32>, %b: tensor<?xf32>) -> tensor<8xf32> {
   %index = arith.constant 3 : index
   %invalid = tensor.dim %b, %index : tensor<?xf32>

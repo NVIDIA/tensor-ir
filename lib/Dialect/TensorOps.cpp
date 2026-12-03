@@ -4,7 +4,6 @@
 #include "tensor_ir/Dialect/TensorIR.h"
 #include "tensor_ir/Support/TCutegen.h"
 
-#include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
@@ -23,6 +22,7 @@
 #include "cuda_tile/Dialect/CudaTile/IR/Ops.h"
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <type_traits>
 #include <utility>
 
@@ -801,37 +801,10 @@ ScanSliceOp::inferReturnTypes(MLIRContext *context,
 }
 
 LogicalResult ScanSliceOp::verify() {
-  Operation *parent = getOperation()->getParentOp();
-  auto graph = dyn_cast<GraphOp>(parent);
-  // Bufferization moves scan_slice into a marked function before FormGrid lowers it.
-  bool bufferized =
-      parent->hasAttr(TensorIRDialect::getBufferizedProgramAttrName());
-  if (!graph && !bufferized) {
-    return emitOpError("must be directly inside a graph or a bufferized "
-                       "program; nested scans are not supported");
-  }
-  for (Value input : getInputs().drop_front()) {
-    auto argument = dyn_cast<BlockArgument>(input);
-    auto load = input.getDefiningOp<bufferization::ToTensorOp>();
-    bool boundaryLoad =
-        bufferized && load && load->getBlock() == getOperation()->getBlock();
-    if ((!argument || !graph || argument.getOwner() != graph.getBody()) &&
-        !boundaryLoad) {
-      return emitOpError("scanned inputs must be graph arguments or bufferized "
-                         "boundary loads");
-    }
-  }
-  for (Value result : getResults().drop_front()) {
-    if (!result.hasOneUse() ||
-        !(isa<ResultsOp>(*result.user_begin()) ||
-          (bufferized &&
-           isa<bufferization::MaterializeInDestinationOp>(
-               *result.user_begin()) &&
-           cast<bufferization::MaterializeInDestinationOp>(*result.user_begin())
-                   .getSource() == result))) {
-      return emitOpError("requires every side result to feed graph results or "
-                         "a bufferized boundary store directly");
-    }
+  // Keep op verification local; boundary input and store provenance are
+  // lowering preconditions checked during normalization and grid formation.
+  if (getOperation()->getParentOfType<ScanSliceOp>()) {
+    return emitOpError("nested scans are not supported");
   }
   return success();
 }
@@ -918,6 +891,64 @@ void ScanSliceOp::getRegionInvocationBounds(
   bounds.emplace_back(extent, extent);
 }
 
+OperandRange ComputeOp::getEntrySuccessorOperands(RegionSuccessor successor) {
+  return getInputs();
+}
+
+ValueRange ComputeOp::getSuccessorInputs(RegionSuccessor successor) {
+  if (successor.getSuccessor() == nullptr) {
+    return getResults();
+  }
+  return getBody().front().getArguments();
+}
+
+void ComputeOp::getSuccessorRegions(RegionBranchPoint point,
+                                    SmallVectorImpl<RegionSuccessor> &regions) {
+  if (point.isParent()) {
+    regions.emplace_back(&getBody());
+    return;
+  }
+  regions.emplace_back(getParentSuccessor(getOperation()));
+}
+
+void ComputeOp::getRegionInvocationBounds(
+    ArrayRef<Attribute> operands, SmallVectorImpl<InvocationBounds> &bounds) {
+  bounds.emplace_back(1, 1);
+}
+
+LogicalResult ComputeOp::verifyRegions() {
+  // Results that do not stream from scan_slice share the iteration space up to
+  // projected unit dimensions.
+  auto yield = cast<YieldOp>(getBody().front().getTerminator());
+  std::optional<SmallVector<int64_t>> shape;
+  for (Value value : yield.getResult()) {
+    auto result = dyn_cast<OpResult>(value);
+    if (result && isa<ScanSliceOp>(result.getOwner()) &&
+        result.getResultNumber() > 0) {
+      continue;
+    }
+    ArrayRef<int64_t> resultShape =
+        cast<RankedTensorType>(value.getType()).getShape();
+    if (!shape) {
+      shape.emplace(resultShape);
+      continue;
+    }
+    if (resultShape.size() != shape->size()) {
+      return emitOpError("expects non-streaming results to share the "
+                         "iteration space up to projected unit dimensions");
+    }
+    for (auto [extent, resultExtent] : llvm::zip_equal(*shape, resultShape)) {
+      if (extent == 1) {
+        extent = resultExtent;
+      } else if (resultExtent != extent && resultExtent != 1) {
+        return emitOpError("expects non-streaming results to share the "
+                           "iteration space up to projected unit dimensions");
+      }
+    }
+  }
+  return success();
+}
+
 MutableOperandRange
 YieldOp::getMutableSuccessorOperands(RegionSuccessor successor) {
   if (isa<ScanSliceOp>((*this)->getParentOp())) {
@@ -1000,7 +1031,7 @@ LayoutSourceAttrInterface ScanSliceOp::inferResultLayout(
        llvm::zip_equal(getInputs().drop_front(), inputLayouts.drop_front(),
                        getScanDimensions())) {
     auto tensorSource = dyn_cast<TensorSourceAttr>(layout);
-    if (!tensorSource) {
+    if (!tensorSource || tensorSource.getTensorId() < 0) {
       return nullptr;
     }
     auto inputType = cast<TensorType>(input.getType());
@@ -2130,6 +2161,56 @@ LayoutSourceAttrInterface ConcatenateOp::inferResultLayout(
       getDimension(), inputLayouts, /*argumentIndex=*/{});
 }
 
+/// The positions of the domain dimensions `exprs` in operand map `operand`.
+static SmallVector<int64_t> getOperandPositions(AffineMap operand,
+                                                ArrayRef<AffineExpr> exprs) {
+  return llvm::map_to_vector(exprs, [&](AffineExpr expr) -> int64_t {
+    return *operand.getResultPosition(expr);
+  });
+}
+
+SmallVector<int64_t> ContractionOp::getBatchDims(unsigned operand) {
+  return getOperandPositions(
+      cast<AffineMapAttr>(getDomainMaps()[operand]).getValue(),
+      getResultIndexingMap().getResults().take_front(getNumBatchDims()));
+}
+
+SmallVector<int64_t> ContractionOp::getFreeDims(unsigned operand) {
+  ArrayRef<AffineExpr> products =
+      getResultIndexingMap().getResults().drop_front(getNumBatchDims());
+  return getOperandPositions(
+      cast<AffineMapAttr>(getDomainMaps()[operand]).getValue(),
+      operand == 0 ? products.take_front(getNumLhsProductDims())
+                   : products.drop_front(getNumLhsProductDims()));
+}
+
+SmallVector<int64_t> ContractionOp::getContractingDims(unsigned operand) {
+  AffineMap result = getResultIndexingMap();
+  SmallVector<AffineExpr> contracting;
+  for (unsigned dim = 0; dim < result.getNumDims(); ++dim) {
+    if (!result.isFunctionOfDim(dim)) {
+      contracting.push_back(getAffineDimExpr(dim, getContext()));
+    }
+  }
+  return getOperandPositions(
+      cast<AffineMapAttr>(getDomainMaps()[operand]).getValue(), contracting);
+}
+
+/// Verifies that tf32 input precision applies to f32 operands and result.
+template <typename OpTy>
+static LogicalResult verifyInputPrecision(OpTy op) {
+  if (op.getInputPrecision() != InputPrecision::TF32 ||
+      llvm::all_of(
+          TypeRange{op.getA().getType(), op.getB().getType(), op.getType()},
+          [](Type type) {
+            return cast<RankedTensorType>(type).getElementType().isF32();
+          })) {
+    return success();
+  }
+  return op.emitOpError()
+         << "tf32 input precision can be used only with f32 element data type";
+}
+
 LogicalResult ContractionOp::verify() {
   SmallVector<AffineMap> maps =
       llvm::to_vector(getDomainMaps().getAsValueRange<AffineMapAttr>());
@@ -2214,7 +2295,20 @@ LogicalResult ContractionOp::verify() {
   if (getAcc() && getAcc().getType() != getC().getType()) {
     return emitOpError("expects accumulator type to match result type");
   }
-  return success();
+  if ((getLeftTriangle() || getRightTriangle()) &&
+      getNumContractingDims() != 1) {
+    return emitOpError("expects a triangular operand to have exactly one "
+                       "contraction dimension");
+  }
+  if (getLeftTriangle() && getNumLhsProductDims() > 1) {
+    return emitOpError(
+        "expects left_triangle to have at most one lhs product dimension");
+  }
+  if (getRightTriangle() && getNumRhsProductDims() > 1) {
+    return emitOpError(
+        "expects right_triangle to have at most one rhs product dimension");
+  }
+  return verifyInputPrecision(*this);
 }
 
 LogicalResult MatmulOp::verify() {
@@ -2228,18 +2322,7 @@ LogicalResult MatmulOp::verify() {
               "got "
            << getAcc().getType() << " and " << getC().getType();
   }
-
-  if (getInputPrecision() == InputPrecision::TF32) {
-    auto isF32 = [](TypedValue<RankedTensorType> type) -> bool {
-      return type.getType().getElementType().isF32();
-    };
-    if (!(isF32(getA()) && isF32(getB()) && isF32(getC()))) {
-      return emitOpError() << "tf32 input precision can be used only with f32 "
-                              "element data type";
-    }
-  }
-
-  return success();
+  return verifyInputPrecision(*this);
 }
 
 void MatmulOp::build(OpBuilder &builder, OperationState &result, Type c,

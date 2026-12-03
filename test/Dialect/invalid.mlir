@@ -1268,3 +1268,86 @@ func.func @partial_cluster() {
     : (index, index, index, index, index, index, i32, index) -> ()
   return
 }
+
+// -----
+
+nv_tensor_ir.graph @compute_argument_type(%a: tensor<4xf32>) -> tensor<4xf32> {
+  // expected-error @below {{along control flow edge from parent to Region #0: successor operand type #0 'tensor<4xf32>' should match successor input type #0 'tensor<8xf32>'}}
+  // expected-note @below {{region branch point}}
+  %r = compute(%a) : (tensor<4xf32>) -> tensor<4xf32> {
+  ^bb0(%x: tensor<8xf32>):
+    %zero = constant dense<0.0> : tensor<4xf32>
+    yield %zero : tensor<4xf32>
+  }
+  results %r : tensor<4xf32>
+}
+
+// -----
+
+nv_tensor_ir.graph @compute_yield_type(%a: tensor<4xf32>) -> tensor<4xf32> {
+  // expected-error @below {{along control flow edge from Operation nv_tensor_ir.yield to Operation nv_tensor_ir.compute: successor operand type #0 'tensor<8xf32>' should match successor input type #0 'tensor<4xf32>'}}
+  %r = compute(%a) : (tensor<4xf32>) -> tensor<4xf32> {
+  ^bb0(%x: tensor<4xf32>):
+    %wide = constant dense<0.0> : tensor<8xf32>
+    // expected-note @below {{region branch point}}
+    yield %wide : tensor<8xf32>
+  }
+  results %r : tensor<4xf32>
+}
+
+// -----
+
+nv_tensor_ir.graph @compute_result_extents() -> (tensor<1x8xf32>, tensor<4x1xf32>, tensor<4x2xf32>) {
+  // expected-error @below {{expects non-streaming results to share the iteration space up to projected unit dimensions}}
+  %r:3 = compute() : () -> (tensor<1x8xf32>, tensor<4x1xf32>, tensor<4x2xf32>) {
+    %row = constant dense<0.0> : tensor<1x8xf32>
+    %column = constant dense<0.0> : tensor<4x1xf32>
+    %narrow = constant dense<0.0> : tensor<4x2xf32>
+    yield %row, %column, %narrow : tensor<1x8xf32>, tensor<4x1xf32>, tensor<4x2xf32>
+  }
+  results %r#0, %r#1, %r#2 : tensor<1x8xf32>, tensor<4x1xf32>, tensor<4x2xf32>
+}
+
+// -----
+
+nv_tensor_ir.graph @compute_nonpositive_tile_size(%a: tensor<4xf32>) -> tensor<4xf32> {
+  // expected-error @below {{attribute 'tile_size' failed to satisfy constraint: i32 dense array attribute whose value is positive}}
+  %r = compute(%a) <tile_size = [0]> : (tensor<4xf32>) -> tensor<4xf32> {
+  ^bb0(%x: tensor<4xf32>):
+    yield %x : tensor<4xf32>
+  }
+  results %r : tensor<4xf32>
+}
+
+// -----
+
+nv_tensor_ir.graph @compute_nonpositive_tile_candidate(%a: tensor<4xf32>) -> tensor<4xf32> {
+  // expected-error @below {{attribute 'tile_candidates' failed to satisfy constraint: array of positive tile shapes}}
+  %r = compute(%a) <tile_candidates = [array<i32: -4>]> : (tensor<4xf32>) -> tensor<4xf32> {
+  ^bb0(%x: tensor<4xf32>):
+    yield %x : tensor<4xf32>
+  }
+  results %r : tensor<4xf32>
+}
+
+// -----
+
+func.func @compute_invalid_input_type(%buf: memref<4xf32>) {
+  // expected-error @below {{operand #0 must be variadic of TensorIR tensor or scalar, but got 'memref<4xf32>'}}
+  nv_tensor_ir.compute(%buf) : (memref<4xf32>) -> () {
+  ^bb0(%x: memref<4xf32>):
+  }
+  return
+}
+
+// -----
+
+nv_tensor_ir.graph @compute_capture(%a: tensor<4xf32>) -> tensor<4xf32> {
+  // expected-note @below {{required by region isolation constraints}}
+  %r = compute() : () -> tensor<4xf32> {
+    // expected-error @below {{using value defined outside the region}}
+    %abs = abs %a : tensor<4xf32>
+    yield %abs : tensor<4xf32>
+  }
+  results %r : tensor<4xf32>
+}

@@ -74,3 +74,22 @@ nv_tensor_ir.graph @singleton(%initial: tensor<8xsi32>,
   }
   results %final : tensor<8xsi32>
 }
+
+// Non-graph parents, derived scanned inputs, and arbitrary side-result uses are
+// valid dialect IR; boundary provenance is enforced during lowering.
+// FLOW-LABEL: func.func @non_boundary_context(
+//       FLOW:   %[[DERIVED:.*]] = nv_tensor_ir.add
+//       FLOW:   %[[SCAN:.*]]:2 = nv_tensor_ir.scan_slice(%{{.*}}, %[[DERIVED]])
+func.func @non_boundary_context(%initial: tensor<8xf32>,
+    %values: tensor<5x8xf32>) -> (tensor<8xf32>, tensor<5x8xf32>) {
+  %derived = nv_tensor_ir.add %values, %values : tensor<5x8xf32>
+  %final, %history = nv_tensor_ir.scan_slice (%initial, %derived)
+      <scan_dimensions = [0], output_dimensions = [0]>
+      : (tensor<8xf32>, tensor<5x8xf32>) {
+    ^bb0(%carry: tensor<8xf32>, %value: tensor<8xf32>):
+      %next = add %carry, %value : tensor<8xf32>
+      yield %next, %next : tensor<8xf32>, tensor<8xf32>
+  }
+  %scaled = nv_tensor_ir.add %history, %history : tensor<5x8xf32>
+  return %final, %scaled : tensor<8xf32>, tensor<5x8xf32>
+}

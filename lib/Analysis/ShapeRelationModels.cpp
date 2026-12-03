@@ -13,7 +13,6 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
-#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/AffineMap.h"
@@ -185,23 +184,26 @@ static void modelMaterializeInDestination(
   }
 }
 
-/// Equates region results with the values a single-block region yields.
-/// Regions with several blocks relate nothing.
-static void modelExecuteRegion(ShapeRelationBuilder &builder,
-                               scf::ExecuteRegionOp region) {
-  if (!region.getRegion().hasOneBlock()) {
-    return;
-  }
-  ValueRange yielded =
-      region.getRegion().front().getTerminator()->getOperands();
-  for (auto [result, value] : llvm::zip_equal(region.getResults(), yielded)) {
-    if (isa<RankedTensorType>(result.getType())) {
-      equateShapes(builder, region, result, value);
-    } else if (result.getType().isIndex()) {
-      PolyExpr resultExpr = builder.getExpr(result);
-      PolyExpr valueExpr = builder.getExpr(value);
-      builder.equate(resultExpr, valueExpr, region);
+/// Equates each body argument with its input and each result with the value
+/// the body yields.
+static void modelCompute(ShapeRelationBuilder &builder, ComputeOp compute) {
+  auto equate = [&](Value lhs, Value rhs) {
+    if (isa<RankedTensorType>(lhs.getType())) {
+      equateShapes(builder, compute, lhs, rhs);
+    } else if (lhs.getType().isIndex()) {
+      PolyExpr lhsExpr = builder.getExpr(lhs);
+      PolyExpr rhsExpr = builder.getExpr(rhs);
+      builder.equate(lhsExpr, rhsExpr, compute);
     }
+  };
+  Block &body = compute.getBody().front();
+  for (auto [argument, input] :
+       llvm::zip_equal(body.getArguments(), compute.getInputs())) {
+    equate(argument, input);
+  }
+  for (auto [result, value] : llvm::zip_equal(
+           compute.getResults(), body.getTerminator()->getOperands())) {
+    equate(result, value);
   }
 }
 
@@ -405,8 +407,8 @@ void nv_tensor_ir::detail::populateShapeRelations(
   }
   bool modeled =
       TypeSwitch<Operation *, bool>(op)
-          .Case([&](scf::ExecuteRegionOp region) {
-            modelExecuteRegion(builder, region);
+          .Case([&](ComputeOp compute) {
+            modelCompute(builder, compute);
             return true;
           })
           // A dimension query shares its source extent's column.

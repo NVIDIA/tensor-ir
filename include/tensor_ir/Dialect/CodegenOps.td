@@ -7,7 +7,81 @@
 /// This file is included from TensorOps.td after the TensorIR operation base,
 /// types, and attributes are defined.
 include "mlir/IR/CommonTypeConstraints.td"
+include "mlir/IR/OpAsmInterface.td"
+include "mlir/Interfaces/ControlFlowInterfaces.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
+
+//===----------------------------------------------------------------------===//
+// Normalized computation
+//===----------------------------------------------------------------------===//
+
+def TensorIR_ComputeInputType
+    : AnyTypeOf<[TensorIR_TensorType, AnyFloat, AnyInteger, Index],
+                "TensorIR tensor or scalar">;
+
+def TensorIR_TileShapeAttr
+    : ConfinedAttr<DenseI32ArrayAttr,
+                   [DenseArrayStrictlyPositive<DenseI32ArrayAttr>]>;
+
+def TensorIR_ComputeOp : TensorIR_Op<"compute", [
+    SingleBlockImplicitTerminator<"YieldOp">, IsolatedFromAbove,
+    RecursiveMemoryEffects, RecursivelySpeculatable, OpAsmOpInterface,
+    DeclareOpInterfaceMethods<RegionBranchOpInterface, [
+      "getEntrySuccessorOperands", "getSuccessorInputs",
+      "getRegionInvocationBounds"]>]> {
+  let summary = "Computation over one normalized iteration space";
+  let description = [{
+    Encloses one computation produced by `tir-normalize`. Results that do not
+    come from `scan_slice` span the shared iteration space that grid formation
+    partitions into tiles, except that a result may project a dimension to
+    extent one; the computation's values are uniform along projected
+    dimensions. `scan_slice` side results keep their streaming shapes.
+
+    The body has one argument per input, in operand order, and ends with
+    `yield`, whose operands become the results. All values used by the body
+    must be passed as inputs or defined inside it. In a bufferized program,
+    tensor inputs are `bufferization.to_tensor` loads of buffer views, and each
+    result is materialized into a buffer view. Scalar inputs carry program
+    scalars and runtime extents.
+
+    `tile_candidates` lists the tile shapes proposed by `tile-analyzer`, best
+    first. `tile_size` is the tile shape chosen by `tile-selection`; grid
+    formation partitions the iteration space with it and replaces the
+    operation with the tiled grid. A tile shape has one positive extent per
+    iteration-space dimension. The computation fixes the extent along a
+    dimension that a result projects: one tile covers it, so that exactly one
+    tile stores each result element.
+
+    ```mlir
+    %a_t = memref.reinterpret_cast %a to offset: [0], sizes: [16, 4],
+        strides: [1, 16] : memref<4x16xf32> to memref<16x4xf32, strided<[1, 16]>>
+    %a_v = bufferization.to_tensor %a_t
+        : memref<16x4xf32, strided<[1, 16]>> to tensor<16x4xf32>
+    %sum = compute(%a_v) <tile_size = [16, 4]>
+        : (tensor<16x4xf32>) -> tensor<16x4xf32> {
+    ^bb0(%x: tensor<16x4xf32>):
+      %0 = add %x, %x : tensor<16x4xf32>
+      yield %0 : tensor<16x4xf32>
+    }
+    ```
+  }];
+  let arguments = (ins
+    Variadic<TensorIR_ComputeInputType>:$inputs,
+    OptionalAttr<TensorIR_TileShapeAttr>:$tile_size,
+    OptionalAttr<TypedArrayAttrBase<TensorIR_TileShapeAttr,
+                                    "array of positive tile shapes">>:$tile_candidates
+  );
+  let results = (outs Variadic<TensorIR_TensorType>:$results);
+  let regions = (region SizedRegion<1>:$body);
+  let assemblyFormat = "`(` $inputs `)` prop-dict attr-dict `:` "
+                       "functional-type($inputs, $results) $body";
+  let hasRegionVerifier = 1;
+  let extraClassDeclaration = [{
+    static StringRef getDefaultDialect() {
+      return TensorIRDialect::getDialectNamespace();
+    }
+  }];
+}
 
 //===----------------------------------------------------------------------===//
 // Device launch

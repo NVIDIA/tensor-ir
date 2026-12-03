@@ -1251,3 +1251,37 @@ module {
     } {nv_tensor_ir.kernel_metadata = #nv_tensor_ir.kernel_metadata<kernel_name = "kernel", signature = (memref<?x4xf32, strided<[?, 1]>>, f32) -> (), uses_pdl = false>}
   }
 }
+
+// -----
+
+// Normalized computations receive every outer value as an explicit input.
+// CHECK-LABEL: nv_tensor_ir.graph @compute
+// CHECK-SAME:  (%[[A:.+]]: tensor<4x16xf32>, %[[V:.+]]: f32)
+// CHECK:       %[[T:.+]] = transpose %[[A]]
+// CHECK:       compute(%[[T]], %[[V]]) <tile_size = [16, 4], tile_candidates = [array<i32: 16, 4>, array<i32: 8, 4>]>
+// CHECK-SAME:    : (tensor<16x4xf32>, f32) -> tensor<16x4xf32> {
+// CHECK-NEXT:  ^bb0(%[[X:.+]]: tensor<16x4xf32>, %[[S:.+]]: f32):
+// CHECK-NEXT:    %[[SPLAT:.+]] = splat %[[S]] : tensor<16x4xf32>
+// CHECK-NEXT:    %[[SUM:.+]] = add %[[X]], %[[SPLAT]] : tensor<16x4xf32>
+// CHECK-NEXT:    yield %[[SUM]] : tensor<16x4xf32>
+// CHECK-NEXT:  }
+// CHECK:       compute() : () -> () {
+// CHECK-NEXT:  }
+// CHECK:       compute() : () -> () {
+// CHECK-NEXT:  }
+nv_tensor_ir.graph @compute(%a: tensor<4x16xf32>, %v: f32) -> tensor<16x4xf32> {
+  %t = transpose %a permutation = [1, 0] : tensor<4x16xf32> -> tensor<16x4xf32>
+  %r = compute(%t, %v) <tile_size = [16, 4],
+      tile_candidates = [array<i32: 16, 4>, array<i32: 8, 4>]> : (tensor<16x4xf32>, f32) -> tensor<16x4xf32> {
+  ^bb0(%x: tensor<16x4xf32>, %s: f32):
+    %splat = splat %s : tensor<16x4xf32>
+    %sum = add %x, %splat : tensor<16x4xf32>
+    yield %sum : tensor<16x4xf32>
+  }
+  compute() : () -> () {
+    yield
+  }
+  compute() : () -> () {
+  }
+  results %r : tensor<16x4xf32>
+}

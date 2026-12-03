@@ -18,7 +18,6 @@ add_tensor_ir_dialect_library(NVTensorIRDialect
   NVTensorIR::CompilerOptionsEnums
   NVTensorIR::PolyExprs
   NVTensorIR::Support
-  MLIRBufferizationDialect
   MLIRControlFlowInterfaces
   MLIRFunctionInterfaces
   MLIRGPUDialect

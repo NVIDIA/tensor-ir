@@ -209,3 +209,35 @@ nv_tensor_ir.graph @shifted_broadcast_profile(%initial: tensor<2x8xf32>, %values
   }
   results %final : tensor<2x8xf32>
 }
+
+// -----
+
+nv_tensor_ir.graph @non_boundary_scanned_input(
+    %initial: tensor<2x8xf32>, %values: tensor<5x2x8xf32>)
+    -> tensor<2x8xf32> attributes {tile_size = array<i32: 1, 8>} {
+  %derived = add %values, %values : tensor<5x2x8xf32>
+  // expected-error@below {{scan_slice inputs must be boundary tensors during formation}}
+  %final = scan_slice(%initial, %derived) <scan_dimensions = [0], output_dimensions = []>
+      : (tensor<2x8xf32>, tensor<5x2x8xf32>) {
+    ^bb0(%carry: tensor<2x8xf32>, %value: tensor<2x8xf32>):
+      %next = add %carry, %value : tensor<2x8xf32>
+      yield %next : tensor<2x8xf32>
+  }
+  results %final : tensor<2x8xf32>
+}
+
+// -----
+
+nv_tensor_ir.graph @unused_side_result(
+    %initial: tensor<2x8xf32>, %values: tensor<5x2x8xf32>)
+    -> tensor<2x8xf32> attributes {tile_size = array<i32: 1, 8>} {
+  // expected-error@below {{scan_slice side results must have one boundary store}}
+  %final, %history = scan_slice(%initial, %values)
+      <scan_dimensions = [0], output_dimensions = [0]>
+      : (tensor<2x8xf32>, tensor<5x2x8xf32>) {
+    ^bb0(%carry: tensor<2x8xf32>, %value: tensor<2x8xf32>):
+      %next = add %carry, %value : tensor<2x8xf32>
+      yield %next, %next : tensor<2x8xf32>, tensor<2x8xf32>
+  }
+  results %final : tensor<2x8xf32>
+}

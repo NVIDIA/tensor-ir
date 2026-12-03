@@ -98,7 +98,8 @@ def TensorIR_ScanSliceTensor : RankedTensorOf<[AnyFloat, AnyInteger], [
 
 def TensorIR_ScanSliceOp : TensorIR_Op<"scan_slice",
     [RecursiveMemoryEffects, RecursivelySpeculatable, IsolatedFromAbove,
-     SingleBlock, OpAsmOpInterface, InferTypeOpAdaptor,
+     SingleBlockImplicitTerminator<"YieldOp">, OpAsmOpInterface,
+     InferTypeOpAdaptor,
      PredOpTrait<"one carry and at least one scanned input",
                  CPred<"$_op.getNumOperands() >= 2">>,
      PredOpTrait<"at least one result", CPred<"$_op.getNumResults() >= 1">>,
@@ -127,9 +128,8 @@ def TensorIR_ScanSliceOp : TensorIR_Op<"scan_slice",
     - Exactly one carry tensor is supported. The initial, next, and final carry
       must have identical shapes and element types. The initial carry may be
       computed inside the graph.
-    - At least one scanned input is required. Scanned inputs must be direct
-      graph arguments, not intermediate results; bufferized programs use
-      `bufferization.to_tensor` boundary inputs instead.
+    - At least one scanned input is required. Lowering requires scanned inputs
+      to be boundary tensors rather than intermediate results.
     - Each input has one scan axis, and all inputs must have the same positive
       scan length. Negative indices are unsupported for both `scan_dimensions`
       and `output_dimensions`.
@@ -162,11 +162,10 @@ def TensorIR_ScanSliceOp : TensorIR_Op<"scan_slice",
     - Each per-step side output must have the same rank as the carry. Each
       dimension must be 1 or match the corresponding carry dimension. Non-unit
       dimensions must map to carry axes at the same positions.
-    - Stacked side outputs (history outputs) must be returned directly as graph
-      results, each with exactly one use and a contiguous output buffer. They
-      cannot be further processed or discarded inside the graph; bufferized
-      programs use `bufferization.materialize_in_destination` instead. If no
-      history is needed, the body may yield only the next carry.
+    - Lowering requires stacked side outputs (history outputs) to be stored
+      directly to contiguous boundary outputs, each with a single use; they
+      cannot be further processed or discarded. If no history is needed, the
+      body may yield only the next carry.
     - A graph cannot return only stacked side outputs. It must also return a
       non-streaming result whose layout contains the scan_slice, typically the final
       carry or a compatible result derived from it.
@@ -923,7 +922,7 @@ def TensorIR_ReduceUDOp : TensorIR_Op<"reduce_ud",
 
 def TensorIR_YieldOp
     : TensorIR_Op<"yield", [
-        ParentOneOf<["ReduceUDOp", "ScanSliceOp", "ScatterOp"
+        ParentOneOf<["ComputeOp", "ReduceUDOp", "ScanSliceOp", "ScatterOp"
                     ]>,
         Pure, Terminator,
         DeclareOpInterfaceMethods<
@@ -945,7 +944,8 @@ def TensorIR_YieldOp
   }];
 
   let arguments = (ins Variadic<AnyType>:$result);
-  let assemblyFormat = "$result attr-dict `:` type($result)";
+  let builders = [OpBuilder<(ins), [{ /* nothing to do */ }]>];
+  let assemblyFormat = "$result attr-dict (`:` type($result)^)?";
 }
 
 def TensorIR_ContractionOp : TensorIR_Op<"contraction", [Pure,
@@ -992,12 +992,27 @@ def TensorIR_ContractionOp : TensorIR_Op<"contraction", [Pure,
     contraction extents must agree at runtime; unequal static extents are
     rejected.
 
+    `left_triangle` and `right_triangle` carry the triangular promises of
+    `matmul` operands. `left_triangle` declares that A is triangular over its
+    lhs product and contraction dimensions, and `right_triangle` declares that
+    B is triangular over its contraction and rhs product dimensions. Each
+    requires exactly one contraction dimension and at most one product
+    dimension of its operand; an absent product dimension is the single row
+    or column 0.
+
+    `input_precision` carries the `matmul` input precision: `tf32` rounds the
+    f32 inputs A and B to tf32 before the multiply, and requires f32 A, B,
+    and C.
+
   }];
   let arguments = (ins
     TensorIR_TensorType:$a,
     TensorIR_TensorType:$b,
     Optional<TensorIR_TensorType>:$acc,
-    ConfinedAttr<AffineMapArrayAttr, [ArrayCount<3>]>:$domain_maps
+    ConfinedAttr<AffineMapArrayAttr, [ArrayCount<3>]>:$domain_maps,
+    OptionalAttr<TriangleAttr>:$left_triangle,
+    OptionalAttr<TriangleAttr>:$right_triangle,
+    DefaultValuedAttr<InputPrecisionAttr, "InputPrecision::IEEE">:$input_precision
   );
   let results = (outs TensorIR_TensorType:$c);
   let assemblyFormat = [{
@@ -1007,6 +1022,13 @@ def TensorIR_ContractionOp : TensorIR_Op<"contraction", [Pure,
     prop-dict attr-dict `:` `(` type($a) `,` type($b) `)` `->` type($c)
   }];
   let extraClassDeclaration = [{
+    /// Dimension indices of operand `operand` (0 for A, 1 for B) in result
+    /// order, or in domain order for contraction dimensions. These accessors
+    /// require verified maps.
+    SmallVector<int64_t> getBatchDims(unsigned operand);
+    SmallVector<int64_t> getFreeDims(unsigned operand);
+    SmallVector<int64_t> getContractingDims(unsigned operand);
+
     /// These accessors require verified indexing maps.
     AffineMap getLhsIndexingMap() {
       return cast<AffineMapAttr>(getDomainMaps()[0]).getValue();
@@ -1032,6 +1054,12 @@ def TensorIR_ContractionOp : TensorIR_Op<"contraction", [Pure,
     unsigned getNumRhsProductDims() {
       AffineMap map = getLhsIndexingMap();
       return map.getNumDims() - map.getNumResults();
+    }
+
+    /// Result dimensions that are not products are batch dimensions.
+    unsigned getNumBatchDims() {
+      return getResultIndexingMap().getNumResults() -
+             getNumLhsProductDims() - getNumRhsProductDims();
     }
 
   }];

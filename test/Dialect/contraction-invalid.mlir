@@ -317,3 +317,19 @@ nv_tensor_ir.graph @contraction_dynamic_and_unit(%a: tensor<?x3x5xf32>, %b: tens
   %result = contraction(%a, %b) maps (b, m, n, k) -> (b, m, k), (b, k, n), (b, m, n) : (tensor<?x3x5xf32>, tensor<1x5x7xf32>) -> tensor<?x3x7xf32>
   results %result : tensor<?x3x7xf32>
 }
+
+// -----
+
+nv_tensor_ir.graph @triangle_fragmented_contraction(%a: tensor<3x4x5xf32>, %b: tensor<4x5x7xf32>) -> tensor<3x7xf32> {
+  // expected-error@below {{expects a triangular operand to have exactly one contraction dimension}}
+  %result = contraction(%a, %b) maps (m, n, k0, k1) -> (m, k0, k1), (k0, k1, n), (m, n) <{left_triangle = #nv_tensor_ir.triangle<upper>}> : (tensor<3x4x5xf32>, tensor<4x5x7xf32>) -> tensor<3x7xf32>
+  results %result : tensor<3x7xf32>
+}
+
+// -----
+
+nv_tensor_ir.graph @triangle_fragmented_product(%a: tensor<3x4x5xf32>, %b: tensor<5x7xf32>) -> tensor<3x4x7xf32> {
+  // expected-error@below {{expects left_triangle to have at most one lhs product dimension}}
+  %result = contraction(%a, %b) maps (m0, m1, n, k) -> (m0, m1, k), (k, n), (m0, m1, n) <{left_triangle = #nv_tensor_ir.triangle<lower>}> : (tensor<3x4x5xf32>, tensor<5x7xf32>) -> tensor<3x4x7xf32>
+  results %result : tensor<3x4x7xf32>
+}
