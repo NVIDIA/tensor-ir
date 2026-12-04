@@ -19,6 +19,8 @@ project(TensorIRCompiler VERSION 0.1.1 LANGUAGES C CXX)
 # ==============================================================================
 
 option(TENSOR_IR_ENABLE_BINDINGS_PYTHON "Build the TensorIR Python bindings" ON)
+option(TENSOR_IR_ENABLE_STABLEHLO
+       "Register the StableHLO and CHLO dialects in TensorIR" ON)
 option(TENSOR_IR_INCLUDE_TESTS "Generate build targets for TensorIR tests" ON)
 option(TENSOR_IR_INSTALL_TESTS
        "Install tools required only for testing" "${TENSOR_IR_INCLUDE_TESTS}")
@@ -198,6 +200,11 @@ include_directories(${LLVM_INCLUDE_DIRS} ${MLIR_INCLUDE_DIRS})
 include_directories(
   "${TENSOR_IR_SOURCE_DIR}/include" "${TENSOR_IR_BINARY_DIR}/include"
   "${CUDA_TILE_SOURCE_DIR}/include" "${CUDA_TILE_BINARY_DIR}/include")
+
+if(TENSOR_IR_ENABLE_STABLEHLO)
+  include(cmake/TensorIRFetchStableHLO.cmake)
+  tensor_ir_fetch_stablehlo()
+endif()
 
 add_subdirectory(tools/tensor_ir-tblgen)
 add_subdirectory(include/tensor_ir)

@@ -78,6 +78,11 @@
 #define TENSOR_IR_HAS_BUFFERIZATION_EXTERNAL_MODELS
 #endif
 
+#ifdef TENSOR_IR_ENABLE_STABLEHLO
+#include "stablehlo/dialect/ChloOps.h"
+#include "stablehlo/dialect/StablehloOps.h"
+#endif
+
 using namespace mlir;
 
 namespace {
@@ -142,6 +147,13 @@ void nv_tensor_ir::registerDialects(DialectRegistry &registry) {
   // Register inliner extensions for every upstream dialect that provides one.
   func::registerInlinerExtension(registry);
   LLVM::registerInlinerInterface(registry);
+
+#ifdef TENSOR_IR_ENABLE_STABLEHLO
+  // StableHLO input dialects. Only parsing and printing is supported so far;
+  // there are no conversions yet. VHLO (serialized portable artifacts) is
+  // intentionally not registered.
+  registry.insert<stablehlo::StablehloDialect, chlo::ChloDialect>();
+#endif
 
   // Register the Transform dialect extensions available to schedules.
   registry.addExtensions<TensorIRTransformDialectExtension>();

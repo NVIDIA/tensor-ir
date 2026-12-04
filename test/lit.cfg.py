@@ -5,7 +5,9 @@
 
 import importlib.util
 import os
+import re
 import shutil
+import subprocess
 
 import lit.formats
 import lit.util
@@ -138,6 +140,17 @@ if config.cuda_tile_tools_dir:
 if cuda_tile_translate:
     config.available_features.add("cuda-tile-translate")
     tools.append(ToolSubst("cuda-tile-translate", cuda_tile_translate))
+
+# Ask the tool rather than the site config so that lit site configs generated
+# outside CMake need no StableHLO setting.
+tensor_ir_opt = shutil.which("tensor_ir-opt", path=config.tensor_ir_tools_dir)
+if tensor_ir_opt and re.search(
+    r"\bstablehlo\b",
+    subprocess.run(
+        [tensor_ir_opt, "--show-dialects"], capture_output=True, text=True
+    ).stdout,
+):
+    config.available_features.add("stablehlo")
 
 tileiras_search_path = config.environment["PATH"]
 

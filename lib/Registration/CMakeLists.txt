@@ -1,5 +1,13 @@
 # Keep compiler-wide registry composition out of libMLIR. Consumers opt in to
 # this dependency when they need the complete TensorIR compiler environment.
+
+set(stablehlo_libs)
+if(TENSOR_IR_ENABLE_STABLEHLO)
+  set_source_files_properties(Registration.cpp PROPERTIES
+    COMPILE_DEFINITIONS TENSOR_IR_ENABLE_STABLEHLO)
+  set(stablehlo_libs ChloOps StablehloOps)
+endif()
+
 add_tensor_ir_library(NVTensorIRRegistration
   Registration.cpp
 
@@ -61,4 +69,5 @@ add_tensor_ir_library(NVTensorIRRegistration
   NVTensorIR::ToCudaTileConversion
   NVTensorIR::ToLinalgConversion
   NVTensorIR::Transform
+  ${stablehlo_libs}
 )

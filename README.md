@@ -68,6 +68,9 @@ cmake --build build --target tensor_ir-compiler tensor_ir-opt tensor_ir_python_b
 | `-DTENSOR_IR_LLVM_GIT_REPOSITORY=<url>` | LLVM Git repository used when `TENSOR_IR_LLVM_USE_GIT=ON` |
 | `-DMLIR_DIR=<path>` | MLIR package directory used when LLVM downloading is disabled |
 | `-DTENSOR_IR_ENABLE_BINDINGS_PYTHON=ON/OFF` | Build the TensorIR Python bindings (default: `ON`) |
+| `-DTENSOR_IR_ENABLE_STABLEHLO=ON/OFF` | Fetch StableHLO and register the StableHLO and CHLO dialects (default: `ON`) |
+| `-DTENSOR_IR_STABLEHLO_SOURCE_URL=<url>` | Override the pinned StableHLO source archive URL; accepts a cached `file://` URL |
+| `-DTENSOR_IR_STABLEHLO_GIT_REPOSITORY=<url>` | Fetch the pinned StableHLO commit from this Git repository instead of a source archive |
 | `-DTENSOR_IR_INCLUDE_TESTS=ON/OFF` | Build test-only passes and configure the lit suite (default: `ON`) |
 | `-DTENSOR_IR_CUDART_LINKAGE=DYNAMIC/STATIC` | Dynamically load cudart or link `CUDA::cudart_static` (default: `DYNAMIC`) |
 | `-DCMAKE_BUILD_TYPE=Release` | Build type (Release/Debug/RelWithDebInfo) |

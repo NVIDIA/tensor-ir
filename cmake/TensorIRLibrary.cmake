@@ -1,4 +1,13 @@
 # Defines TensorIR's canonical library targets and component aliases.
+#
+# add_mlir_library() may compile a library's sources in a separate obj.<name>
+# target, which target_*() calls on <name> after creation do not reach. Declare
+# every link dependency of an add_tensor_ir_*library() target, including
+# feature-conditional ones, through its LINK_LIBS, and attach conditional
+# compile definitions to the source files. Do not use
+# mlir_target_link_libraries(): it links libMLIR in place of the listed
+# libraries under MLIR_LINK_MLIR_DYLIB, and libMLIR contains neither TensorIR
+# nor its dependencies.
 
 include_guard(GLOBAL)
 
