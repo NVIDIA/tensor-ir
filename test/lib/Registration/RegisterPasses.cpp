@@ -5,6 +5,7 @@
 
 namespace mlir::test {
 
+void registerTestIterationSpacePass();
 void registerTestConvertOpBuilderPass();
 void registerTestSideEffectsPass();
 void registerTestControlFlowInterfacePass();
@@ -19,6 +20,7 @@ void registerTestTilingEvaluatorPass();
 namespace mlir::nv_tensor_ir::test {
 
 void registerAllPasses() {
+  ::mlir::test::registerTestIterationSpacePass();
   ::mlir::test::registerTestConvertOpBuilderPass();
   ::mlir::test::registerTestSideEffectsPass();
   ::mlir::test::registerTestControlFlowInterfacePass();

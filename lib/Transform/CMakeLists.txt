@@ -23,6 +23,7 @@ add_tensor_ir_library(NVTensorIRTransform
   ResolveDimQueries.cpp
   FormGrid.cpp
   DecomposeReshape.cpp
+  MergeContiguousDims.cpp
   StaticPersistence.cpp
   ContractionTiling.cpp
   MaterializeDefaultStrides.cpp

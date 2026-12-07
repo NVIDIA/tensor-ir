@@ -430,6 +430,46 @@ def DecomposeReshapePass : Pass<"tir-decompose-reshape"> {
                            "::mlir::tensor::TensorDialect"];
 }
 
+def MergeContiguousDimsPass : Pass<"tir-merge-contiguous-dims", "nv_tensor_ir::GraphOp"> {
+  let summary = "Merge contiguous dimensions of graph arguments and results";
+  let description = [{
+    Finds the consecutive dimensions of each tensor argument and result of a
+    graph that are contiguous in memory.
+
+    If the `nv_tensor_ir.mem_layout` attribute of the argument or result lists
+    strides, they decide. Two neighboring dimensions can be merged when the
+    stride of the outer one is the stride of the inner one times its extent. A
+    dimension of extent 1 merges with either neighbor whatever its stride. A
+    dimension with a dynamic stride is merged only through a dimension of
+    extent 1. A dimension with a dynamic extent merges with the static
+    dimensions that follow it when their strides are static and contiguous:
+    `?x8` with strides `[8, 1]` becomes `?`.
+
+    Without strides the tensor is row-major, as everywhere in TensorIR, so
+    neighboring dimensions are contiguous. Each run of consecutive static
+    dimensions is merged into one dimension, and dynamic dimensions are left
+    as they are: `?x4x8` becomes `?x32`, and `4x?x8x16` becomes `4x?x128`. The
+    pass does not need `materialize-default-strides`.
+
+    For each argument with dimensions to merge, the pass inserts a
+    `tensor.collapse_shape` directly on the argument, which gives the merged
+    view of the buffer, followed by a `tensor.expand_shape` that restores the
+    original type for the users. For each result with dimensions to merge, the
+    pass inserts a `tensor.collapse_shape` on the produced value, followed by a
+    `tensor.expand_shape` that feeds the graph result. The graph signature and
+    the attributes of its arguments and results do not change.
+
+    Tensors of rank 0 or 1 have nothing to merge, and neither do tensors with a
+    static extent of 0. An argument or result is left unchanged if `tensor.collapse_shape`
+    or `tensor.expand_shape` would be invalid for the merged type.
+  }];
+  let dependentDialects = [
+    "::mlir::arith::ArithDialect",
+    "::mlir::nv_tensor_ir::TensorIRDialect",
+    "::mlir::tensor::TensorDialect",
+  ];
+}
+
 def CudaTileInsertGdcWaitPass : Pass<"tir-cuda-tile-insert-gdc-wait", "::mlir::cuda_tile::EntryOp"> {
   let summary = "Conservatively insert a grid dependency wait into a CUDA Tile entry";
   let description = [{

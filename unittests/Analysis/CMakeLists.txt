@@ -7,3 +7,12 @@ add_tensor_ir_ut(TensorIRAnalysisTests
   NVTensorIR::PolyExprs
   MLIRParser
 )
+
+add_tensor_ir_ut(TensorIRIterationSpaceTests
+  SRCS IterationSpaceTests.cpp
+  LINK_LIBS
+  NVTensorIR::IterationSpaceAnalysis
+)
+target_include_directories(TensorIRIterationSpaceTests PRIVATE
+  ${TENSOR_IR_SOURCE_DIR}/lib/Analysis/IterationSpace
+)
