@@ -113,6 +113,7 @@ void CudaTileToBinaryPass::runOnOperation() {
         "binary translation requires at least one CUDA Tile entry");
     return signalPassFailure();
   }
+  const bool setSingleProcessAffinity = llvm::hasSingleElement(entries);
 
   SmallVector<Attribute> kernels;
   bool usesPDL = false;
@@ -192,9 +193,9 @@ void CudaTileToBinaryPass::runOnOperation() {
   if (artifactKind == ArtifactKind::Cubin || filters->isEnabled()) {
     std::string remarksYaml;
     llvm::raw_string_ostream remarksStream(remarksYaml);
-    auto cubin =
-        assembleTileIRToCubin(bytecode, *target, *resolvedVersion,
-                              assemblyOptions, remarksStream, assembler);
+    auto cubin = assembleTileIRToCubin(bytecode, *target, *resolvedVersion,
+                                       assemblyOptions, remarksStream,
+                                       assembler, setSingleProcessAffinity);
     if (!cubin.ok()) {
       module.emitError(cubin.status().message());
       return signalPassFailure();

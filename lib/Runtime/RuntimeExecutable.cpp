@@ -184,9 +184,14 @@ Status RuntimeExecutable::loadDeviceCode(int deviceComputeCapability) {
   if (::mlir::failed(deviceTarget)) {
     return Status::NotSupported("unrecognized CUDA device compute capability");
   }
-  TIR_ASSIGN_OR_RETURN(auto cubin, ::mlir::nv_tensor_ir::assembleTileIRToCubin(
-                                       tileir.bytes, *deviceTarget,
-                                       tileir.version, {}, llvm::nulls()));
+  const bool setSingleProcessAffinity =
+      llvm::hasSingleElement(artifact_->getKernels());
+  TIR_ASSIGN_OR_RETURN(
+      auto cubin,
+      ::mlir::nv_tensor_ir::assembleTileIRToCubin(
+          tileir.bytes, *deviceTarget, tileir.version, {}, llvm::nulls(),
+          ::mlir::nv_tensor_ir::TileIRAssemblerProvider::Automatic,
+          setSingleProcessAffinity));
   if (!cubin) {
     return Status::NotSupported(
         driverStatus.message() +

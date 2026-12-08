@@ -29,12 +29,15 @@ enum class TileIRAssemblerProvider {
 /// assembly without fallback for remarks or an explicit tileirasPath.
 /// Executable lookup uses tileirasPath, getCudaToolkitPath()/bin, then PATH.
 /// Append opaque YAML to remarksStream and write it to remarksOutputFile
-/// (empty for stderr, "-" for stdout).
+/// (empty for stderr, "-" for stdout). When `setSingleProcessAffinity` is true
+/// on Linux, subprocess invocations pin the child to one CPU so assembly avoids
+/// spawning a host-wide thread pool.
 StatusOr<std::optional<llvm::SmallVector<char, 0>>> assembleTileIRToCubin(
     llvm::ArrayRef<char> bytecode, SmTarget target,
     std::optional<mlir::cuda_tile::BytecodeVersion> bytecodeVersion,
     const CompilerInvocation &options, llvm::raw_ostream &remarksStream,
-    TileIRAssemblerProvider assembler = TileIRAssemblerProvider::Automatic);
+    TileIRAssemblerProvider assembler = TileIRAssemblerProvider::Automatic,
+    bool setSingleProcessAffinity = true);
 
 } // namespace mlir::nv_tensor_ir
 

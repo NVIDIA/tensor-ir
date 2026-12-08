@@ -27,7 +27,7 @@ def test_cubin_artifact_request_assembles_when_available(
         tensor_ir_runtime.ArchPortability.arch_conditional
     )
     argv = argv_log.read_text().splitlines()
-    assert argv[0] == "--list-versions"
+    assert "--list-versions" not in argv
     assert "--gpu-name=sm_100" in argv
     assert artifact == b"fake-cubin"
 
@@ -50,5 +50,33 @@ def test_cubin_artifact_request_handles_incompatible_executable(
     artifact = compile_cubin_artifact(
         tensor_ir_runtime.ArchPortability.arch_conditional
     )
-    assert argv_log.read_text().splitlines() == ["--list-versions"]
+    argv = argv_log.read_text().splitlines()
+    assert "--gpu-name=sm_100" in argv
+    assert argv[-1] == "--list-versions"
     assert artifact.startswith(TILEIR_MAGIC)
+
+
+def test_cubin_compile_failure_with_supported_version_surfaces_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd
+) -> None:
+    marker = "synthetic-tileiras-compile-failure"
+    argv_log = install_fake_tileiras(tmp_path, monkeypatch, fail_compile_stderr=marker)
+    with pytest.raises(RuntimeError, match="CUDA Tile compilation pipeline failed"):
+        compile_cubin_artifact(tensor_ir_runtime.ArchPortability.arch_conditional)
+    assert marker in capfd.readouterr().err
+    argv = argv_log.read_text().splitlines()
+    assert argv[-1] == "--list-versions"
+
+
+def test_cubin_compile_failure_with_empty_version_list_surfaces_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd
+) -> None:
+    marker = "synthetic-empty-versions-failure"
+    argv_log = install_fake_tileiras(
+        tmp_path, monkeypatch, versions="", fail_compile_stderr=marker
+    )
+    with pytest.raises(RuntimeError, match="CUDA Tile compilation pipeline failed"):
+        compile_cubin_artifact(tensor_ir_runtime.ArchPortability.arch_conditional)
+    assert marker in capfd.readouterr().err
+    argv = argv_log.read_text().splitlines()
+    assert argv[-1] == "--list-versions"

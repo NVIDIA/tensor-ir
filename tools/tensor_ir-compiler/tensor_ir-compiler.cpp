@@ -14,6 +14,7 @@
 
 #include "mlir/IR/AsmState.h"
 #include "mlir/IR/Diagnostics.h"
+#include "mlir/IR/MLIRContext.h"
 #include "mlir/Parser/Parser.h"
 #include "mlir/Support/FileUtilities.h"
 #include "mlir/Support/ToolUtilities.h"
@@ -27,7 +28,6 @@
 #include "llvm/Support/MathExtras.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SourceMgr.h"
-#include "llvm/Support/ThreadPool.h"
 #include "llvm/Support/ToolOutputFile.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -794,7 +794,6 @@ registerVerifier(VerifierT &verifier, MLIRContext &context) {
 static LogicalResult
 processBuffer(raw_ostream &os, std::unique_ptr<llvm::MemoryBuffer> ownedBuffer,
               llvm::MemoryBufferRef sourceBuffer, DialectRegistry &registry,
-              llvm::ThreadPoolInterface *threadPool,
               SourceMgrDiagnosticVerifierHandler *verifyHandler,
               const CompilerToolOptions &options,
               const CompilerInvocation &invocation,
@@ -807,12 +806,7 @@ processBuffer(raw_ostream &os, std::unique_ptr<llvm::MemoryBuffer> ownedBuffer,
       SMLoc());
   sourceMgr.AddNewSourceBuffer(std::move(ownedBuffer), SMLoc());
 
-  // Threading is disabled on creation because the shared thread pool is
-  // injected separately.
   MLIRContext context(registry, MLIRContext::Threading::DISABLED);
-  if (threadPool) {
-    context.setThreadPool(*threadPool);
-  }
   context.loadAllAvailableDialects();
   // The registration is destroyed before the context.
   std::unique_ptr<ScopedDiagnosticHandler> verifierRegistration;
@@ -964,13 +958,8 @@ int main(int argc, char **argv) {
   DialectRegistry registry;
   registerDialects(registry);
 
-  // The chunk contexts share the thread pool of this context, which also
-  // owns the diagnostic verifier.
-  MLIRContext threadPoolContext;
-  llvm::ThreadPoolInterface *threadPool = nullptr;
-  if (threadPoolContext.isMultithreadingEnabled()) {
-    threadPool = &threadPoolContext.getThreadPool();
-  }
+  // Owns the diagnostic verifier across split input chunks.
+  MLIRContext verifierContext(MLIRContext::Threading::DISABLED);
   llvm::SourceMgr sourceMgr;
   sourceMgr.AddNewSourceBuffer(
       llvm::MemoryBuffer::getMemBuffer(input->getMemBufferRef(),
@@ -979,15 +968,15 @@ int main(int argc, char **argv) {
   std::optional<SourceMgrDiagnosticVerifierHandler> verifyHandler;
   if (options.verifyDiagnostics !=
       SourceMgrDiagnosticVerifierHandler::Level::None) {
-    verifyHandler.emplace(sourceMgr, &threadPoolContext,
+    verifyHandler.emplace(sourceMgr, &verifierContext,
                           options.verifyDiagnostics);
   }
 
   auto processChunk = [&](std::unique_ptr<llvm::MemoryBuffer> chunkBuffer,
                           llvm::MemoryBufferRef sourceBuffer, raw_ostream &os) {
     return processBuffer(os, std::move(chunkBuffer), sourceBuffer, registry,
-                         threadPool, verifyHandler ? &*verifyHandler : nullptr,
-                         options, invocation, reportOutput->get());
+                         verifyHandler ? &*verifyHandler : nullptr, options,
+                         invocation, reportOutput->get());
   };
   raw_ostream &os = *output ? (*output)->os() : llvm::nulls();
   llvm::StringRef splitMarker =

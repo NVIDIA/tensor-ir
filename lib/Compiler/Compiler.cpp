@@ -52,10 +52,11 @@ std::string calculateCacheKey(mlir::ModuleOp module,
 
 StatusOr<std::unique_ptr<::tensor_ir::rt::TensorIRArtifact>>
 ICompiler::compile(llvm::StringRef source, const CompilerInvocation &options) {
-  // Create MLIR context with TensorIR dialects registered
+  // Create a single-threaded MLIR context for this one-shot compilation.
   mlir::DialectRegistry registry;
   mlir::nv_tensor_ir::registerDialects(registry);
-  mlir::MLIRContext mlirContext(registry);
+  mlir::MLIRContext mlirContext(registry,
+                                mlir::MLIRContext::Threading::DISABLED);
   mlirContext.loadAllAvailableDialects();
 
   // Parse the source string to a ModuleOp
