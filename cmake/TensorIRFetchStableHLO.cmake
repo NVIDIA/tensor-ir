@@ -81,8 +81,11 @@ function(tensor_ir_fetch_stablehlo)
   get_directory_property(saved_compile_definitions COMPILE_DEFINITIONS)
 
   include_directories(SYSTEM "${stablehlo_source_dir}" "${stablehlo_binary_dir}")
+  # Keep these QCC diagnostics visible while building the pinned dependency.
   add_compile_options(
     $<$<CXX_COMPILER_ID:GNU,Clang>:-w>
+    $<$<COMPILE_LANG_AND_ID:CXX,QCC>:-Wno-error=redundant-move>
+    $<$<COMPILE_LANG_AND_ID:CXX,QCC>:-Wno-error=stringop-overflow>
     $<$<CXX_COMPILER_ID:MSVC>:/bigobj>)
   if(MSVC)
     add_compile_definitions(_USE_MATH_DEFINES)
