@@ -35,7 +35,8 @@ constexpr llvm::StringLiteral kDispatchSuffix = "_dispatch";
 static void copySchedulingMetadata(GraphOp graph, func::FuncOp function) {
   function->setAttr(TensorIRDialect::getBufferizedProgramAttrName(),
                     UnitAttr::get(graph.getContext()));
-  for (StringRef name : {TensorIRDialect::getTileSizeAttrName()}) {
+  for (StringRef name : {TensorIRDialect::getTileSizeAttrName(),
+                         TensorIRDialect::getTileCandidatesAttrName()}) {
     if (Attribute attr = graph->getAttr(name)) {
       function->setAttr(name, attr);
     }
@@ -93,9 +94,22 @@ static LogicalResult bufferizeGraph(GraphOp graph) {
   auto setAccessAttrs = [&](unsigned index,
                             const TensorDescriptor &descriptor) {
     int64_t alignment = std::max<int64_t>(1, descriptor.alignment);
-    function.setArgAttr(
-        index, TensorIRDialect::getMemLayoutAttrName(),
-        MemLayoutAttr::get(builder.getContext(), {}, alignment));
+    bool hasDivisors = llvm::any_of(descriptor.strides, [](const auto &stride) {
+      return stride.divisibility > 1;
+    });
+    MemLayoutAttr layout;
+    if (hasDivisors) {
+      auto strides = llvm::map_to_vector(
+          descriptor.strides, [](const auto &s) { return s.staticValue; });
+      auto divisors = llvm::map_to_vector(
+          descriptor.strides, [](const auto &s) { return s.divisibility; });
+      SmallVector<int32_t> widths(strides.size(), 32);
+      layout = MemLayoutAttr::get(builder.getContext(), strides, divisors,
+                                  widths, alignment);
+    } else {
+      layout = MemLayoutAttr::get(builder.getContext(), {}, alignment);
+    }
+    function.setArgAttr(index, TensorIRDialect::getMemLayoutAttrName(), layout);
     if (!descriptor.allowTma) {
       function.setArgAttr(index, TensorIRDialect::getAllowTMAAttrName(),
                           builder.getBoolAttr(false));

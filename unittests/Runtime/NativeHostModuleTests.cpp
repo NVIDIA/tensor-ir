@@ -25,9 +25,6 @@ using namespace tensor_ir::rt;
 using namespace mlir::nv_tensor_ir;
 
 namespace {
-class NativeHostStrategyTest
-    : public ::testing::TestWithParam<CudaTileCodegenStrategy> {};
-
 /// Launch storage sized for one loaded host module.
 class LaunchStorageBuffer {
 public:
@@ -42,7 +39,7 @@ private:
 };
 } // namespace
 
-TEST_P(NativeHostStrategyTest, ExecuteSerializedObjectWithRecordingCallback) {
+TEST(NativeHostModuleTest, ExecuteSerializedObjectWithRecordingCallback) {
   mlir::DialectRegistry registry;
   registerDialects(registry);
   mlir::MLIRContext context(registry);
@@ -59,7 +56,6 @@ TEST_P(NativeHostStrategyTest, ExecuteSerializedObjectWithRecordingCallback) {
                                                         &context);
   ASSERT_TRUE(module);
   CompilerInvocation options;
-  options.cudaTile.codegenStrategy = GetParam();
   options.codegen.hostArch = HostArch::Native;
   options.codegen.tileSize = {4};
   options.deviceTarget.kernelTarget = "sm_100";
@@ -337,30 +333,22 @@ TEST(NativeHostModuleTest, ZeroLaunchStorageSizeInBss) {
   EXPECT_EQ((*loaded)->invoke(nullptr, launch, {nullptr, 0}, {}), 0);
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    CodegenStrategies, NativeHostStrategyTest,
-    ::testing::Values(CudaTileCodegenStrategy::AffineMap,
-                      CudaTileCodegenStrategy::LayoutPropagation));
-
-TEST(NativeHostModuleTest, AffineMatmulUsesIndependentDimensionsAndStrides) {
+TEST(NativeHostModuleTest, EntriesCheckDynamicStrideDivisibilityAndBounds) {
   mlir::DialectRegistry registry;
   registerDialects(registry);
   mlir::MLIRContext context(registry);
   auto module = mlir::parseSourceString<mlir::ModuleOp>(R"mlir(
-    nv_tensor_ir.graph @matmul(
-        %a: tensor<?x?xf16> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>},
-        %b: tensor<?x?xf16> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>})
-        -> (tensor<?x?xf16> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>}) {
-      %result = "nv_tensor_ir.matmul"(%a, %b)
-          : (tensor<?x?xf16>, tensor<?x?xf16>) -> tensor<?x?xf16>
-      results %result : tensor<?x?xf16>
+    nv_tensor_ir.graph @negate(
+        %input: tensor<?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?<div = 4>, 1]>})
+        -> tensor<?x?xf32> {
+      %result = neg %input : tensor<?x?xf32>
+      results %result : tensor<?x?xf32>
     })mlir",
                                                         &context);
   ASSERT_TRUE(module);
   CompilerInvocation options;
   options.deviceTarget.kernelTarget = "sm_100";
-  options.cudaTile.codegenStrategy = CudaTileCodegenStrategy::AffineMap;
-  options.codegen.tileSize = {8, 16, 8};
+  options.codegen.tileSize = {4, 8};
   backend::cuda_tile::CudaTileCompiler compiler;
   auto artifact = compiler.compile(*module, options);
   ASSERT_TRUE(artifact.ok()) << artifact.status().message();
@@ -368,76 +356,67 @@ TEST(NativeHostModuleTest, AffineMatmulUsesIndependentDimensionsAndStrides) {
                                        (*artifact)->getEntrypoints()[0].name);
   ASSERT_TRUE(loaded.ok()) << loaded.status().message();
   LaunchStorageBuffer launchStorage(**loaded);
-  int storage[3];
-  int64_t shapes[3][2] = {{19, 13}, {13, 35}, {19, 35}};
-  int64_t strides[3][2] = {{17, 1}, {43, 1}, {41, 1}};
-  Any args[] = {
-      makeTensorArg(storage, 2, shapes[0], strides[0], ElementType::F16),
-      makeTensorArg(storage + 1, 2, shapes[1], strides[1], ElementType::F16),
-      makeTensorArg(storage + 2, 2, shapes[2], strides[2], ElementType::F16)};
-  struct Recording {
-    int calls = 0;
-    int *storage;
-  } recording{0, storage};
-  TensorIRLaunchFnV1 launch = [](void *data, uint32_t ordinal,
-                                 const TensorIRLaunchConfigV1 *config,
-                                 void *const *params) -> int32_t {
-    auto &record = *static_cast<Recording *>(data);
-    ++record.calls;
-    EXPECT_EQ(ordinal, 0u);
-    EXPECT_EQ(config->grid[0], 9u);
-    const int32_t expected[][3] = {{19, 13, 17}, {13, 35, 43}, {19, 35, 41}};
-    for (int tensor = 0; tensor < 3; ++tensor) {
-      EXPECT_EQ(*static_cast<void **>(params[4 * tensor]),
-                record.storage + tensor);
-      for (int field = 0; field < 3; ++field) {
-        EXPECT_EQ(*static_cast<int32_t *>(params[4 * tensor + field + 1]),
-                  expected[tensor][field]);
-      }
-    }
-    return 0;
-  };
-  EXPECT_EQ(
-      (*loaded)->invoke(&recording, launch, {args, 3}, launchStorage.get()), 0);
-  EXPECT_EQ(recording.calls, 1);
-}
+  alignas(16) float storage[64] = {};
 
-TEST(NativeHostModuleTest, AffineGridOverflowDoesNotInvokeCallback) {
-  mlir::DialectRegistry registry;
-  registerDialects(registry);
-  mlir::MLIRContext context(registry);
-  auto module = mlir::parseSourceString<mlir::ModuleOp>(R"mlir(
-    nv_tensor_ir.graph @copy(%input: tensor<?x?x?xf32>) -> tensor<?x?x?xf32> {
-      results %input : tensor<?x?x?xf32>
-    })mlir",
-                                                        &context);
-  ASSERT_TRUE(module);
-  CompilerInvocation options;
-  options.deviceTarget.kernelTarget = "sm_100";
-  options.cudaTile.codegenStrategy = CudaTileCodegenStrategy::AffineMap;
-  options.codegen.tileSize = {1, 1, 1};
-  backend::cuda_tile::CudaTileCompiler compiler;
-  auto artifact = compiler.compile(*module, options);
-  ASSERT_TRUE(artifact.ok()) << artifact.status().message();
-  auto loaded = NativeHostModule::load((*artifact)->getHostModule(),
-                                       (*artifact)->getEntrypoints()[0].name);
-  ASSERT_TRUE(loaded.ok());
-  LaunchStorageBuffer launchStorage(**loaded);
-  int storage[2];
-  int64_t shape[] = {1 << 22, 1 << 22, 1 << 22};
-  Any args[] = {
-      makeTensorArg(storage, 3, shape, nullptr, ElementType::F32),
-      makeTensorArg(storage + 1, 3, shape, nullptr, ElementType::F32)};
-  int calls = 0;
-  TensorIRLaunchFnV1 launch = [](void *data, uint32_t,
-                                 const TensorIRLaunchConfigV1 *,
-                                 void *const *) -> int32_t {
-    ++*static_cast<int *>(data);
-    return 0;
+  auto checkAndInvoke =
+      [&](std::array<int64_t, 2> shape,
+          int64_t *strides) -> std::pair<int32_t, std::string> {
+    Any args[] = {
+        makeTensorArg(storage, 2, shape.data(), strides, ElementType::F32),
+        makeTensorArg(storage + 32, 2, shape.data(), nullptr,
+                      ElementType::F32)};
+    PackedArgs packed{args, 2};
+    if (const char *reason = (*loaded)->invokeCheck(packed)) {
+      return {-2, reason};
+    }
+    TensorIRLaunchFnV1 launch = [](void *data, uint32_t,
+                                   const TensorIRLaunchConfigV1 *,
+                                   void *const *params) -> int32_t {
+      *static_cast<int32_t *>(data) = *static_cast<int32_t *>(params[3]);
+      return 0;
+    };
+    int32_t seenStride = -1;
+    int32_t rc =
+        (*loaded)->invoke(&seenStride, launch, packed, launchStorage.get());
+    if (rc == 0 && (shape[0] <= 1 || shape[1] == 0)) {
+      EXPECT_EQ(seenStride, 0);
+    }
+    return {rc, ""};
   };
-  EXPECT_EQ((*loaded)->invoke(&calls, launch, {args, 2}, launchStorage.get()),
-            -5);
-  EXPECT_EQ(calls, 0);
+
+  for (auto [m, stride] : {std::pair{int64_t{1}, int64_t{0}},
+                           {int64_t{1}, int64_t{6}},
+                           {int64_t{1}, int64_t{-6}},
+                           {int64_t{0}, int64_t{6}}}) {
+    std::array<int64_t, 2> strides = {stride, 1};
+    EXPECT_EQ(checkAndInvoke({m, 8}, strides.data()),
+              std::make_pair(0, std::string()));
+  }
+  {
+    std::array<int64_t, 2> strides = {6, 1};
+    EXPECT_EQ(checkAndInvoke({3, 8}, strides.data()),
+              std::make_pair(-2, std::string("operand 0: dimension 0 stride "
+                                             "must be a multiple of 4")));
+  }
+  EXPECT_EQ(checkAndInvoke({3, 7}, nullptr),
+            std::make_pair(-2, std::string("operand 0: dimension 0 stride "
+                                           "must be a multiple of 4")));
+  {
+    std::array<int64_t, 2> shape = {3, 8};
+    std::array<int64_t, 2> strides = {-4, 1};
+    EXPECT_EQ(checkAndInvoke(shape, strides.data()),
+              std::make_pair(-2, std::string("operand 0: dimension 0 has a "
+                                             "negative stride")));
+    Any args[] = {makeTensorArg(storage, 2, shape.data(), strides.data(),
+                                ElementType::F32),
+                  makeTensorArg(storage + 32, 2, shape.data(), nullptr,
+                                ElementType::F32)};
+    TensorIRLaunchFnV1 noop = [](void *, uint32_t,
+                                 const TensorIRLaunchConfigV1 *,
+                                 void *const *) -> int32_t { return 0; };
+    EXPECT_EQ((*loaded)->invoke(nullptr, noop, {args, 2}, launchStorage.get()),
+              -2);
+  }
 }
 
 TEST(RuntimeExecutableTest, CreateRejectsNullArtifact) {

@@ -385,6 +385,52 @@ module attributes {gpu.container_module} {
 
 // -----
 
+// A dynamic stride with a `mem_layout` divisor is checked on both the
+// caller-supplied and implied-contiguous stride paths, and canonicalized to 0
+// in the host entry wrapper when its dimension is unobservable.
+
+// CHECK-DAG: llvm.mlir.global internal constant @[[DIV_MSG:[a-z0-9_]+]]("operand 0: dimension 0 stride must be a multiple of 4\00")
+// CHECK-LABEL: func.func @tensor_ir_check_support_divisible_v1
+// CHECK: %[[DIV_TEXT1:.+]] = llvm.mlir.addressof @[[DIV_MSG]]
+// CHECK-NEXT: llvm.cond_br %{{.+}}, ^{{bb[0-9]+}}, ^{{bb[0-9]+}}(%[[DIV_TEXT1]] : !llvm.ptr)
+// CHECK: %[[DIV_TEXT2:.+]] = llvm.mlir.addressof @[[DIV_MSG]]
+// CHECK-NEXT: llvm.cond_br %{{.+}}, ^{{bb[0-9]+}}, ^{{bb[0-9]+}}(%[[DIV_TEXT2]] : !llvm.ptr)
+// CHECK-LABEL: func.func @tensor_ir_host_entry_divisible_v1(
+//  CHECK-SAME: %{{[^:]+}}: !llvm.ptr, %[[ARGS:[^:]+]]: !llvm.ptr, %{{[^:]+}}: i32)
+// CHECK: %[[ARG0:.*]] = llvm.getelementptr %[[ARGS]][0]
+// CHECK: %[[SHAPE_SLOT:.*]] = llvm.getelementptr %[[ARG0]][0, 1, 2]
+// CHECK: %[[SHAPES:.*]] = llvm.load %[[SHAPE_SLOT]] : !llvm.ptr -> !llvm.ptr
+// CHECK: %[[EXT0_SLOT:.*]] = llvm.getelementptr %[[SHAPES]][0]
+// CHECK: %[[EXT0:.*]] = llvm.load %[[EXT0_SLOT]] : !llvm.ptr -> i64
+// CHECK: %[[EXT1_SLOT:.*]] = llvm.getelementptr %[[SHAPES]][1]
+// CHECK: %[[EXT1:.*]] = llvm.load %[[EXT1_SLOT]] : !llvm.ptr -> i64
+// CHECK: ^bb3(%[[RAW_STRIDE:[^:]+]]: i64):
+// CHECK-NEXT: %[[ZERO:.*]] = llvm.mlir.constant(0 : i64) : i64
+// CHECK-NEXT: %[[ONE:.*]] = llvm.mlir.constant(1 : i64) : i64
+// CHECK-NEXT: %[[E0_ZERO:.*]] = llvm.icmp "eq" %[[EXT0]], %[[ZERO]] : i64
+// CHECK-NEXT: %[[E1_ZERO:.*]] = llvm.icmp "eq" %[[EXT1]], %[[ZERO]] : i64
+// CHECK-NEXT: %[[EMPTY:.*]] = llvm.or %[[E0_ZERO]], %[[E1_ZERO]] : i1
+// CHECK-NEXT: %[[SINGLE:.*]] = llvm.icmp "sle" %[[EXT0]], %[[ONE]] : i64
+// CHECK-NEXT: %[[UNOBS:.*]] = llvm.or %[[SINGLE]], %[[EMPTY]] : i1
+// CHECK-NEXT: %[[SEL_STRIDE:.*]] = llvm.select %[[UNOBS]], %[[ZERO]], %[[RAW_STRIDE]] : i1, i64
+// CHECK-NEXT: %[[WITH_EXT0:.*]] = llvm.insertvalue %[[EXT0]], %{{.+}}[3, 0]
+// CHECK-NEXT: llvm.insertvalue %[[SEL_STRIDE]], %[[WITH_EXT0]][4, 0]
+module attributes {gpu.container_module} {
+  func.func @divisible(
+      %a: memref<?x?xf16, strided<[?, 1]>> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?<div = 4>, 1]>}) {
+    %one = arith.constant 1 : index
+    gpu.launch_func @kernels::@k blocks in (%one, %one, %one)
+        threads in (%one, %one, %one)
+        args(%a : memref<?x?xf16, strided<[?, 1]>>)
+    return
+  }
+  gpu.module @kernels {
+    gpu.func @k(%a: memref<?x?xf16, strided<[?, 1]>>) kernel { gpu.return }
+  }
+}
+
+// -----
+
 // Signless integers read as their signed runtime types and `index` as si64,
 // so their arguments get the same check entry as signed ones.
 

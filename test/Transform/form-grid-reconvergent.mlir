@@ -1,18 +1,20 @@
-// RUN: tensor_ir-opt %s --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides,tile-selection),tir-bufferize,func.func(tir-form-grid))' --split-input-file | FileCheck %s --implicit-check-not='{{[^_]}}layout =' --implicit-check-not='bufferization.'
+// RUN: tensor_ir-opt %s \
+// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides),tir-bufferize,func.func(tir-normalize,tile-selection,tir-form-grid))' \
+// RUN:   --split-input-file | FileCheck %s --implicit-check-not='{{[^_]}}layout =' \
+// RUN:   --implicit-check-not='bufferization.'
 
 // Reconvergent graphs request one value in several iteration-space layouts.
-// Grid formation materializes one tile per requested layout, shares tiles
-// whose layouts agree, and transposes a tile whose layout, tile shape, and
-// coordinates agree up to a permutation of dimensions.
+// Normalization represents shared computations and transposes explicitly.
+// Grid formation reuses matching SSA values, tile shapes, and coordinates.
 
 // neg(a) is consumed directly and transposed, so it is computed twice.
 // CHECK-LABEL: func.func @transpose_diamond_dispatch
 //       CHECK: scf.forall
 //       CHECK: %[[DIRECT:.*]] = nv_tensor_ir.load {{.*}} strided<[1, 8]
 //       CHECK: %[[NEG:.*]] = nv_tensor_ir.neg %[[DIRECT]]
-//       CHECK: %[[TRANSPOSED:.*]] = nv_tensor_ir.load {{.*}} strided<[8, 1]
-//       CHECK: %[[NEG_T:.*]] = nv_tensor_ir.neg %[[TRANSPOSED]]
-//   CHECK-NOT: nv_tensor_ir.transpose
+//       CHECK: %[[TRANSPOSED:.*]] = nv_tensor_ir.load {{.*}} strided<[1, 8]
+//       CHECK: %[[NEG_OTHER:.*]] = nv_tensor_ir.neg %[[TRANSPOSED]]
+//       CHECK: %[[NEG_T:.*]] = nv_tensor_ir.transpose %[[NEG_OTHER]] permutation = [1, 0]
 //       CHECK: %[[ADD:.*]] = nv_tensor_ir.add %[[NEG]], %[[NEG_T]]
 //       CHECK: nv_tensor_ir.store %[[ADD]]
 nv_tensor_ir.graph @transpose_diamond(
@@ -81,7 +83,8 @@ nv_tensor_ir.graph @transposed_load(
 //       CHECK: %[[X:.*]] = nv_tensor_ir.load {{.*}} to tensor<1x16x8xf32>
 //   CHECK-NOT: nv_tensor_ir.load
 //       CHECK: %[[CONTRIBUTION:.*]] = nv_tensor_ir.mul %[[SHARED_T]], %[[X]]
-//       CHECK: nv_tensor_ir.reduce(%[[CONTRIBUTION]])
+//       CHECK: %[[PARTIAL:.*]] = nv_tensor_ir.reduce(%[[CONTRIBUTION]])
+//       CHECK: nv_tensor_ir.reshape %[[PARTIAL]] : tensor<1x16xf32> -> tensor<1x1x16xf32>
 nv_tensor_ir.graph @shared_producer_reduction(
     %z: tensor<4x8x16xf32>, %dout: tensor<4x8x16xf32>, %x: tensor<4x8x16xf32>)
     -> (tensor<4x8x16xf32>, tensor<4x1x16xf32>)
@@ -143,22 +146,21 @@ nv_tensor_ir.graph @slice_diamond(
 
 // -----
 
-// Each concatenation branch materializes the shared producer in its own layout.
+// Each piece of a concatenation computes the shared producer in its own
+// layout.
 // CHECK-LABEL: func.func @concat_diamond_input_dispatch
 //       CHECK: scf.if
-//       CHECK: %[[DIRECT_ROW:.*]] = nv_tensor_ir.load {{.*}} strided<[1, 32]>> to tensor<1x32xf32>
-//       CHECK: %[[DIRECT:.*]] = nv_tensor_ir.reshape %[[DIRECT_ROW]] : tensor<1x32xf32> -> tensor<1x1x32xf32>
+//       CHECK: %[[DIRECT:.*]] = nv_tensor_ir.load {{.*}} strided<[1, 32]>> to tensor<1x32xf32>
 //       CHECK: %[[ADD:.*]] = nv_tensor_ir.add %[[DIRECT]], %[[DIRECT]]
-//       CHECK: scf.yield %[[ADD]]
-//       CHECK: } else {
-//       CHECK: %[[TRANSPOSED_ROW:.*]] = nv_tensor_ir.load {{.*}} strided<[32, 1]>> to tensor<1x32xf32>
-//       CHECK: %[[TRANSPOSED:.*]] = nv_tensor_ir.reshape %[[TRANSPOSED_ROW]] : tensor<1x32xf32> -> tensor<1x1x32xf32>
+//       CHECK: nv_tensor_ir.store %[[ADD]]
+//       CHECK: scf.if
+//       CHECK: %[[TRANSPOSED:.*]] = nv_tensor_ir.load {{.*}} strided<[32, 1]>> to tensor<1x32xf32>
 //       CHECK: %[[ADD_T:.*]] = nv_tensor_ir.add %[[TRANSPOSED]], %[[TRANSPOSED]]
-//       CHECK: scf.yield %[[ADD_T]]
+//       CHECK: nv_tensor_ir.store %[[ADD_T]], {{.*}} offset: 1024>>
 nv_tensor_ir.graph @concat_diamond_input(
     %in: tensor<32x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>})
     -> (tensor<32x64xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>})
-    attributes {tile_size = array<i32: 1, 1, 32>} {
+    attributes {tile_size = array<i32: 1, 32, 1, 32>} {
   %add = add %in, %in : tensor<32x32xf32>
   %trans = transpose %add permutation = [1, 0] : tensor<32x32xf32> -> tensor<32x32xf32>
   %concat = concatenate %add, %trans dimension = 1
@@ -170,14 +172,12 @@ nv_tensor_ir.graph @concat_diamond_input(
 
 // A pruned concatenation operand is never loaded.
 // CHECK-LABEL: func.func @concat_pruned_first_operand_dispatch
-//       CHECK: %[[LOAD:.*]] = nv_tensor_ir.load {{.*}} memref<10x5x{{.*}}, strided<[16, 1], offset: 4>> to tensor<8x4xf32>
-//       CHECK: %[[EXPANDED:.*]] = nv_tensor_ir.reshape %[[LOAD]] : tensor<8x4xf32> -> tensor<8x1x4xf32>
+//       CHECK: %[[LOAD:.*]] = nv_tensor_ir.load {{.*}} memref<10x5xf32, strided<[16, 1], offset: 4>>
 //   CHECK-NOT: nv_tensor_ir.load
-//       CHECK: %[[COLLAPSED:.*]] = nv_tensor_ir.reshape %[[EXPANDED]] : tensor<8x1x4xf32> -> tensor<8x4xf32>
-//       CHECK: nv_tensor_ir.store %[[COLLAPSED]]
+//       CHECK: nv_tensor_ir.store %[[LOAD]]
 nv_tensor_ir.graph @concat_pruned_first_operand(
     %in1: tensor<32x16xf32>, %in2: tensor<32x16xf32>) -> tensor<10x5xf32>
-    attributes {tile_size = array<i32: 8, 1, 4>} {
+    attributes {tile_size = array<i32: 8, 4>} {
   %concat = concatenate %in1, %in2 dimension = 1
       : (tensor<32x16xf32>, tensor<32x16xf32>) -> tensor<32x32xf32>
   %slice = slice %concat starts = [0, 20] limits = [10, 25] strides = [1, 1] : tensor<32x32xf32> -> tensor<10x5xf32>
@@ -194,7 +194,8 @@ nv_tensor_ir.graph @concat_pruned_first_operand(
 //       CHECK: %[[ROW:.*]] = nv_tensor_ir.load {{.*}} : memref<{{.*}}> to tensor<1x32xf32>
 //       CHECK: %[[REDUCE_T:.*]] = nv_tensor_ir.reduce(%[[ROW]])
 //       CHECK: %[[BROADCAST:.*]] = nv_tensor_ir.broadcast %[[REDUCE_T]]
-//       CHECK: %[[ADD:.*]] = nv_tensor_ir.add %[[REDUCE]], %[[BROADCAST]]
+//       CHECK: %[[TRANSPOSE:.*]] = nv_tensor_ir.transpose %[[BROADCAST]] permutation = [1, 0]
+//       CHECK: %[[ADD:.*]] = nv_tensor_ir.add %[[REDUCE]], %[[TRANSPOSE]]
 //       CHECK: nv_tensor_ir.store %[[ADD]]
 nv_tensor_ir.graph @reduce_diamond_output(
     %in: tensor<32x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>})
@@ -213,9 +214,10 @@ nv_tensor_ir.graph @reduce_diamond_output(
 // CHECK-LABEL: func.func @matmul_diamond_input_dispatch
 //       CHECK: %[[LHS_LOAD:.*]] = nv_tensor_ir.load {{.*}} strided<[1, 32]
 //       CHECK: %[[LHS:.*]] = nv_tensor_ir.add %[[LHS_LOAD]], %[[LHS_LOAD]]
-//       CHECK: %[[RHS_LOAD:.*]] = nv_tensor_ir.load {{.*}} strided<[32, 1]
+//       CHECK: %[[RHS_LOAD:.*]] = nv_tensor_ir.load {{.*}} strided<[1, 32]
 //       CHECK: %[[RHS:.*]] = nv_tensor_ir.add %[[RHS_LOAD]], %[[RHS_LOAD]]
-//       CHECK: %[[MATMUL:.*]] = nv_tensor_ir.matmul(%[[LHS]], %[[RHS]])
+//       CHECK: %[[RHS_T:.*]] = nv_tensor_ir.transpose %[[RHS]] permutation = [1, 0]
+//       CHECK: %[[MATMUL:.*]] = nv_tensor_ir.matmul(%[[LHS]], %[[RHS_T]])
 //       CHECK: nv_tensor_ir.store %[[MATMUL]]
 nv_tensor_ir.graph @matmul_diamond_input(
     %in: tensor<32x32xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 32]>})

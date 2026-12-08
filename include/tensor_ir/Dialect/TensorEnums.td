@@ -222,30 +222,6 @@ def ArchPortabilityEnum : I32EnumAttr<
   let genSpecializedAttr = 0;
 }
 
-//===----------------------------------------------------------------------===//
-// Iteration Space Dimension Domain State
-//===----------------------------------------------------------------------===//
-
-def DimStateUndef : I32EnumAttrCase<"Undef", 0, "undef">;
-def DimStateDef   : I32EnumAttrCase<"Def", 1, "def">;
-
-/// States to models whether a dimension's domain has been defined in the
-/// iteration space. This information is used to determine if an operation
-/// leads to an iteration space transition (i.e., a previously-defined dimension
-/// domain is redefined).
-def DimState : I32EnumAttr<
-    "DimState",
-    "Models whether a dimension's domain has been defined",
-    [DimStateUndef, DimStateDef]> {
-
-  let cppNamespace = TensorIR_Dialect.cppNamespace;
-  let genSpecializedAttr = 0;
-
-  let description = [{
-    Models whether a dimension's domain has been defined in the iteration space.
-  }];
-}
-
 //
 // GatherMode
 //

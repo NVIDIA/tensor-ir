@@ -221,10 +221,11 @@ nv_tensor_ir.graph @test_reduce_2loops_multiple(
 // ============================================================================
 // CHECK-LABEL: entry @test_reduce_broadcast(
 // CHECK: %[[REDUCE:.*]]:2 = reduce %{{.*}} dim=1 identities=[1.000000e+00 : f32, 0.000000e+00 : f16]
-// CHECK-DAG: %[[RESHAPE1:.*]] = reshape %[[REDUCE]]#0 : tile<32xf32> -> tile<32x1xf32>
-// CHECK-DAG: %[[RESHAPE2:.*]] = reshape %[[REDUCE]]#1 : tile<32xf16> -> tile<32x1xf16>
-// CHECK: %[[BCAST1:.*]] = broadcast %[[RESHAPE1]] : tile<32x1xf32> -> tile<32x8xf32>
-// CHECK: %[[BCAST2:.*]] = broadcast %[[RESHAPE2]] : tile<32x1xf16> -> tile<32x8xf16>
+// CHECK-SAME: -> tile<32xf32>, tile<32xf16>
+// CHECK: %[[KEPT1:.*]] = reshape %[[REDUCE]]#0 : tile<32xf32> -> tile<32x1xf32>
+// CHECK: %[[KEPT2:.*]] = reshape %[[REDUCE]]#1 : tile<32xf16> -> tile<32x1xf16>
+// CHECK: %[[BCAST1:.*]] = broadcast %[[KEPT1]] : tile<32x1xf32> -> tile<32x8xf32>
+// CHECK: %[[BCAST2:.*]] = broadcast %[[KEPT2]] : tile<32x1xf16> -> tile<32x8xf16>
 // CHECK: %[[CONVERT:.*]] = ftof %[[BCAST2]] : tile<32x8xf16> -> tile<32x8xf32>
 // CHECK: %[[RESULT:.*]] = divf %[[BCAST1]], %[[CONVERT]]
 // CHECK: store_view_tko weak %[[RESULT]]

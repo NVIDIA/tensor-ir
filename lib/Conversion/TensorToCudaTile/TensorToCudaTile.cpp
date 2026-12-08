@@ -17,7 +17,6 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/Debug.h"
 
-#include "LegacyAffineMap.h"
 #include "MinVersionInfo.h"
 #include "cuda_tile/Dialect/CudaTile/IR/Ops.h"
 #include <cstdint>
@@ -337,13 +336,10 @@ tensor_to_cuda_tile::validateCudaTileTypes(GraphOp graph,
           checkSourceTypes(graph, *target, options.cudaTile.bytecodeVersion))) {
     return failure();
   }
-  if (options.cudaTile.codegenStrategy ==
-      CudaTileCodegenStrategy::LayoutPropagation) {
-    SmallVector<int32_t> tileSize =
-        getKnownTileSize(graph, options.codegen.tileSize);
-    if (failed(checkKnownFp4TileSize(graph, tileSize))) {
-      return failure();
-    }
+  SmallVector<int32_t> tileSize =
+      getKnownTileSize(graph, options.codegen.tileSize);
+  if (failed(checkKnownFp4TileSize(graph, tileSize))) {
+    return failure();
   }
   StatusOr<cuda_tile::BytecodeVersion> version =
       backend::cuda_tile::resolveBytecodeVersion(
@@ -411,88 +407,40 @@ public:
     bool enableExperimentalCudaTileOps = false;
     int32_t minCTAsPerSM = 1;
 
-    // Graphs lower with the affine-map strategy. Without graphs, the module
-    // holds a tiled program that layout propagation formed and outlined.
-    if (getOperation().getOps<GraphOp>().empty()) {
-      if (failed(rejectLayoutAnalysisAttributes())) {
-        return signalPassFailure();
-      }
+    if (!getOperation().getOps<GraphOp>().empty()) {
+      getOperation()->emitError("conversion requires the outlined gpu.kernel "
+                                "form; run tir-bufferize, tir-normalize, "
+                                "tile-selection, tir-form-grid, and "
+                                "outline-tensor-ir-kernel first");
+      return signalPassFailure();
+    }
+    if (failed(rejectLayoutAnalysisAttributes())) {
+      return signalPassFailure();
+    }
 
-      if (num_ctas > 1) {
-        WalkResult persistence = getOperation().walk([&](scf::ForOp loop) {
-          if (!loop.getLowerBound().getDefiningOp<gpu::BlockIdOp>()) {
-            return WalkResult::advance();
-          }
-          loop.emitError(
-              "static persistent kernels are incompatible with CGA clusters "
-              "(num-ctas > 1)");
-          return WalkResult::interrupt();
-        });
-        if (persistence.wasInterrupted()) {
-          return signalPassFailure();
+    if (num_ctas > 1) {
+      WalkResult persistence = getOperation().walk([&](scf::ForOp loop) {
+        if (!loop.getLowerBound().getDefiningOp<gpu::BlockIdOp>()) {
+          return WalkResult::advance();
         }
-      }
-
-      auto optimizationHints =
-          tensor_to_cuda_tile::createEntryOptimizationHints(
-              ctx, num_ctas, occupancy, num_warps, minCTAsPerSM);
-      if (failed(tensor_to_cuda_tile::convertKernels(
-              getOperation(), optimizationHints, enableExperimentalCudaTileOps,
-              *resolvedBytecodeVersion))) {
-        return signalPassFailure();
-      }
-
-      if (failed(validateBytecodeVersion(getOperation(),
-                                         *resolvedBytecodeVersion))) {
-        return signalPassFailure();
-      }
-      return;
-    }
-
-    bool hasGpuKernels =
-        getOperation()
-            .walk([&](func::FuncOp func) {
-              return func->hasAttr(gpu::GPUDialect::getKernelFuncAttrName())
-                         ? WalkResult::interrupt()
-                         : WalkResult::advance();
-            })
-            .wasInterrupted();
-    if (hasGpuKernels) {
-      getOperation()->emitError(
-          "affine-map conversion does not accept outlined gpu.kernel input");
-      return signalPassFailure();
-    }
-
-    std::unique_ptr<tensor_to_cuda_tile::AffineMapConversionState> state =
-        tensor_to_cuda_tile::createAffineMapConversionState(
-            ctx, tile_size, num_ctas, occupancy, num_warps, sm_count,
-            persistence, minCTAsPerSM, enableExperimentalCudaTileOps,
-            *resolvedBytecodeVersion);
-
-    // Convert all graph operations.
-    auto result = getOperation()->walk([&](GraphOp graphOp) {
-      LLVM_DEBUG(llvm::dbgs() << "Converting graph operation: "
-                              << graphOp.getName() << "\n");
-      if (failed(state->start(graphOp))) {
+        loop.emitError(
+            "static persistent kernels are incompatible with CGA clusters "
+            "(num-ctas > 1)");
         return WalkResult::interrupt();
+      });
+      if (persistence.wasInterrupted()) {
+        return signalPassFailure();
       }
-      return WalkResult::advance();
-    });
-    if (result.wasInterrupted()) {
+    }
+
+    auto optimizationHints = tensor_to_cuda_tile::createEntryOptimizationHints(
+        ctx, num_ctas, occupancy, num_warps, minCTAsPerSM);
+    if (failed(tensor_to_cuda_tile::convertKernels(
+            getOperation(), optimizationHints, enableExperimentalCudaTileOps,
+            *resolvedBytecodeVersion))) {
       return signalPassFailure();
     }
 
-    // Create the CUDA Tile module and move converted functions into it.
-    cuda_tile::ModuleOp newModuleOp = createModuleOp();
-    Block &body = newModuleOp.getBody().front();
-
-    LLVM_DEBUG(llvm::dbgs() << "Moving converted graphs into module: "
-                            << newModuleOp.getSymName() << "\n");
-    getOperation().walk([&](cuda_tile::EntryOp entryOp) {
-      if (entryOp->getParentOp() != newModuleOp) {
-        entryOp->moveBefore(&body, body.end());
-      }
-    });
     if (failed(validateBytecodeVersion(getOperation(),
                                        *resolvedBytecodeVersion))) {
       return signalPassFailure();
@@ -513,7 +461,7 @@ private:
               continue;
             }
             op->emitError()
-                << "layout-propagation conversion does not accept analysis "
+                << "conversion does not accept analysis "
                    "attribute '"
                 << name << "'; run TensorIR tiled-program formation first";
             return WalkResult::interrupt();
@@ -543,21 +491,6 @@ private:
     if (num_warps < 1) {
       return emitError(loc) << "num_warps must be >= 1, got " << num_warps;
     }
-    if (persistence == PersistenceMode::Static &&
-        !getOperation().getOps<GraphOp>().empty()) {
-      if (num_ctas > 1) {
-        return emitError(loc)
-               << "Static persistent kernels are incompatible with CGA "
-                  "clusters (num_ctas > 1). Use num_ctas=1 for persistent "
-                  "kernels or disable persistence for CGA kernels.";
-      }
-      if (sm_count < 1) {
-        return emitError(loc)
-               << "Static persistent kernels require sm_count >= 1, but got "
-               << sm_count;
-      }
-    }
-
     return success();
   }
 
@@ -628,17 +561,6 @@ private:
     }
 
     return success();
-  }
-
-  /// Create a new `cuda_tile::ModuleOp` in the built-in module.
-  cuda_tile::ModuleOp createModuleOp() {
-    mlir::ModuleOp op = getOperation();
-
-    // Insert the new module at the end of the built-in module.
-    IRRewriter rewriter(&getContext());
-    rewriter.setInsertionPointToEnd(&op.getBodyRegion().front());
-    return cuda_tile::ModuleOp::create(
-        rewriter, op.getLoc(), tensor_to_cuda_tile::getCudaTileModuleName(op));
   }
 };
 

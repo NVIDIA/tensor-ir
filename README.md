@@ -200,8 +200,6 @@ defaults, run `build/bin/tensor_ir-compiler --help`.
 - `--bytecode-version=<version>` - Tile IR bytecode target: `default`,
   `current`, or `compatibility`. The default target is
   `max(compatibility, 13.3)`.
-- `--codegen-strategy=<strategy>` - TensorIR-to-CUDA-Tile lowering path:
-  `layout-propagation` (default) or `affine-map`
 - `--host-arch=<native|x86_64|aarch64>` - Architecture for native host functions;
   `native` uses the current process target
 - `--host-os=<linux|windows>` - Host operating system for an explicit host

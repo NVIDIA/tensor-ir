@@ -12,9 +12,8 @@
 /// splits introduce multi-stride runs and isolates contracted axes in reduction
 /// and contraction operations.
 ///
-/// This structure generalizes the legacy `tcutegen::Layout` algebra to support
-/// symbolic polynomials. Standard algebraic primitives (coalescing, composition,
-/// broadcasting, transposition, slicing) evaluate dimension identities via
+/// Layout sizes and strides are symbolic polynomials. Algebraic primitives
+/// (coalescing, composition, broadcasting, transposition, slicing) evaluate dimension identities via
 /// polynomial arithmetic, enabling dynamic shapes throughout normalization.
 
 #ifndef TENSOR_IR_ANALYSIS_SYMBOLICLAYOUT_H
@@ -108,7 +107,13 @@ public:
   ///
   /// Produces a flat layout, collapsing pure unit shapes to `(1):(0)`.
   /// Leaves remain separate if their merged extent cannot be represented.
-  SymbolicLayout coalesce() const;
+  /// `maxCoefficient` bounds coefficients of merged extents and absorbed strides.
+  SymbolicLayout
+  coalesce(std::optional<int64_t> maxCoefficient = std::nullopt) const;
+
+  /// Whether a term of the normalized expression `expr` has a coefficient
+  /// greater than `bound`.
+  static bool exceedsCoefficient(const PolyExpr &expr, int64_t bound);
 
   /// Projects this layout onto `targetShape` (equivalent to
   /// `reshape(value, targetShape)`). Fails if the reshape cannot be formed
@@ -129,8 +134,10 @@ public:
   SymbolicLayout transpose(llvm::ArrayRef<int64_t> permutation) const;
 
   /// Restricts coordinate ranges using `[start, limit)` and `stride` vectors,
-  /// accumulating linear index displacements into `offset`.
-  StatusOr<SymbolicLayout> slice(llvm::ArrayRef<int64_t> starts,
+  /// accumulating linear index displacements into `offset`. A non-constant
+  /// start is a runtime value: its `limit` counts from zero, it must address
+  /// an ungrouped dimension, and staying in bounds is a precondition.
+  StatusOr<SymbolicLayout> slice(llvm::ArrayRef<PolyExpr> starts,
                                  llvm::ArrayRef<int64_t> limits,
                                  llvm::ArrayRef<int64_t> strides,
                                  PolyExpr &offset) const;
@@ -146,8 +153,8 @@ public:
     return !(*this == other);
   }
 
-  /// Formats layout using `(shape):(stride)` notation consistent with legacy
-  /// `tcutegen` strings, emitting `?` for non-constant dimensions.
+  /// Formats layout using CuTe `(shape):(stride)` notation, emitting `?` for
+  /// non-constant dimensions.
   std::string toString() const;
 
   /// Prints the layout with expanded symbolic polynomial expressions.
@@ -169,6 +176,9 @@ private:
   PolyExprContext *context;
   llvm::SmallVector<LayoutDim> dims;
 };
+
+/// The product of `values`, one when `values` is empty.
+PolyExpr getProduct(PolyExprContext &ctx, llvm::ArrayRef<PolyExpr> values);
 
 /// Maps linear index into coordinates over `shape` under row-major ordering.
 /// Requires all dimensions to be compile-time constants.

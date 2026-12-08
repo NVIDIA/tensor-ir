@@ -3,10 +3,12 @@ add_subdirectory(Tiling)
 add_tensor_ir_library(NVTensorIRAnalysis
   PARTIAL_SOURCES_INTENDED
   SymbolicLayout.cpp
+  ProgramBoundary.cpp
+  LayoutSource.cpp
+  ComputeBoundary.cpp
   ShapeOracle.cpp
   ShapeRelationModels.cpp
   LayoutPropagation.cpp
-  TileAnalyzer.cpp
   TileCandidateGenerator.cpp
 
   DEPENDS
@@ -19,9 +21,9 @@ add_tensor_ir_library(NVTensorIRAnalysis
   MLIRAffineDialect
   MLIRArithValueBoundsOpInterfaceImpl
   MLIRBufferizationDialect
+  MLIRDestinationStyleOpInterface
   MLIRFuncDialect
   MLIRMemRefDialect
-  MLIRSCFDialect
   MLIRTensorDialect
   MLIRValueBoundsOpInterface
 )

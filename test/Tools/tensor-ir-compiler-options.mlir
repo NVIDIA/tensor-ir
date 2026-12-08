@@ -94,12 +94,12 @@
 // RUN:   --bytecode-version=current --report=- \
 // RUN:   | FileCheck %s --check-prefix=AUTO-GDC
 // RUN: tensor_ir-compiler %t/options.mlir --bytecode-version=13.3 \
-// RUN:   --codegen-strategy=affine-map --tile-size=4,4 \
-// RUN:   --dump-tileir-bc=%t.bc --report=- | FileCheck %s --check-prefix=AFFINE
+// RUN:   --tile-size=16 \
+// RUN:   --dump-tileir-bc=%t.bc --report=- | FileCheck %s --check-prefix=BYTECODE
 // RUN: test -s %t.bc
 // RUN: tensor_ir-compiler %t/static-persistence.mlir --kernel-target=sm_100a \
 // RUN:   --persistence-mode=static --sm-count=148 --occupancy=2 \
-// RUN:   --tile-size=1x128 --report=- \
+// RUN:   --tile-size=128 --report=- \
 // RUN:   | FileCheck %s --check-prefix=STATIC-PERSISTENCE
 // RUN: env TIR_OVERRIDE_OPTIONS=#tile-size \
 // RUN:   tensor_ir-compiler %t/options.mlir --tile-size=4x4 --report=- \
@@ -107,15 +107,15 @@
 
 // AUTO-GDC: "invocation": "{{.*}} auto-gdc-insertion=conservative {{.*}}"
 // AUTO-GDC: "uses_pdl": true
-// AFFINE: "invocation": "{{.*}} tile-size=4x4 {{.*}} bytecode-version=13.3 {{.*}} codegen-strategy=affine-map {{.*}}"
+// BYTECODE: "invocation": "{{.*}} tile-size=16 {{.*}} bytecode-version=13.3{{.*}}"
 // STATIC-PERSISTENCE: "invocation": "{{.*}} occupancy=2 sm-count=148 {{.*}} persistence-mode=static {{.*}}"
 // STATIC-PERSISTENCE: "kernel_target": "sm_100a"
 // OVERRIDE: "invocation": "{{.*}} tile-size= {{.*}}"
 
-// Affine-map lowering selects tile sizes when none are given, also for a graph
-// without results.
-// RUN: tensor_ir-compiler %t/options.mlir --codegen-strategy=affine-map
-// RUN: tensor_ir-compiler %t/no-results.mlir --codegen-strategy=affine-map
+// Tile sizes are selected when none are given, also for a graph without
+// results.
+// RUN: tensor_ir-compiler %t/options.mlir
+// RUN: tensor_ir-compiler %t/no-results.mlir
 
 //--- options.mlir
 module {

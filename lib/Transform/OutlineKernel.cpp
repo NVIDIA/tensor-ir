@@ -14,6 +14,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/SCF/Utils/Utils.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
@@ -296,12 +297,15 @@ static LogicalResult outlineForall(func::FuncOp wrapper, scf::ForallOp forallOp,
             })) {
           return false;
         }
-        // Host code computes views by default. Capturing all function
-        // arguments supplies only those arguments, so pure view setup must run
-        // in the kernel.
+        // Rematerialize constants and pure, regionless setup inside the kernel,
+        // including `extract_strided_metadata` on boundary buffers from
+        // `tir-form-grid`, while host-side views stay on the host by default;
+        // when `captureAllFunctionArguments` is enabled, all pure view setup
+        // runs inside the kernel.
         return op->hasTrait<OpTrait::ConstantLike>() ||
                (isPure(op) && op->getNumRegions() == 0 &&
                 (captureAllFunctionArguments ||
+                 isa<memref::ExtractStridedMetadataOp>(op) ||
                  llvm::none_of(op->getResultTypes(), [](Type type) {
                    return isa<ShapedType>(type);
                  })));
@@ -326,6 +330,30 @@ static LogicalResult outlineForall(func::FuncOp wrapper, scf::ForallOp forallOp,
                   UnitAttr::get(context));
   if (captureAllFunctionArguments && failed(verifyZeroOffsets(kernel))) {
     return failure();
+  }
+  for (auto [index, capture] : llvm::enumerate(captures)) {
+    auto argument = dyn_cast<BlockArgument>(capture);
+    auto memref = dyn_cast<MemRefType>(capture.getType());
+    if (!argument || !memref || argument.getOwner()->getParentOp() != wrapper) {
+      continue;
+    }
+    SmallVector<int64_t> strides;
+    int64_t offset = 0;
+    bool hasDynamicStrides =
+        !memref.getLayout().isIdentity() &&
+        succeeded(memref.getStridesAndOffset(strides, offset)) &&
+        llvm::any_of(strides, ShapedType::isDynamic);
+    if (!hasDynamicStrides) {
+      continue;
+    }
+    auto layout = wrapper.getArgAttrOfType<MemLayoutAttr>(
+        argument.getArgNumber(), TensorIRDialect::getMemLayoutAttrName());
+    if (!layout && wrapper.isPublic()) {
+      layout = MemLayoutAttr::get(context, {}, /*alignment=*/1);
+    }
+    if (layout) {
+      kernel.setArgAttr(index, TensorIRDialect::getMemLayoutAttrName(), layout);
+    }
   }
   auto metadata = KernelMetadataAttr::getChecked(
       [&] { return kernel.emitError(); }, context, kernelName,

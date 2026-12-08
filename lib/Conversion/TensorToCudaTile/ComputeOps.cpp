@@ -183,8 +183,11 @@ public:
   LogicalResult
   matchAndRewrite(ConstantOp op, OpAdaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (failed(validateConstantOpLowerable(op))) {
-      return failure();
+    // A tensor constant lowers from a splat literal only.
+    Attribute value = op.getValue();
+    auto dense = dyn_cast<DenseElementsAttr>(value);
+    if (isa<RankedTensorType>(op.getType()) && (!dense || !dense.isSplat())) {
+      return op.emitError("unsupported constant value");
     }
     FailureOr<cuda_tile::TileType> resultType =
         getResultType(op, *typeConverter);
@@ -192,12 +195,8 @@ public:
       return op.emitError("staged constants require a static tile result");
     }
 
-    Attribute value = op.getValue();
     DenseTypedElementsAttr literal;
-    if (auto dense = dyn_cast<DenseElementsAttr>(value)) {
-      if (!dense.isSplat()) {
-        return op.emitError("unsupported constant value");
-      }
+    if (dense) {
       if ((*resultType).getElementType().isFloat()) {
         literal = cast<DenseTypedElementsAttr>(DenseElementsAttr::get(
             *resultType, dense.getSplatValue<APFloat>()));
@@ -228,8 +227,8 @@ public:
   LogicalResult
   matchAndRewrite(SplatOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (failed(validateSplatOpLowerable(op))) {
-      return failure();
+    if (isa<ShapedType>(op.getInput().getType())) {
+      return op.emitError("expected scalar input");
     }
     FailureOr<cuda_tile::TileType> resultType =
         getResultType(op, *typeConverter);
@@ -722,9 +721,9 @@ public:
       return op->emitError(
           "staged pointwise operations require a static tile result");
     }
-    return lowerPointwiseOp(op, operands, *resultType, rewriter,
-                            enableExperimentalCudaTileOps,
-                            targetBytecodeVersion);
+    return PointwiseEmitter::lower(op, operands, *resultType, rewriter,
+                                   enableExperimentalCudaTileOps,
+                                   targetBytecodeVersion);
   }
 
 private:
@@ -1057,6 +1056,50 @@ static bool isSupportedStagedMatmulTypes(Type lhsType, Type rhsType,
       MatmulOp::deduceCudaTileStagedMatmulTypes(lhsType, rhsType);
   return expectedResultTypes &&
          llvm::is_contained(*expectedResultTypes, resultType);
+}
+
+/// Verifies the type and shape contract of a matmul in a tiled kernel.
+static LogicalResult validateMatmulLowerable(MatmulOp op) {
+  Type lhsElementType = op.getA().getType().getElementType();
+  Type rhsElementType = op.getB().getType().getElementType();
+  Type resultElementType = op.getType().getElementType();
+  if (!isSupportedStagedMatmulTypes(lhsElementType, rhsElementType,
+                                    resultElementType)) {
+    return op.emitError("unsupported input/output type combination");
+  }
+
+  auto lhsType = dyn_cast<RankedTensorType>(op.getA().getType());
+  auto rhsType = dyn_cast<RankedTensorType>(op.getB().getType());
+  auto resultType = dyn_cast<RankedTensorType>(op.getType());
+  if (!lhsType || !rhsType || !resultType || !lhsType.hasStaticShape() ||
+      !rhsType.hasStaticShape() || !resultType.hasStaticShape()) {
+    return op.emitError("staged matmul requires static ranked tensor tiles");
+  }
+  if (lhsType.getRank() != rhsType.getRank() ||
+      lhsType.getRank() != resultType.getRank() ||
+      (lhsType.getRank() != 2 && lhsType.getRank() != 3)) {
+    return op.emitError(
+        "staged matmul requires consistently ranked 2D or 3D tiles");
+  }
+
+  ArrayRef<int64_t> lhsShape = lhsType.getShape();
+  ArrayRef<int64_t> rhsShape = rhsType.getShape();
+  ArrayRef<int64_t> outputShape = resultType.getShape();
+  if (lhsShape.take_front(lhsShape.size() - 2) !=
+          rhsShape.take_front(rhsShape.size() - 2) ||
+      lhsShape.take_front(lhsShape.size() - 2) !=
+          outputShape.take_front(outputShape.size() - 2) ||
+      lhsShape[lhsShape.size() - 2] != outputShape[outputShape.size() - 2] ||
+      lhsShape.back() != rhsShape[rhsShape.size() - 2] ||
+      rhsShape.back() != outputShape.back()) {
+    return op.emitError("staged matmul tile shapes are incompatible");
+  }
+  if (Value accumulator = op.getAcc();
+      accumulator && accumulator.getType() != op.getType()) {
+    return op.emitError("staged matmul accumulator must match the result tile "
+                        "type");
+  }
+  return success();
 }
 
 class MatmulConversion : public OpConversionPattern<MatmulOp> {
@@ -1488,11 +1531,11 @@ using ReductionBodyMulF =
 using ReductionBodySubF =
     RoundedFloatConversion<arith::SubFOp, cuda_tile::SubFOp>;
 using ReductionBodyAndI =
-    SimpleArithmeticConversion<arith::AndIOp, cuda_tile::AndIOp>;
+    SimpleArithmeticConversion<arith::AndIOp, cuda_tile::AndIOp, false>;
 using ReductionBodyOrI =
-    SimpleArithmeticConversion<arith::OrIOp, cuda_tile::OrIOp>;
+    SimpleArithmeticConversion<arith::OrIOp, cuda_tile::OrIOp, false>;
 using ReductionBodyXOrI =
-    SimpleArithmeticConversion<arith::XOrIOp, cuda_tile::XOrIOp>;
+    SimpleArithmeticConversion<arith::XOrIOp, cuda_tile::XOrIOp, false>;
 using ReductionBodyMaximumF =
     NaNPropagatingFloatConversion<arith::MaximumFOp, cuda_tile::MaxFOp>;
 using ReductionBodyMinimumF =
@@ -1545,58 +1588,6 @@ using SelectConversion =
 
 bool isReductionBodyCmpFPredicateSupported(arith::CmpFPredicate predicate) {
   return convertComparator(predicate).has_value();
-}
-
-LogicalResult lowerPointwiseOp(
-    Operation *op, ArrayRef<Value> operands, cuda_tile::TileType resultType,
-    ConversionPatternRewriter &rewriter, bool enableExperimentalCudaTileOps,
-    cuda_tile::BytecodeVersion targetBytecodeVersion) {
-  return PointwiseEmitter::lower(op, operands, resultType, rewriter,
-                                 enableExperimentalCudaTileOps,
-                                 targetBytecodeVersion);
-}
-
-LogicalResult validateMatmulLowerable(MatmulOp op) {
-  Type lhsElementType = op.getA().getType().getElementType();
-  Type rhsElementType = op.getB().getType().getElementType();
-  Type resultElementType = op.getType().getElementType();
-  if (!isSupportedStagedMatmulTypes(lhsElementType, rhsElementType,
-                                    resultElementType)) {
-    return op.emitError("unsupported input/output type combination");
-  }
-
-  auto lhsType = dyn_cast<RankedTensorType>(op.getA().getType());
-  auto rhsType = dyn_cast<RankedTensorType>(op.getB().getType());
-  auto resultType = dyn_cast<RankedTensorType>(op.getType());
-  if (!lhsType || !rhsType || !resultType || !lhsType.hasStaticShape() ||
-      !rhsType.hasStaticShape() || !resultType.hasStaticShape()) {
-    return op.emitError("staged matmul requires static ranked tensor tiles");
-  }
-  if (lhsType.getRank() != rhsType.getRank() ||
-      lhsType.getRank() != resultType.getRank() ||
-      (lhsType.getRank() != 2 && lhsType.getRank() != 3)) {
-    return op.emitError(
-        "staged matmul requires consistently ranked 2D or 3D tiles");
-  }
-
-  ArrayRef<int64_t> lhsShape = lhsType.getShape();
-  ArrayRef<int64_t> rhsShape = rhsType.getShape();
-  ArrayRef<int64_t> outputShape = resultType.getShape();
-  if (lhsShape.take_front(lhsShape.size() - 2) !=
-          rhsShape.take_front(rhsShape.size() - 2) ||
-      lhsShape.take_front(lhsShape.size() - 2) !=
-          outputShape.take_front(outputShape.size() - 2) ||
-      lhsShape[lhsShape.size() - 2] != outputShape[outputShape.size() - 2] ||
-      lhsShape.back() != rhsShape[rhsShape.size() - 2] ||
-      rhsShape.back() != outputShape.back()) {
-    return op.emitError("staged matmul tile shapes are incompatible");
-  }
-  if (Value accumulator = op.getAcc();
-      accumulator && accumulator.getType() != op.getType()) {
-    return op.emitError("staged matmul accumulator must match the result tile "
-                        "type");
-  }
-  return success();
 }
 
 void registerComputePatterns(RewritePatternSet &patterns,

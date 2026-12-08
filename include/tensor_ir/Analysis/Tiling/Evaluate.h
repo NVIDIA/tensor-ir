@@ -13,23 +13,24 @@
 #include <cstdint>
 #include <utility>
 
-/// Tiling evaluator: an analytical cost model for tiling a TensorIR graph.
+/// Tiling evaluator: an analytical cost model for tiling a normalized TensorIR
+/// computation.
 ///
-/// A graph is executed as a grid of blocks, where each block computes one tile
-/// of the main iteration space. The evaluator estimates the per-block costs of
+/// A computation is executed as a grid of blocks, where each block computes one
+/// tile of the main iteration space. The evaluator estimates the per-block costs of
 /// a tiling configuration, so that configurations can be ranked without
 /// generating code. It does not produce timings; the results are only
 /// meaningful relative to other configurations.
 ///
-/// The evaluator computes layout propagation and normalization from the graph
-/// when it is created. The resulting layouts describe memory accesses as a tree
-/// of tensor, composite, concat, reduction and matmul sources.
+/// The evaluator traverses an `nv_tensor_ir.compute`, using its explicit
+/// operation domains and boundary buffer views to estimate computation and
+/// memory accesses.
 ///
 /// A tiling configuration consists of:
 ///
 /// - The tile shape, with one power-of-two size per dimension of the main
 ///   iteration space. Reduced and contracting dimensions are not part of the
-///   iteration space. Concat dimensions must have unit tile size.
+///   iteration space.
 /// - The reduction tile size, the number of elements of the reduced (or
 ///   contracting) dimensions processed per loop iteration. It is distributed
 ///   between these dimensions.
@@ -46,16 +47,16 @@
 ///
 /// Typical use:
 ///
-///   auto evaluator = TilingEvaluator::create(graph, archInfo);
+///   auto evaluator = TilingEvaluator::create(compute, archInfo);
 ///   if (failed(evaluator)) return failure();
 ///   for (const TilingConfig &config : candidates) {
 ///     if (auto eval = evaluator->evaluate(config); succeeded(eval)) { ... }
 ///   }
 ///
-/// `create` fails with a diagnostic when layouts cannot be derived or do not
-/// match the graph. `evaluate` fails silently for invalid configurations, and
+/// `create` fails with a diagnostic when the computation boundary is not made of
+/// buffer views. `evaluate` fails silently for invalid configurations, and
 /// with a diagnostic for layouts that cannot be evaluated with the given tile
-/// shape (e.g. non-unit concat dimensions).
+/// shape.
 
 namespace mlir::nv_tensor_ir {
 namespace tiling_analysis {
@@ -82,8 +83,7 @@ private:
   /// Reduction tile size for reduction/matmul operations.
   int32_t reductionTileSize = 1;
 
-  friend class TilingLayoutIterator;
-  friend class EvaluationLayoutIterator;
+  friend class EvaluationProgramIterator;
 };
 
 /// Tiling evaluation result.
@@ -112,7 +112,7 @@ struct TilingEvaluation {
   /// Returns true if this tiling is expected to run faster than `other`.
   /// The total memory traffic is the main criterion, followed by the loop
   /// iterations, the number of blocks and the tensor core generation. Only
-  /// evaluations of the same graph and architecture are comparable.
+  /// evaluations of the same computation and architecture are comparable.
   bool operator<(const TilingEvaluation &other) const;
 
   friend llvm::raw_ostream &operator<<(llvm::raw_ostream &os,
@@ -123,52 +123,72 @@ struct TilingEvaluation {
 class TilingEvaluator {
 public:
   /// Construct a new TilingEvaluator object.
-  static FailureOr<TilingEvaluator> create(GraphOp graph,
+  static FailureOr<TilingEvaluator> create(ComputeOp compute,
                                            const ArchInfo &archInfo);
 
-  /// Evaluate the tiling configuration for the current graph.
+  /// Evaluate the tiling configuration for the current computation.
   FailureOr<TilingEvaluation> evaluate(const TilingConfig &config);
 
   /// Basic getters.
-  GraphOp getGraph() const { return graph; }
+  ComputeOp getCompute() const { return compute; }
   const ArchInfo &getArchInfo() const { return archInfo; }
-  LayoutSourceAttrInterface getInputLayout() const { return inputLayout; }
-  LayoutSourceAttrInterface getOutputLayout() const { return outputLayout; }
+  ArrayRef<int64_t> getIterationShape() const { return iterationShape; }
   ArrayRef<int64_t> getFixedTileSizes() const { return fixedTileSizes; }
+  /// Destination buffer views of the non-streaming results, in result order.
+  ArrayRef<Value> getResultBuffers() const { return resultBuffers; }
 
 private:
-  TilingEvaluator(GraphOp graph, ArchInfo archInfo,
-                  LayoutSourceAttrInterface inputLayout,
-                  LayoutSourceAttrInterface outputLayout,
+  TilingEvaluator(ComputeOp compute, ArchInfo archInfo,
+                  SmallVector<int64_t> iterationShape,
                   SmallVector<int64_t> fixedTileSizes,
-                  DenseMap<LayoutSourceAttrInterface, Operation *> pivots,
+                  SmallVector<Value> resultBuffers,
                   DenseMap<Operation *, SmallVector<int>> liveSizes)
-      : graph(graph), archInfo(archInfo), inputLayout(inputLayout),
-        outputLayout(outputLayout), fixedTileSizes(std::move(fixedTileSizes)),
-        pivots(std::move(pivots)), liveSizes(std::move(liveSizes)) {}
+      : compute(compute), archInfo(archInfo),
+        iterationShape(std::move(iterationShape)),
+        fixedTileSizes(std::move(fixedTileSizes)),
+        resultBuffers(std::move(resultBuffers)),
+        liveSizes(std::move(liveSizes)) {}
 
-  GraphOp graph;
+  ComputeOp compute;
   ArchInfo archInfo;
-  LayoutSourceAttrInterface inputLayout;
-  LayoutSourceAttrInterface outputLayout;
+  SmallVector<int64_t> iterationShape;
   SmallVector<int64_t> fixedTileSizes;
-  DenseMap<LayoutSourceAttrInterface, Operation *> pivots;
+  SmallVector<Value> resultBuffers;
   DenseMap<Operation *, SmallVector<int>> liveSizes;
 
-  friend class EvaluationLayoutIterator;
+  friend class EvaluationProgramIterator;
 };
 
-/// Layout tree iterator (base class).
-class LayoutIterator {
+/// Traverse normalized SSA values while projecting dimension properties through
+/// operation indexing maps. A property is a tile extent or a root-axis index.
+class ProgramIterator {
 public:
-  LogicalResult dispatch(LayoutSourceAttrInterface layout);
+  ProgramIterator(ComputeOp compute, SmallVector<int64_t> dimensions)
+      : compute(compute), dimensions(std::move(dimensions)) {
+    for (size_t axis = 0; axis < this->dimensions.size(); ++axis) {
+      dimensionIds.push_back(axis);
+    }
+  }
+  virtual ~ProgramIterator() = default;
+  virtual LogicalResult dispatch(Value value);
+  /// Process a boundary buffer view, or a value without one (null).
+  virtual LogicalResult processTensor(TypedValue<MemRefType> buffer) = 0;
+  virtual LogicalResult processComposite(ValueRange values);
+  virtual LogicalResult processReduction(Operation *op);
+  virtual LogicalResult processMatmul(ContractionOp op);
 
-  virtual LogicalResult processTensor(TensorSourceAttr tensor);
-  virtual LogicalResult processComposite(CompositeSourceAttr composite);
-  virtual LogicalResult processConcat(ConcatSourceAttr concat);
-  virtual LogicalResult processReduction(ReductionSourceAttr reduction);
-  virtual LogicalResult processMatmul(MatmulSourceAttr matmul);
+protected:
+  LogicalResult processOperands(Operation *op);
+  virtual void startOperand(Operation *op) {}
+  virtual SmallVector<int64_t> getReductionDimensions(Operation *op);
+  ComputeOp compute;
+  SmallVector<int64_t> dimensions;
+  /// Coordinate axes distinguish equal-sized tiles reached through permutations.
+  SmallVector<int64_t> dimensionIds;
+  int64_t unitDimension = -1;
 };
+
+SmallVector<int64_t> getReductionShape(Operation *op);
 
 } // namespace tiling_analysis
 } // namespace mlir::nv_tensor_ir

@@ -133,7 +133,7 @@ nv_tensor_ir.graph @test_reduce_mul_no_zeros_small(
 // CHECK-LABEL: entry @test_reduce_max_small
 // CHECK-SAME: (%[[IN:.*]]: tile<ptr<f32>>, %[[OUT:.*]]: tile<ptr<f32>>)
 // CHECK: %[[IN_VIEW:.*]] = make_tensor_view %[[IN]], shape = [64, 16], strides = [16, 1]
-// CHECK: %[[IN_PVIEW:.*]] = make_partition_view %[[IN_VIEW]] : partition_view<tile=(32x16), tensor_view<64x16xf32, strides=[16,1]>>
+// CHECK: %[[IN_PVIEW:.*]] = make_partition_view %[[IN_VIEW]] : partition_view<tile=(32x16), padding_value = neg_inf, tensor_view<64x16xf32, strides=[16,1]>>
 // CHECK: %[[ARG0:.*]], %{{.*}} = load_view_tko weak %[[IN_PVIEW]]{{.*}} -> tile<32x16xf32>
 // CHECK: %[[REDUCE:.*]] = reduce %[[ARG0]] dim=1 identities=[0xFF800000 : f32]
 // CHECK:   (%[[LHS:.*]]: tile<f32>, %[[RHS:.*]]: tile<f32>)
@@ -177,7 +177,7 @@ nv_tensor_ir.graph @test_reduce_amax_small(
 // CHECK-LABEL: entry @test_reduce_min_small
 // CHECK-SAME: (%[[IN:.*]]: tile<ptr<f32>>, %[[OUT:.*]]: tile<ptr<f32>>)
 // CHECK: %[[IN_VIEW:.*]] = make_tensor_view %[[IN]], shape = [64, 16], strides = [16, 1]
-// CHECK: %[[IN_PVIEW:.*]] = make_partition_view %[[IN_VIEW]] : partition_view<tile=(32x16), tensor_view<64x16xf32, strides=[16,1]>>
+// CHECK: %[[IN_PVIEW:.*]] = make_partition_view %[[IN_VIEW]] : partition_view<tile=(32x16), padding_value = pos_inf, tensor_view<64x16xf32, strides=[16,1]>>
 // CHECK: %[[ARG0:.*]], %{{.*}} = load_view_tko weak %[[IN_PVIEW]]{{.*}} -> tile<32x16xf32>
 // CHECK: %[[REDUCE:.*]] = reduce %[[ARG0]] dim=1 identities=[0x7F800000 : f32]
 // CHECK:   (%[[LHS:.*]]: tile<f32>, %[[RHS:.*]]: tile<f32>)
@@ -236,8 +236,8 @@ nv_tensor_ir.graph @test_reduce_add_large(
 // CHECK:   (%[[LHS:.*]]: tile<f32>, %[[RHS:.*]]: tile<f32>)
 // CHECK:   %[[RES:.*]] = addf %[[RHS]], %[[LHS]]
 // CHECK:   yield %[[RES]]
-// CHECK: %[[DIVIDED:.*]] = divf %[[REDUCE]], %[[C8192]] rounding<full> : tile<32xf32>
-// CHECK: store_view_tko weak %[[DIVIDED]]
+// CHECK: %[[RESULT:.*]] = divf %[[REDUCE]], %[[C8192]] rounding<full> : tile<32xf32>
+// CHECK: store_view_tko weak %[[RESULT]]
 
 nv_tensor_ir.graph @test_reduce_avg_large(
     %arg0: tensor<64x8192xf32>

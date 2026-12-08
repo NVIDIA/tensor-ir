@@ -1,9 +1,9 @@
 // RUN: split-file %s %t
 // RUN: tensor_ir-opt %t/outline.mlir --outline-tensor-ir-kernel --split-input-file | FileCheck %t/outline.mlir --implicit-check-not=scf.forall --implicit-check-not=memref.collapse_shape --implicit-check-not=memref.cast
 
-// RUN: tensor_ir-opt %t/metadata.mlir --split-input-file --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides),tir-bufferize,func.func(tir-form-grid),outline-tensor-ir-kernel)' \
+// RUN: tensor_ir-opt %t/metadata.mlir --split-input-file --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides),tir-bufferize,func.func(tir-normalize,tile-selection,tir-form-grid),outline-tensor-ir-kernel)' \
 // RUN:   | FileCheck %t/metadata.mlir --check-prefix=OUTLINE
-// RUN: tensor_ir-opt %t/metadata.mlir --split-input-file --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides),tir-bufferize,func.func(tir-form-grid),outline-tensor-ir-kernel,func.func(canonicalize,convert-scf-to-cf),tir-host-abi-bridge,convert-tensor-to-cuda-tile,tir-host-to-llvm)' \
+// RUN: tensor_ir-opt %t/metadata.mlir --split-input-file --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides),tir-bufferize,func.func(tir-normalize,tile-selection,tir-form-grid),outline-tensor-ir-kernel,func.func(canonicalize,convert-scf-to-cf),tir-host-abi-bridge,convert-tensor-to-cuda-tile,tir-host-to-llvm)' \
 // RUN:   | FileCheck %t/metadata.mlir --check-prefix=FINAL
 
 // RUN: tensor_ir-opt %t/views.mlir --outline-tensor-ir-kernel --split-input-file | FileCheck %t/views.mlir --check-prefix=OUTLINE --implicit-check-not=memref.collapse_shape --implicit-check-not=memref.cast

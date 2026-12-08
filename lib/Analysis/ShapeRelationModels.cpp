@@ -240,23 +240,25 @@ static void modelDynamicDims(ShapeRelationBuilder &builder,
   }
 }
 
-/// Sums extents along the concatenated dimension and equates the others.
-static void modelConcatenate(ShapeRelationBuilder &builder,
-                             ConcatenateOp concat) {
-  auto type = concat.getOutput().getType();
+/// Sums the extents of `inputs` along dimension `dimension` of `output`, the
+/// concatenation of `inputs` that `op` computes, and equates the others.
+static void modelConcatenate(ShapeRelationBuilder &builder, Operation *op,
+                             Value output, ValueRange inputs,
+                             int64_t dimension) {
+  auto type = cast<RankedTensorType>(output.getType());
   for (int64_t dim = 0; dim < type.getRank(); ++dim) {
-    PolyExpr result = builder.getExpr(concat.getOutput(), dim);
-    if (static_cast<uint64_t>(dim) == concat.getDimension()) {
+    PolyExpr result = builder.getExpr(output, dim);
+    if (dim == dimension) {
       PolyExpr sum = builder.getConstant(0);
-      for (Value input : concat.getInputs()) {
+      for (Value input : inputs) {
         sum = sum + builder.getExpr(input, dim);
       }
-      builder.equate(result, sum, concat, dim);
+      builder.equate(result, sum, op, dim);
       continue;
     }
-    for (Value input : concat.getInputs()) {
+    for (Value input : inputs) {
       PolyExpr inputExpr = builder.getExpr(input, dim);
-      builder.equate(result, inputExpr, concat, dim);
+      builder.equate(result, inputExpr, op, dim);
     }
   }
 }
@@ -314,13 +316,13 @@ static void modelScatter(ShapeRelationBuilder &builder, ScatterOp scatter) {
                  builder.getExpr(updates, batchDims), scatter, batchDims);
 }
 
-/// Equates the data-operand and result dimensions that index the same loop.
-static void modelIterationDomain(ShapeRelationBuilder &builder,
-                                 IterationDomainOpInterface domain) {
-  Operation *op = domain.getOperation();
-  SmallVector<PolyExpr> extents(domain.getNumLoops());
-  for (auto [value, map] : llvm::zip_equal(domain.getIndexedValues(),
-                                           domain.getIterationDomainMaps())) {
+/// Equates the dimensions of `values` that `maps` map to the same loop of
+/// `op`.
+static void equateLoopExtents(ShapeRelationBuilder &builder, Operation *op,
+                              ArrayRef<Value> values, ArrayRef<AffineMap> maps,
+                              unsigned numLoops) {
+  SmallVector<PolyExpr> extents(numLoops);
+  for (auto [value, map] : llvm::zip_equal(values, maps)) {
     for (auto [dim, expr] : llvm::enumerate(map.getResults())) {
       auto axis = dyn_cast<AffineDimExpr>(expr);
       if (!axis) {
@@ -335,6 +337,13 @@ static void modelIterationDomain(ShapeRelationBuilder &builder,
       builder.equate(extent, next, op, dim);
     }
   }
+}
+
+/// Equates the data-operand and result dimensions that index the same loop.
+static void modelIterationDomain(ShapeRelationBuilder &builder,
+                                 IterationDomainOpInterface domain) {
+  equateLoopExtents(builder, domain.getOperation(), domain.getIndexedValues(),
+                    domain.getIterationDomainMaps(), domain.getNumLoops());
 }
 
 static void modelReshape(ShapeRelationBuilder &builder, ReshapeOp reshape) {
@@ -441,8 +450,10 @@ void nv_tensor_ir::detail::populateShapeRelations(
                          updateSlice.getResult());
             return true;
           })
-          .Case([&](ConcatenateOp concat) {
-            modelConcatenate(builder, concat);
+          .Case([&](SegmentedOpInterface segmented) {
+            modelConcatenate(builder, segmented, segmented->getResult(0),
+                             segmented.getSegmentOperands(),
+                             segmented.getSegmentedDimension());
             return true;
           })
           .Case([&](IterationDomainOpInterface domain) {

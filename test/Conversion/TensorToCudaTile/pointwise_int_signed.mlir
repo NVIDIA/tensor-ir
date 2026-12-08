@@ -1,4 +1,3 @@
-// RUN: tensor_ir-opt -discover-iteration-space-info -convert-tensor-to-cuda-tile="target-bytecode-version=13.2" -split-input-file %s | FileCheck %s --check-prefixes=CHECK,AFFINE
 // RUN: tensor_ir-opt -layout-propagation-pipeline="bytecode-version=13.2" -split-input-file %s | FileCheck %s --check-prefixes=CHECK,LAYOUT
 
 // Verify lowering of pointwise operations for a signed integer type (SI32).
@@ -17,8 +16,6 @@ nv_tensor_ir.graph @test_constant_op() -> tensor<128xsi32> {
 
 // Compile-time splats become shaped constants in both pipelines.
 // CHECK-LABEL: entry @test_splat_op(
-// AFFINE: %[[RESULT:.*]] = constant <i32: -1> : tile<{{[0-9]+}}xi32>
-// AFFINE: store_view_tko weak %[[RESULT]]
 // LAYOUT: %[[RESULT:.*]] = constant <i32: -1> : tile<{{[0-9]+}}xi32>
 // LAYOUT-NOT: reshape
 // LAYOUT-NOT: broadcast

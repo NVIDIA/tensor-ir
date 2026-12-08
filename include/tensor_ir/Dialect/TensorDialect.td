@@ -108,26 +108,6 @@ def TensorIR_Dialect : Dialect {
       return "nv_tensor_ir.bufferized_program";
     }
 
-    static StringRef getIterSpaceMapAttrName() {
-      return "nv_tensor_ir.iter_space_map";
-    }
-
-    static StringRef getIterSpaceIdAttrName() {
-      return "nv_tensor_ir.iter_space_id";
-    }
-
-    /// Unlike operations (which belong to exactly one iteration space),
-    /// graph arguments can be referenced by ops across multiple spaces;
-    /// this key carries that list, whereas `iter_space_id` is the
-    /// single-valued per-op key.
-    static StringRef getIterSpaceIdsAttrName() {
-      return "nv_tensor_ir.iter_space_ids";
-    }
-
-    static StringRef getIterSpaceDimDomainsAttrName() {
-      return "nv_tensor_ir.iter_space_dim_domains";
-    }
-
     static StringRef getTileSizeAttrName() {
       return "tile_size";
     }

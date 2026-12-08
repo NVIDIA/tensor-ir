@@ -18,10 +18,6 @@ set(LLVM_TARGET_DEFINITIONS TensorInterfaces.td)
 mlir_tablegen(TensorOpInterfaces.h.inc -gen-op-interface-decls)
 mlir_tablegen(TensorOpInterfaces.cpp.inc -gen-op-interface-defs)
 
-set(LLVM_TARGET_DEFINITIONS TensorAttrInterfaces.td)
-mlir_tablegen(TensorAttrInterfaces.h.inc -gen-attr-interface-decls)
-mlir_tablegen(TensorAttrInterfaces.cpp.inc -gen-attr-interface-defs)
-
 set(LLVM_TARGET_DEFINITIONS TensorAttrs.td)
 mlir_tablegen(TensorAttrs.h.inc -gen-attrdef-decls -attrdefs-dialect=nv_tensor_ir)
 mlir_tablegen(TensorAttrs.cpp.inc -gen-attrdef-defs -attrdefs-dialect=nv_tensor_ir)

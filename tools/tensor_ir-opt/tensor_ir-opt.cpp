@@ -53,16 +53,8 @@ static void registerCheckedPipeline(
 
 namespace mlir::nv_tensor_ir::test {
 void registerTestLoweringPipelines() {
-  // Layout propagation pipeline
-  // Pass ordering is critical and must be preserved. Passes compute the
-  // layout-propagation analyses on demand:
-  // 1. TileAnalyzer: Analyzes the iteration spaces and adds tile candidates
-  // 2. TileSelection: Selects tile configuration based on a heuristic
-  // 3. FormGridPass: Back-propagates iteration-space layouts, forms the
-  //    flattened destination-passing tiled grid, and materializes
-  //    contraction loops
-  // 4. OutlineKernelPass: Outlines the mapped forall body
-  // 5. TensorToCudaTileConversion: Converts the explicit program to CudaTile
+  // Combine layout analysis, tile selection, SSA grid formation, and
+  // outlined-kernel lowering.
   registerCheckedPipeline<LayoutPropagationPipelineOptions>(
       "layout-propagation-pipeline",
       "Pipeline to convert TensorIR to CudaTile using layout propagation",

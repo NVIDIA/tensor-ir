@@ -145,6 +145,7 @@ module @dynamic attributes {gpu.container_module} {
   // ABI bridge.
   // CHECK-LABEL: llvm.func @tensor_ir_host_entry_copy_v1(
   //  CHECK-SAME: %[[RUNTIME_PTR:.+]]: !llvm.ptr, %[[ARGS:.+]]: !llvm.ptr, %[[COUNT:.+]]: i32) -> i32
+  //   CHECK-DAG: %[[ONE:.+]] = llvm.mlir.constant(1 : i64) : i64
   //   CHECK-DAG: %[[OFFSET:.+]] = llvm.mlir.constant(0 : i64) : i64
   //   CHECK-NOT: llvm.alloca
   //       CHECK: %[[DATA_SLOT:.+]] = llvm.getelementptr %[[ARGS]][0, 1, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, struct<(ptr, i32, ptr, ptr, i64)>)>
@@ -154,11 +155,13 @@ module @dynamic attributes {gpu.container_module} {
   //       CHECK: %[[SIZE:.+]] = llvm.load %[[SHAPES]] : !llvm.ptr -> i64
   //       CHECK: %[[STRIDE_SLOT:.+]] = llvm.getelementptr %[[ARGS]][0, 1, 3] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, struct<(ptr, i32, ptr, ptr, i64)>)>
   //       CHECK: %[[GIVEN:.+]] = llvm.load %[[STRIDE_SLOT]] : !llvm.ptr -> !llvm.ptr
-  //       CHECK: llvm.cond_br %{{.+}}, ^[[SUPPLIED:bb[0-9]+]], ^[[JOIN:bb[0-9]+]](%{{.+}} : i64)
+  //       CHECK: llvm.cond_br %{{.+}}, ^[[SUPPLIED:bb[0-9]+]], ^[[JOIN:bb[0-9]+]](%[[ONE]] : i64)
   //       CHECK: ^[[SUPPLIED]]:
   //       CHECK: %[[GIVEN_STRIDE:.+]] = llvm.load %[[GIVEN]] : !llvm.ptr -> i64
   //       CHECK: llvm.br ^[[JOIN]](%[[GIVEN_STRIDE]] : i64)
-  //       CHECK: ^[[JOIN]](%[[STRIDE:.+]]: i64):
+  //       CHECK: ^[[JOIN]](%[[RAW_STRIDE:.+]]: i64):
+  //  CHECK-NEXT: %[[UNOBS:.+]] = llvm.icmp "sle" %[[SIZE]], %[[ONE]] : i64
+  //  CHECK-NEXT: %[[STRIDE:.+]] = llvm.select %[[UNOBS]], %[[OFFSET]], %[[RAW_STRIDE]] : i1, i64
   //       CHECK: %[[SCALE_ARG:.+]] = llvm.getelementptr %[[ARGS]][1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, struct<(ptr, i32, ptr, ptr, i64)>)>
   //       CHECK: %[[SCALE_VALUE:.+]] = llvm.getelementptr %[[SCALE_ARG]][0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, struct<(ptr, i32, ptr, ptr, i64)>)>
   //       CHECK: %[[SCALE_SLOT:.+]] = llvm.getelementptr %[[SCALE_VALUE]][8] : (!llvm.ptr) -> !llvm.ptr, i8
@@ -477,7 +480,9 @@ module @mixed attributes {gpu.container_module} {
   //       CHECK: ^[[SUPPLIED]]:
   //       CHECK: %[[GIVEN_STRIDE0:.+]] = llvm.load %[[GIVEN]] : !llvm.ptr -> i64
   //       CHECK: llvm.br ^[[JOIN]](%[[GIVEN_STRIDE0]] : i64)
-  //       CHECK: ^[[JOIN]](%[[STRIDE0:.+]]: i64):
+  //       CHECK: ^[[JOIN]](%[[RAW_STRIDE0:.+]]: i64):
+  //  CHECK-NEXT: %[[EMPTY:.+]] = llvm.icmp "eq" %[[SIZE1]], %[[OFFSET]] : i64
+  //  CHECK-NEXT: %[[STRIDE0:.+]] = llvm.select %[[EMPTY]], %[[OFFSET]], %[[RAW_STRIDE0]] : i1, i64
   //       CHECK: %[[B_ARG:.+]] = llvm.getelementptr %[[ARGS]][1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, struct<(ptr, i32, ptr, ptr, i64)>)>
   //       CHECK: %[[B_SLOT:.+]] = llvm.getelementptr %[[B_ARG]][0, 1, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, struct<(ptr, i32, ptr, ptr, i64)>)>
   //       CHECK: %[[B:.+]] = llvm.load %[[B_SLOT]] : !llvm.ptr -> !llvm.ptr

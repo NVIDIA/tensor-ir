@@ -244,8 +244,6 @@ TEST(EnumOptions, ComponentValidationRejectsInvalidValues) {
                 "compiler-backend");
   expectInvalid(CodegenOptions{}, &CodegenOptions::hostArch, "host-arch");
   expectInvalid(CodegenOptions{}, &CodegenOptions::hostOS, "host-os");
-  expectInvalid(CudaTileOptions{}, &CudaTileOptions::codegenStrategy,
-                "codegen-strategy");
   expectInvalid(CudaTileOptions{}, &CudaTileOptions::artifactKind,
                 "artifact-kind");
   expectInvalid(CudaTileOptions{}, &CudaTileOptions::persistenceMode,

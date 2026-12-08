@@ -21,15 +21,17 @@ static void printSymbols(const ShapeOracle &oracle, PolyExpr expression,
                          llvm::raw_ostream &os) {
   os << ", symbols = {";
   llvm::interleaveComma(expression.getVariables(), os, [&](VariableId id) {
-    auto [value, dim] = oracle.getSymbols()[id];
+    auto [value, dim, isStride, output] = oracle.getSymbols()[id];
     os << "s" << id << " = ";
-    if (id < oracle.getNumArgumentSymbols()) {
+    if (output) {
+      os << "output" << *output;
+    } else if (id < oracle.getNumArgumentSymbols()) {
       os << "arg" << cast<BlockArgument>(value).getArgNumber();
     } else {
       os << "internal";
     }
     if (dim) {
-      os << ".dim" << *dim;
+      os << (isStride ? ".stride" : ".dim") << *dim;
     }
   });
   os << "}";

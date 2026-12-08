@@ -24,6 +24,56 @@ module {
 
 // -----
 
+// A reduction along the concatenated dimension reduces each operand and
+// combines the sums before dividing by the full extent.
+module {
+  nv_tensor_ir.graph @concatenate_reduce_avg(
+    %x: tensor<8x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [4, 1]>},
+    %y: tensor<8x12xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [12, 1]>}
+  ) -> (tensor<8x1xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1]>}) {
+    %j = concatenate %x, %y dimension = 1
+      : (tensor<8x4xf32>, tensor<8x12xf32>) -> tensor<8x16xf32>
+    %s = reduce(%j)<dimensions = [1], reduction_mode = <avg>> : tensor<8x16xf32> -> tensor<8x1xf32>
+    results %s : tensor<8x1xf32>
+  }
+}
+
+// -----
+
+// A matmul whose contraction dimension concatenates accumulates the second
+// segment into the first.
+module {
+  nv_tensor_ir.graph @concatenate_matmul_k(
+    %a0: tensor<8x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>},
+    %a1: tensor<8x16xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [16, 1]>},
+    %b: tensor<32x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [4, 1]>}
+  ) -> (tensor<8x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [4, 1]>}) {
+    %a = concatenate %a0, %a1 dimension = 1
+      : (tensor<8x16xf32>, tensor<8x16xf32>) -> tensor<8x32xf32>
+    %c = matmul(%a, %b) : (tensor<8x32xf32>, tensor<32x4xf32>) -> tensor<8x4xf32>
+    results %c : tensor<8x4xf32>
+  }
+}
+
+// -----
+
+// A result projected along the concatenated dimension forms a computation of
+// its own.
+module {
+  nv_tensor_ir.graph @concatenate_and_norm(
+    %x: tensor<8x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [4, 1]>},
+    %y: tensor<8x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [4, 1]>}
+  ) -> (tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>},
+        tensor<8x1xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [1, 1]>}) {
+    %joined = concatenate %x, %y dimension = 1
+      : (tensor<8x4xf32>, tensor<8x4xf32>) -> tensor<8x8xf32>
+    %norm = reduce(%joined)<dimensions = [1], reduction_mode = <norm2>> : tensor<8x8xf32> -> tensor<8x1xf32>
+    results %joined, %norm : tensor<8x8xf32>, tensor<8x1xf32>
+  }
+}
+
+// -----
+
 module {
   nv_tensor_ir.graph @iota_op_simple()
       -> (tensor<8x8xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [8, 1]>}) {

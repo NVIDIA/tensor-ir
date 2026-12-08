@@ -20,8 +20,9 @@ from nv_tensor_ir._mlir import ir
 
 
 def _compile(source, tile_sizes=(8,)):
-    """`tile_sizes` must have the rank of the kernel's iteration space, in
-    which a dimension of length 1 does not appear."""
+    """`tile_sizes` must have the rank of the kernel's normalized iteration
+    space, in which a dimension of length 1 does not appear and dimensions that
+    are contiguous in every operand merge into one."""
     with ir.Context(), ir.Location.unknown():
         module = ir.Module.parse(source)
         return runtime.compile(
@@ -235,7 +236,7 @@ def test_check_support_exempts_singleton_dim_strides():
 # Being a singleton is a run-time fact: a dynamic extent arriving as 1 leaves
 # its stride just as unobservable.
 def test_check_support_exempts_singleton_stride_of_a_dynamic_dimension():
-    with _loaded(_add2d_graph("?x16", "[16, 1]"), tile_sizes=(1, 8)) as kernel:
+    with _loaded(_add2d_graph("?x16", "[16, 1]")) as kernel:
         # Extent 1: the stride (64,1) is unobservable.
         out = [_f32(1, 16) for _ in range(2)]
         assert kernel.check_support(_f32(1, 64)[:, :16], *out)
@@ -251,7 +252,7 @@ def test_check_support_exempts_singleton_stride_of_a_dynamic_dimension():
 # With no stride attribute the layout is the identity one. With the inner
 # dimension dynamic, the expected row stride is only known at run time.
 def test_check_support_checks_strides_of_an_identity_layout():
-    with _loaded(_add2d_graph("?x?"), tile_sizes=(1, 8)) as kernel:
+    with _loaded(_add2d_graph("?x?")) as kernel:
         assert kernel.check_support(*[_f32(3, 16) for _ in range(3)])
         # Rows 64 apart, not 16.
         out = [_f32(3, 16) for _ in range(2)]

@@ -1,8 +1,5 @@
-// RUN: tensor_ir-opt %s --pass-pipeline='builtin.module(nv_tensor_ir.graph(\
-// RUN:   materialize-default-strides, \
-// RUN:   tile-selection), \
-// RUN:   tir-bufferize, \
-// RUN:   func.func(tir-form-grid{reduction-tile-size=64}))' \
+// RUN: tensor_ir-opt %s \
+// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides),tir-bufferize,func.func(tir-normalize,tile-selection,tir-form-grid{reduction-tile-size=64}))' \
 // RUN:   --split-input-file | FileCheck %s
 
 // The column index must advance with the contraction loop, just like the load.
@@ -13,12 +10,11 @@
 // CHECK: %[[LOCAL:.*]] = nv_tensor_ir.iota dimension = 1 : tensor<4x64xsi32>
 // CHECK: %[[EXTENT:.*]] = arith.constant 64 : index
 // CHECK: %[[OFFSET:.*]] = arith.muli %[[K]], %[[EXTENT]] : index
-// CHECK: %[[ORIGIN:.*]] = arith.addi %{{.*}}, %[[OFFSET]] : index
-// CHECK: %[[CAST:.*]] = arith.index_cast %[[ORIGIN]] : index to i32
+// CHECK: %[[CAST:.*]] = arith.index_cast %[[OFFSET]] : index to i32
 // CHECK: %[[SIGNED:.*]] = builtin.unrealized_conversion_cast %[[CAST]] : i32 to si32
 // CHECK: %[[OFFSET_TILE:.*]] = nv_tensor_ir.splat %[[SIGNED]] : tensor<4x64xsi32>
-// CHECK: %[[GLOBAL:.*]] = nv_tensor_ir.add %[[LOCAL]], %[[OFFSET_TILE]]
-// CHECK: %[[FLOAT:.*]] = nv_tensor_ir.convert %[[GLOBAL]]
+// CHECK: %[[SHIFTED:.*]] = nv_tensor_ir.add %[[LOCAL]], %[[OFFSET_TILE]]
+// CHECK: %[[FLOAT:.*]] = nv_tensor_ir.convert %[[SHIFTED]]
 // CHECK: %[[PRODUCT:.*]] = nv_tensor_ir.mul %[[LOAD]], %[[FLOAT]]
 // CHECK: %[[NEXT:.*]] = nv_tensor_ir.add %[[ACC]], %[[PRODUCT]]
 // CHECK: scf.yield %[[NEXT]]
@@ -35,19 +31,18 @@ nv_tensor_ir.graph @contracting_iota(%input: tensor<4x256xf32>)
 
 // -----
 
-// Strip-mined MMA operands must advance K indices as well as load addresses.
+// MMA operand materialization advances K indices and load addresses together.
 // CHECK-LABEL: func.func @matmul_iota_dispatch
 // CHECK: %[[LOOP:.*]] = scf.for %[[K:[^ ]+]] = {{.*}} iter_args(%[[ACC:[^ ]+]] = {{.*}})
 // CHECK: %[[LHS:.*]] = nv_tensor_ir.load {{.*}} tile_indices [0, %[[K]]]
 // CHECK: %[[LOCAL:.*]] = nv_tensor_ir.iota dimension = 1 : tensor<8x64xui32>
 // CHECK: %[[EXTENT:.*]] = arith.constant 64 : index
 // CHECK: %[[OFFSET:.*]] = arith.muli %[[K]], %[[EXTENT]] : index
-// CHECK: %[[ORIGIN:.*]] = arith.addi %{{.*}}, %[[OFFSET]] : index
-// CHECK: %[[CAST:.*]] = arith.index_cast %[[ORIGIN]] : index to i32
+// CHECK: %[[CAST:.*]] = arith.index_cast %[[OFFSET]] : index to i32
 // CHECK: %[[UNSIGNED:.*]] = builtin.unrealized_conversion_cast %[[CAST]] : i32 to ui32
 // CHECK: %[[OFFSET_TILE:.*]] = nv_tensor_ir.splat %[[UNSIGNED]] : tensor<8x64xui32>
-// CHECK: %[[GLOBAL:.*]] = nv_tensor_ir.add %[[LOCAL]], %[[OFFSET_TILE]]
-// CHECK: %[[FACTOR:.*]] = nv_tensor_ir.convert %[[GLOBAL]]
+// CHECK: %[[SHIFTED:.*]] = nv_tensor_ir.add %[[LOCAL]], %[[OFFSET_TILE]]
+// CHECK: %[[FACTOR:.*]] = nv_tensor_ir.convert %[[SHIFTED]]
 // CHECK: %[[WEIGHTED:.*]] = nv_tensor_ir.mul %[[LHS]], %[[FACTOR]]
 // CHECK: %[[RHS:.*]] = nv_tensor_ir.load {{.*}} tile_indices [%[[K]], 0]
 // CHECK: %[[PARTIAL:.*]] = nv_tensor_ir.matmul(%[[WEIGHTED]], %[[RHS]]) accum(%[[ACC]]
@@ -73,7 +68,7 @@ nv_tensor_ir.graph @matmul_iota(%lhs: tensor<8x256xbf16>, %rhs: tensor<256x8xbf1
 // CHECK-NOT: arith.muli %[[K]]
 // CHECK: %[[ORIGIN:.*]] = nv_tensor_ir.splat %{{.*}} : tensor<4x64xsi32>
 // CHECK-NEXT: %[[GLOBAL:.*]] = nv_tensor_ir.add %[[LOCAL]], %[[ORIGIN]]
-// CHECK: %[[FACTOR:.*]] = nv_tensor_ir.convert %[[GLOBAL]]
+// CHECK: %[[FACTOR:.*]] = nv_tensor_ir.convert %[[SHIFTED]]
 // CHECK: %[[PRODUCT:.*]] = nv_tensor_ir.mul %[[LOAD]], %[[FACTOR]]
 // CHECK: %[[NEXT:.*]] = nv_tensor_ir.add %[[ACC]], %[[PRODUCT]]
 // CHECK: scf.yield %[[NEXT]]

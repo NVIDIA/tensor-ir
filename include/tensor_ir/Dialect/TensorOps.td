@@ -108,8 +108,7 @@ def TensorIR_ScanSliceOp : TensorIR_Op<"scan_slice",
      PredOpTrait<"one output dimension per scan_slice output",
        CPred<"::llvm::cast<ScanSliceOp>($_op).getOutputDimensions().size() + 1 == $_op.getNumResults()">>,
      DeclareOpInterfaceMethods<RegionBranchOpInterface,
-       ["getEntrySuccessorOperands", "getSuccessorInputs", "getRegionInvocationBounds"]>,
-     DeclareOpInterfaceMethods<LayoutPropInterface, ["inferResultLayout"]>]> {
+       ["getEntrySuccessorOperands", "getSuccessorInputs", "getRegionInvocationBounds"]>]> {
   let summary = "Apply a user-defined recurrence over static tensor axes";
   let description = [{
     `scan_slice` carries `inputs[0]` through a sequential loop. The remaining operands
@@ -143,19 +142,19 @@ def TensorIR_ScanSliceOp : TensorIR_Op<"scan_slice",
 
     Body constraints:
 
-    - The body supports a limited operation set: basic arithmetic, min/max, abs,
-      selected floating-point math functions, convert, reshape, broadcast, and
-      restricted reduction. Each operation retains its own element-type
-      requirements. The body cannot capture values from outside its region.
-    - Reduction supports only addition over a single innermost dimension of
-      the reduction input. The tile must cover that dimension completely;
-      cross-tile reduction is unsupported.
+    - Grid formation tiles the body backward from its results through the
+      `TileableOpInterface` of each operation, so the body supports the
+      operations that grid formation tiles elsewhere, with their own
+      element-type requirements. The body cannot capture values from outside
+      its region.
+    - Reduction reduces trailing dimensions of its input, which one tile
+      covers; cross-tile reduction is unsupported.
     - Reshape may only insert or remove dimensions of size 1. Non-unit
       dimensions must retain their sizes and order; splitting or merging them
       is unsupported.
-    - For broadcast, input dimension `i` must map to carry axis `i` or have no
-      carry-axis mapping (`-1`). An expanded dimension `i` must match carry
-      dimension `i` and use its tile size. Axis remapping is not inferred.
+    - The carry is loop-carried, so the body may only read the carry at the
+      tile of the carry that each grid tile carries. Scanned inputs may be
+      read at any tile, such as a row that broadcasts across the carry.
 
     Result and use constraints:
 
@@ -725,14 +724,9 @@ def TensorIR_ConvertOp : TensorIR_PointWiseOpUnary<"convert", [],
 def TensorIR_ReduceOp
     : TensorIR_Op<
           "reduce", [Pure, OpAsmOpInterface,
-                     DeclareOpInterfaceMethods<
-                         IterationSpaceInfoInterface,
-                         ["computeCanonicalOutputIterSpaceMap",
-                          "inferInputFromOutputIterSpaceMap",
-                          "inferOutputFromInputIterSpaceMaps"]>,
-                     DeclareOpInterfaceMethods<
-                         LayoutPropInterface, ["inferResultLayout"]>,
-    DeclareOpInterfaceMethods<IterationDomainOpInterface>]> {
+                     DeclareOpInterfaceMethods<IterationDomainOpInterface,
+                         ["buildSegments"]>,
+                     TileableOpInterface]> {
   let summary = "Reduce operator";
   let description = [{
     Reduce operation represents reducing values of a tensor in one or more dimensions.
@@ -765,13 +759,6 @@ def TensorIR_ReduceOp
         reduction_mode = <add> >
         : tensor<16x32x64xf32> -> tensor<16x1x64xf32>
     ```
-
-    Iteration-space note: reduce collapses `$dimensions` to extent 1 but
-    does NOT implement `isIterationSpaceTransition` — contraction to
-    unit is not a domain redefinition per the interface contract (see
-    `IterationSpaceInfoInterface.isIterationSpaceTransition`). A follow-on
-    `broadcast` that expands the reduced dimension back to non-unit is
-    what triggers a transition.
 
     The result either retains every reduced dimension with static extent 1 or
     drops every reduced dimension. Every non-reduced result dimension is
@@ -812,8 +799,8 @@ def TensorIR_TypedAttrArray
 
 def TensorIR_ReduceUDOp : TensorIR_Op<"reduce_ud",
   [Pure, SingleBlockImplicitTerminator<"YieldOp">, OpAsmOpInterface,
-    DeclareOpInterfaceMethods<LayoutPropInterface, ["inferResultLayout"]>,
-    DeclareOpInterfaceMethods<IterationDomainOpInterface>
+    DeclareOpInterfaceMethods<IterationDomainOpInterface, ["buildSegments"]>,
+    TileableOpInterface
   ]> {
   let summary = "Reduce operator for user defined implementation";
   let description = [{
@@ -949,7 +936,9 @@ def TensorIR_YieldOp
 }
 
 def TensorIR_ContractionOp : TensorIR_Op<"contraction", [Pure,
-    DeclareOpInterfaceMethods<IterationDomainOpInterface>]> {
+    DeclareOpInterfaceMethods<IterationDomainOpInterface,
+                              ["getAccumulators", "buildSegments"]>,
+    TileableOpInterface]> {
   let summary =
       "Tensor contraction with multiple product and reduction dimensions";
   let description = [{
@@ -1067,10 +1056,11 @@ def TensorIR_ContractionOp : TensorIR_Op<"contraction", [Pure,
 }
 
 def TensorIR_MatmulOp : TensorIR_Op<"matmul", [
-    Pure, OpAsmOpInterface, AnchorOpInterface, IterationSpaceInfoInterface,
+    Pure, OpAsmOpInterface, AnchorOpInterface,
     AllRanksMatch<["a", "b", "c"]>,
-    DeclareOpInterfaceMethods<LayoutPropInterface, ["inferResultLayout"]>,
-    DeclareOpInterfaceMethods<IterationDomainOpInterface>
+    DeclareOpInterfaceMethods<IterationDomainOpInterface,
+                              ["getAccumulators", "buildSegments"]>,
+    TileableOpInterface
   ]> {
   let summary = "Matrix multiplication";
   let description = [{
@@ -1176,14 +1166,6 @@ def TensorIR_MatmulOp : TensorIR_Op<"matmul", [
     static std::optional<SmallVector<Type>> deduceCudaTileStagedMatmulTypes(
       Type lhsType, Type rhsType);
 
-    unsigned getNumIterSpaceDims();
-
-    AffineMap computeCanonicalInputIterSpaceMap(unsigned inputIndex,
-                                                std::optional<unsigned> iterSpaceRank);
-    AffineMap computeCanonicalOutputIterSpaceMap(std::optional<unsigned> iterSpaceRank);
-
-    AffineMap inferInputFromOutputIterSpaceMap(unsigned inputIndex);
-    AffineMap inferOutputFromInputIterSpaceMaps();
   }];
 
   let assemblyFormat = [{
@@ -1259,18 +1241,9 @@ def TensorIR_AssumeShapeOp : TensorIR_Op<"assume_shape"> {
   let hasVerifier = 1;
 }
 
-/// SplatOp takes a scalar input rather than a tensor, so it overrides the
-/// IterationSpaceInfoInterface methods that assume tensor operands.
 def TensorIR_SplatOp : TensorIR_PureTensorOpBase<"splat", [
-    DynamicDimsOpInterface,
-    DeclareOpInterfaceMethods<IterationDomainOpInterface>,
-    DeclareOpInterfaceMethods<IterationSpaceInfoInterface, [
-      "getNumIterSpaceDims",
-      "computeCanonicalInputIterSpaceMap",
-      "inferInputFromOutputIterSpaceMap",
-      "inferOutputFromInputIterSpaceMaps",
-      "getInputIterSpaceMap"
-    ]>,
+    DynamicDimsOpInterface, TileableOpInterface,
+    DeclareOpInterfaceMethods<IterationDomainOpInterface, ["buildSegments"]>,
     TypesMatchWith<"input type matches data type of output",
                    "output", "input",
                    "::llvm::isa<RankedTensorType>($_self) ? "
@@ -1305,9 +1278,8 @@ def TensorIR_SplatOp : TensorIR_PureTensorOpBase<"splat", [
 
 def TensorIR_BroadcastOp : TensorIR_PureTensorOpBase<"broadcast", [
     DynamicDimsOpInterface,
-    DeclareOpInterfaceMethods<IterationDomainOpInterface>,
-    DeclareOpInterfaceMethods<LayoutPropInterface, ["inferResultLayout"]>,
-    DeclareOpInterfaceMethods<IterationSpaceInfoInterface, ["isIterationSpaceTransition"]>
+    DeclareOpInterfaceMethods<IterationDomainOpInterface, ["buildSegments"]>,
+    DeclareOpInterfaceMethods<TileableOpInterface, ["generateTile"]>
   ]> {
   let summary = "Tensor broadcast operation";
   let description = [{
@@ -1346,12 +1318,9 @@ def TensorIR_BroadcastOp : TensorIR_PureTensorOpBase<"broadcast", [
 
 def TensorIR_ConstantOp : TensorIR_Op<"constant", [
     Pure, ConstantLike, OpAsmOpInterface,
-    DeclareOpInterfaceMethods<IterationDomainOpInterface>,
-    DeclareOpInterfaceMethods<IterationSpaceInfoInterface, [
-      "getNumIterSpaceDims",
-      "computeCanonicalOutputIterSpaceMap"
-    ]>,
+    DeclareOpInterfaceMethods<IterationDomainOpInterface, ["buildSegments"]>,
     InferTypeOpAdaptor,
+    DeclareOpInterfaceMethods<TileableOpInterface, ["generateTile"]>,
   ]> {
   let summary = "tensor constant operation";
   let description = [{
@@ -1374,8 +1343,9 @@ def TensorIR_ReshapeOp : TensorIR_Op<"reshape", [
     Pure,
     OpAsmOpInterface,
     DynamicDimsOpInterface,
-    AllElementTypesMatch<["input", "output"]>,
-    DeclareOpInterfaceMethods<LayoutPropInterface, ["inferResultLayout"]>
+    DeclareOpInterfaceMethods<TileableOpInterface, ["getTileOperandMaps"]>,
+    DeclareOpInterfaceMethods<TensorViewOpInterface>,
+    AllElementTypesMatch<["input", "output"]>
   ]> {
   let summary = "Reshape a tensor to a new shape";
   let description = [{
@@ -1437,9 +1407,9 @@ def TensorIR_TransposeOp
     : TensorIR_Op<"transpose",
                   [Pure, OpAsmOpInterface, SameOperandsAndResultElementType,
                    AllRanksMatch<["input", "output"]>,
-                   DeclareOpInterfaceMethods<IterationDomainOpInterface>,
-                   DeclareOpInterfaceMethods<
-                       LayoutPropInterface, ["inferResultLayout"]>]> {
+                   DeclareOpInterfaceMethods<IterationDomainOpInterface,
+                                             ["buildSegments"]>,
+                   TileableOpInterface]> {
   let summary = "Transpose a tensor by permuting its dimensions";
   let description = [{
     The transpose operation takes a tensor and produces a new tensor with the same
@@ -1483,8 +1453,10 @@ def TensorIR_SliceOp
           "slice", [Pure, OpAsmOpInterface,
                     AllElementTypesMatch<["input", "output"]>,
                     AllRanksMatch<["input", "output"]>,
-                    DeclareOpInterfaceMethods<
-                        LayoutPropInterface, ["inferResultLayout"]>]> {
+                    DeclareOpInterfaceMethods<TileableOpInterface,
+                        ["getTileOperandMaps", "generateTile"]>,
+                    DeclareOpInterfaceMethods<TensorViewOpInterface,
+                        ["getViewWindow"]>]> {
   let summary = "Extract a slice from a tensor";
   let description = [{
     The slice operation extracts a subtensor from the input tensor using
@@ -1560,7 +1532,7 @@ def TensorIR_ConcatenateOp : TensorIR_Op<"concatenate", [
     Pure,
     OpAsmOpInterface,
     SameOperandsAndResultElementType,
-    DeclareOpInterfaceMethods<LayoutPropInterface, ["inferResultLayout"]>
+    DeclareOpInterfaceMethods<SegmentedOpInterface>
   ]> {
   let summary = "Concatenate tensors along a specified dimension";
   let description = [{
@@ -1611,8 +1583,10 @@ def TensorIR_ConcatenateOp : TensorIR_Op<"concatenate", [
 def TensorIR_IotaOp : TensorIR_Op<"iota", [
     Pure,
     DynamicDimsOpInterface,
-    DeclareOpInterfaceMethods<IterationDomainOpInterface>,
-    OpAsmOpInterface]> {
+    DeclareOpInterfaceMethods<IterationDomainOpInterface,
+                              ["getIndexedLoops", "buildSegments"]>,
+    OpAsmOpInterface,
+    DeclareOpInterfaceMethods<TileableOpInterface, ["generateTile"]>]> {
   let summary = [{
     Builds a constant literal on device, incrementing by 1 along dimension.
   }];

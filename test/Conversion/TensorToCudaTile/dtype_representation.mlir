@@ -10,10 +10,6 @@
 // RUN:   -layout-propagation-pipeline="kernel-target=sm_120 bytecode-version=13.3 tile-size=16" > /dev/null
 // RUN: tensor_ir-opt %t/layout.mlir \
 // RUN:   -layout-propagation-pipeline="kernel-target=sm_121 bytecode-version=13.3 tile-size=16" > /dev/null
-// RUN: tensor_ir-opt %t/affine.mlir -materialize-default-strides \
-// RUN:   -discover-iteration-space-info \
-// RUN:   -convert-tensor-to-cuda-tile="tile-size=16 target-bytecode-version=13.3" \
-// RUN:   | FileCheck %t/affine.mlir --check-prefix=AFFINE
 // RUN: tensor_ir-opt %t/narrow-compute.mlir \
 // RUN:   -layout-propagation-pipeline="kernel-target=sm_100f bytecode-version=13.3 tile-size=64" \
 // RUN:   > /dev/null
@@ -23,9 +19,6 @@
 // RUN: tensor_ir-opt %t/invalid.mlir \
 // RUN:   -layout-propagation-pipeline="kernel-target=sm_100f bytecode-version=13.4 tile-size=16" \
 // RUN:   -verify-diagnostics=only-expected -split-input-file
-// RUN: tensor_ir-opt %t/affine-fp4.mlir -discover-iteration-space-info \
-// RUN:   -convert-tensor-to-cuda-tile="target-bytecode-version=13.3" \
-// RUN:   | FileCheck %t/affine-fp4.mlir --check-prefix=AFFINE-FP4
 // RUN: tensor_ir-opt %t/odd-fp4.mlir \
 // RUN:   -layout-propagation-pipeline="kernel-target=sm_100f bytecode-version=13.3 tile-size=16" \
 // RUN:   > /dev/null
@@ -85,20 +78,6 @@ nv_tensor_ir.graph @fp4_compute(%input: tensor<16xf32>) -> tensor<16xf32> {
   %fp4 = convert %input : tensor<16xf32> -> tensor<16xf4E2M1FN>
   %output = convert %fp4 : tensor<16xf4E2M1FN> -> tensor<16xf32>
   results %output : tensor<16xf32>
-}
-
-//--- affine.mlir
-
-// AFFINE-LABEL: entry @lowp
-// AFFINE-SAME: tile<ptr<f8E4M3FN>>
-// AFFINE-SAME: tile<ptr<f8E5M2>>
-// AFFINE-SAME: tile<ptr<f8E8M0FNU>>
-nv_tensor_ir.graph @lowp(
-    %e4m3: tensor<16xf8E4M3FN>, %e5m2: tensor<16xf8E5M2>,
-    %e8m0: tensor<16xf8E8M0FNU>)
-    -> (tensor<16xf8E4M3FN>, tensor<16xf8E5M2>, tensor<16xf8E8M0FNU>) {
-  results %e4m3, %e5m2, %e8m0
-      : tensor<16xf8E4M3FN>, tensor<16xf8E5M2>, tensor<16xf8E8M0FNU>
 }
 
 //--- narrow-compute.mlir
@@ -293,18 +272,6 @@ nv_tensor_ir.graph @e8m0_matmul_result(
 nv_tensor_ir.graph @fp4_memory(
     %input: tensor<16xf4E2M1FN>) -> tensor<16xf4E2M1FN> {
   results %input : tensor<16xf4E2M1FN>
-}
-
-//--- affine-fp4.mlir
-
-// AFFINE-FP4-LABEL: entry @fp4_intermediate
-// AFFINE-FP4: %[[FP4:.+]] = ftof %{{.*}} : tile<16xf32> -> tile<16xf4E2M1FN>
-// AFFINE-FP4: ftof %[[FP4]] : tile<16xf4E2M1FN> -> tile<16xf32>
-nv_tensor_ir.graph @fp4_intermediate(
-    %input: tensor<16xf32>) -> tensor<16xf32> {
-  %fp4 = convert %input : tensor<16xf32> -> tensor<16xf4E2M1FN>
-  %output = convert %fp4 : tensor<16xf4E2M1FN> -> tensor<16xf32>
-  results %output : tensor<16xf32>
 }
 
 //--- odd-fp4.mlir

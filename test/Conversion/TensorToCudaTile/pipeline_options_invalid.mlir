@@ -1,6 +1,6 @@
 // RUN: not tensor_ir-opt %s -layout-propagation-pipeline="tile-size=1x8,64" 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=TILE_SIZE
-// RUN: not tensor_ir-opt %s "-layout-propagation-pipeline=tile-size=4x1024 reduction-tile-size=3" 2>&1 \
+// RUN: not tensor_ir-opt %s -layout-propagation-pipeline="reduction-tile-size=3" 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=REDUCTION_TILE_SIZE
 // RUN: not tensor_ir-opt %s -layout-propagation-pipeline='occupancy=0' 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=OCCUPANCY

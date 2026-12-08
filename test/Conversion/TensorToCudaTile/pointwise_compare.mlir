@@ -1,4 +1,3 @@
-// RUN: tensor_ir-opt -discover-iteration-space-info -convert-tensor-to-cuda-tile -split-input-file %s | FileCheck %s
 // RUN: tensor_ir-opt -layout-propagation-pipeline -split-input-file %s | FileCheck %s
 
 // Verify comparison operation lowering for F32, SI32, UI32 types.

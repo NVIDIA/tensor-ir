@@ -277,3 +277,58 @@ module {
     }
   }
 }
+
+// -----
+
+// Scalar memory accesses use one-element backend partitions, while computation
+// retains scalar tile types.
+// CHECK-LABEL: cuda_tile.module @cuda_tile_scalar_memory_module {
+//       CHECK: entry @scalar_memory(%[[INPUT:[^:]+]]: tile<ptr<f32>>, %[[OUTPUT:[^:]+]]: tile<ptr<f32>>)
+//       CHECK: %[[INPUT_VIEW:.*]] = make_tensor_view %[[INPUT]], shape = [1], strides = [1]
+//       CHECK: %[[INPUT_PARTITION:.*]] = make_partition_view %[[INPUT_VIEW]] : partition_view<tile=(1), tensor_view<1xf32, strides=[1]>>
+//       CHECK: %[[LOAD_ZERO:.*]] = constant <i32: 0> : tile<i32>
+//       CHECK: %[[LOADED:[^,]+]], %{{.*}} = load_view_tko weak %[[INPUT_PARTITION]][%[[LOAD_ZERO]]]
+//  CHECK-SAME: tile<1xf32>, token
+//       CHECK: %[[SCALAR:.*]] = reshape %[[LOADED]] : tile<1xf32> -> tile<f32>
+//       CHECK: %[[SQUARED:.*]] = mulf %[[SCALAR]], %[[SCALAR]]
+//       CHECK: %[[OUTPUT_VIEW:.*]] = make_tensor_view %[[OUTPUT]], shape = [1], strides = [1]
+//       CHECK: %[[OUTPUT_PARTITION:.*]] = make_partition_view %[[OUTPUT_VIEW]] : partition_view<tile=(1), tensor_view<1xf32, strides=[1]>>
+//       CHECK: %[[STORE_ZERO:.*]] = constant <i32: 0> : tile<i32>
+//       CHECK: %[[TILE:.*]] = reshape %[[SQUARED]] : tile<f32> -> tile<1xf32>
+//       CHECK: store_view_tko weak %[[TILE]], %[[OUTPUT_PARTITION]][%[[STORE_ZERO]]]
+module @scalar_memory_module {
+  gpu.module @kernels {
+    func.func @scalar_memory(%input: memref<f32>, %output: memref<f32>)
+        attributes {gpu.kernel} {
+      %value = nv_tensor_ir.load %input tile_indices [], alignment 4
+          : memref<f32> to tensor<f32>
+      %squared = nv_tensor_ir.mul %value, %value : tensor<f32>
+      nv_tensor_ir.store %squared, %output tile_indices [], alignment 4
+          : tensor<f32>, memref<f32>
+      return
+    }
+  }
+}
+
+// -----
+
+// Dynamic strides of boundary memrefs receive non-negativity and divisibility
+// assumptions before forming tensor views.
+// CHECK-LABEL: entry @dynamic_stride_assumptions(
+//  CHECK-SAME: %[[PTR:[^:]+]]: tile<ptr<f32>>, %[[M:[^:]+]]: tile<i32>, %[[S0:[^:]+]]: tile<i32>)
+//       CHECK: %[[BOUNDED:.*]] = assume bounded<0, ?>, %[[S0]] : tile<i32>
+//       CHECK: %[[DIV:.*]] = assume div_by<8>, %[[BOUNDED]] : tile<i32>
+//       CHECK: make_tensor_view %[[PTR]], shape = [%[[M]], 8], strides = [%[[DIV]], 1]
+module {
+  gpu.module @kernels {
+    func.func @dynamic_stride_assumptions(
+        %arg: memref<?x8xf32, strided<[?, 1]>>
+            {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?<div = 8>, 1]>})
+        attributes {gpu.kernel} {
+      %zero = arith.constant 0 : index
+      %tile = nv_tensor_ir.load %arg tile_indices [%zero, %zero], alignment 4
+          : memref<?x8xf32, strided<[?, 1]>> to tensor<1x8xf32>
+      return
+    }
+  }
+}

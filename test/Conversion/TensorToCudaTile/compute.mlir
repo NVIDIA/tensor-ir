@@ -251,3 +251,22 @@ module attributes {gpu.container_module} {
 // CHECK: constant <i32: 0> : tile<2xi32>
 // CHECK-NEXT: {{.*}}constant <i32: 0> : tile<4xi32>
 // CHECK-NEXT: return
+
+// -----
+
+module @scalar_bitwise_module {
+  gpu.module @kernels {
+  func.func @scalar_bitwise(%lhs: i32, %rhs: i32) attributes {gpu.kernel} {
+    %and = arith.andi %lhs, %rhs : i32
+    %or = arith.ori %lhs, %rhs : i32
+    %xor = arith.xori %lhs, %rhs : i32
+    return
+  }
+  }
+}
+
+// CHECK-LABEL: entry @scalar_bitwise(
+// CHECK-SAME: %[[LHS:.*]]: tile<i32>, %[[RHS:.*]]: tile<i32>)
+// CHECK: andi %[[LHS]], %[[RHS]] : tile<i32>
+// CHECK: ori %[[LHS]], %[[RHS]] : tile<i32>
+// CHECK: xori %[[LHS]], %[[RHS]] : tile<i32>

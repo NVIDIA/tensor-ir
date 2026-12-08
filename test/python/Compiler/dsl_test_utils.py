@@ -132,11 +132,9 @@ def _module_text(compiled) -> str:
 def _layout_propagation_options(tile_sizes: tuple[int, ...]) -> tir.CompileOptions:
     options = tir.CompileOptions()
     options.tile_sizes = list(tile_sizes)
-    options.codegen_strategy = tir.CodegenStrategy.LayoutPropagation
     return options
 
 
 def _layout_propagation_auto_options() -> tir.CompileOptions:
     options = tir.CompileOptions()
-    options.codegen_strategy = tir.CodegenStrategy.LayoutPropagation
     return options

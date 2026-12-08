@@ -33,6 +33,7 @@ namespace nv_tensor_ir {} // namespace nv_tensor_ir
 
 #include "tensor_ir/Dialect/TensorDialect.h.inc"
 #include "tensor_ir/Dialect/TensorIRAttrs.h"
+#include "tensor_ir/Support/TCutegen.h"
 
 #define GET_TYPEDEF_CLASSES
 #include "tensor_ir/Dialect/TensorTypes.h.inc"
@@ -78,6 +79,10 @@ FailureOr<SmallVector<int64_t>>
 getScanSliceInputAxes(ArrayRef<int64_t> carryShape,
                       ArrayRef<int64_t> sliceShape);
 
+/// The axis along which `value`, a streaming scan_slice result, stacks one
+/// slice per scan step, or std::nullopt for other values.
+std::optional<int64_t> getStreamingDimension(Value value);
+
 /// Returns true if `value` is consumed by a TensorIR graph results operation.
 bool isGraphOutput(Value value);
 
@@ -90,6 +95,31 @@ FailureOr<int64_t> mergeEqualDimensions(int64_t lhs, int64_t rhs);
 LogicalResult verifyMatmulShapes(Operation *op, RankedTensorType aType,
                                  RankedTensorType bType,
                                  RankedTensorType cType);
+
+/// One iteration domain over which
+/// `IterationDomainOpInterface::buildSegments` builds an operation.
+struct DomainSegment {
+  /// The new value of each data operand that is no accumulator, in data
+  /// operand order.
+  SmallVector<Value> operands;
+  /// The indexing map of each of `operands`, over the loops of the segment.
+  SmallVector<AffineMap> operandMaps;
+  /// The indexing map of every result, over the loops of the segment. A
+  /// constant `0` marks a unit result dimension that enumerates no loop.
+  AffineMap resultMap;
+  SmallVector<utils::IteratorType> iteratorTypes;
+  /// The extent of each loop of the segment: a constant, a value, or null for
+  /// a dynamic extent without a runtime value.
+  SmallVector<OpFoldResult> loopSizes;
+  /// The index of each loop that the operation indexes, as an affine
+  /// expression of the loops of the segment.
+  SmallVector<AffineExpr> indices;
+};
+
+/// Returns the accumulator of result `result` with only its dimensions
+/// `dims`, in that order. The other dimensions of the result are unit.
+using AccumulatorFn =
+    function_ref<FailureOr<Value>(unsigned result, ArrayRef<unsigned> dims)>;
 
 namespace detail {
 /// Verify the operand/result contract shared by DynamicDimsOpInterface ops.
@@ -111,10 +141,36 @@ SmallVector<int64_t> getStaticLoopRanges(Operation *op);
 SmallVector<OpFoldResult> getMixedResultSizes(OpBuilder &b, Operation *op,
                                               ValueRange operands,
                                               unsigned resultNumber);
+
+/// The tile operand maps of an elementwise operation or of an
+/// IterationDomainOpInterface operation.
+FailureOr<SmallVector<AffineMap>> getDefaultTileOperandMaps(Operation *op);
+
+/// The tile operand map of a reshape-like operation that only inserts or
+/// removes unit dimensions.
+FailureOr<SmallVector<AffineMap>>
+getUnitReshapeTileOperandMaps(MLIRContext *context,
+                              ArrayRef<int64_t> inputShape,
+                              ArrayRef<int64_t> outputShape);
+
+/// Clones `op` with results of tile shape `shape`. `operands` holds, per
+/// operand of `op`, its tile or scalar value, or null for a dynamic result
+/// extent, which the clone drops.
+FailureOr<SmallVector<Value>> cloneOverTiles(Operation *op, OpBuilder &builder,
+                                             ArrayRef<Value> operands,
+                                             ArrayRef<int64_t> shape);
+
+/// Clones `op` over the operands of its single segment, whose maps are the
+/// identity.
+FailureOr<SmallVector<Value>> clonePointwise(Operation *op, OpBuilder &builder,
+                                             ArrayRef<DomainSegment> segments);
 } // namespace detail
 
 /// Converts the dimensions of `tensorType` to a flat tcutegen shape.
 tcutegen::Shape getShapeRef(RankedTensorType tensorType);
+
+/// Registers external TensorIR operation interface models on upstream dialects.
+void registerTensorIRExternalModels(DialectRegistry &registry);
 
 /// Extracts TensorIR-specific information about a ModuleOp. This is
 /// an interface to access the typed information that is stored

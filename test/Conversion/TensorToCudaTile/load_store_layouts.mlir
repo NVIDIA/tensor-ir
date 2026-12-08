@@ -1,8 +1,8 @@
 // RUN: tensor_ir-opt -layout-propagation-pipeline -split-input-file %s | FileCheck %s
 
 // ============================================================================
-// Load emission tests for graphs with diamond patterns, where a single input
-// is read with different layouts.
+// Load emission tests for diamond graphs combine tiles at transposed global
+// coordinates with explicit tile permutations.
 // ============================================================================
 
 // CHECK-LABEL: entry @loads_unary_elementwise
@@ -14,11 +14,10 @@
 // CHECK: %[[PVIEW1:.+]] = make_partition_view %[[VIEW1]] : partition_view<tile=(16x16), tensor_view<32x32xf32, strides=[32,1]>>
 // CHECK: %[[TILE1:.+]], %{{.+}} = load_view_tko weak %[[PVIEW1]][%[[ROW]], %[[COL]]] {{.+}} tile<16x16xf32>, token
 // CHECK: %[[NEG1:.+]] = negf %[[TILE1]]
-// CHECK: %[[VIEW2:.+]] = make_tensor_view %[[INPTR]], shape = [32, 32], strides = [1, 32]
-// CHECK: %[[PVIEW2:.+]] = make_partition_view %[[VIEW2]] : partition_view<tile=(16x16), tensor_view<32x32xf32, strides=[1,32]>>
-// CHECK: %[[TILE2:.+]], %{{.+}} = load_view_tko weak %[[PVIEW2]][%[[ROW]], %[[COL]]] {{.+}} tile<16x16xf32>, token
+// CHECK: %[[TILE2:.+]], %{{.+}} = load_view_tko weak %[[PVIEW1]][%[[COL]], %[[ROW]]] {{.+}} tile<16x16xf32>, token
 // CHECK: %[[NEG2:.+]] = negf %[[TILE2]]
-// CHECK: %[[SUM:.+]] = addf %[[NEG1]], %[[NEG2]] : tile<16x16xf32>
+// CHECK: %[[TRANS:.+]] = permute %[[NEG2]] [1, 0] : tile<16x16xf32> -> tile<16x16xf32>
+// CHECK: %[[SUM:.+]] = addf %[[NEG1]], %[[TRANS]] : tile<16x16xf32>
 // CHECK: %[[OUTVIEW:.+]] = make_tensor_view %[[OUTPTR]], shape = [32, 32], strides = [32, 1]
 // CHECK: %[[OUTPVIEW:.+]] = make_partition_view %[[OUTVIEW]] : partition_view<tile=(16x16), tensor_view<32x32xf32, strides=[32,1]>>
 // CHECK: store_view_tko weak %[[SUM]], %[[OUTPVIEW]][%[[ROW]], %[[COL]]]
@@ -48,14 +47,11 @@ module {
 // CHECK: %[[PVIEW11:.+]] = make_partition_view %[[TVIEW11]] : partition_view<tile=(16x16), tensor_view<32x32xf32, strides=[32,1]>>
 // CHECK: %[[ARG1_TILE1:.+]], %{{.+}} = load_view_tko weak %[[PVIEW11]][%[[ROW]], %[[COL]]] {{.+}} tile<16x16xf32>, token
 // CHECK: %[[MUL1:.+]] = mulf %[[ARG0_TILE1]], %[[ARG1_TILE1]] : tile<16x16xf32>
-// CHECK: %[[TVIEW02:.+]] = make_tensor_view %[[IN0_PTR]], shape = [32, 32], strides = [1, 32]
-// CHECK: %[[PVIEW02:.+]] = make_partition_view %[[TVIEW02]] : partition_view<tile=(16x16), tensor_view<32x32xf32, strides=[1,32]>>
-// CHECK: %[[ARG0_TILE2:.+]], %{{.+}} = load_view_tko weak %[[PVIEW02]][%[[ROW]], %[[COL]]] {{.+}} tile<16x16xf32>, token
-// CHECK: %[[TVIEW12:.+]] = make_tensor_view %[[IN1_PTR]], shape = [32, 32], strides = [1, 32]
-// CHECK: %[[PVIEW12:.+]] = make_partition_view %[[TVIEW12]] : partition_view<tile=(16x16), tensor_view<32x32xf32, strides=[1,32]>>
-// CHECK: %[[ARG1_TILE2:.+]], %{{.+}} = load_view_tko weak %[[PVIEW12]][%[[ROW]], %[[COL]]] {{.+}} tile<16x16xf32>, token
+// CHECK: %[[ARG0_TILE2:.+]], %{{.+}} = load_view_tko weak %[[PVIEW01]][%[[COL]], %[[ROW]]] {{.+}} tile<16x16xf32>, token
+// CHECK: %[[ARG1_TILE2:.+]], %{{.+}} = load_view_tko weak %[[PVIEW11]][%[[COL]], %[[ROW]]] {{.+}} tile<16x16xf32>, token
 // CHECK: %[[MUL2:.+]] = mulf %[[ARG0_TILE2]], %[[ARG1_TILE2]] : tile<16x16xf32>
-// CHECK: %[[SUM:.+]] = addf %[[MUL1]], %[[MUL2]] : tile<16x16xf32>
+// CHECK: %[[TRANS:.+]] = permute %[[MUL2]] [1, 0] : tile<16x16xf32> -> tile<16x16xf32>
+// CHECK: %[[SUM:.+]] = addf %[[MUL1]], %[[TRANS]] : tile<16x16xf32>
 // CHECK: %[[TVIEW_OUT:.+]] = make_tensor_view %[[OUT_PTR]], shape = [32, 32], strides = [32, 1]
 // CHECK: %[[PVIEW_OUT:.+]] = make_partition_view %[[TVIEW_OUT]] : partition_view<tile=(16x16), tensor_view<32x32xf32, strides=[32,1]>>
 // CHECK: store_view_tko weak %[[SUM]], %[[PVIEW_OUT]][%[[ROW]], %[[COL]]]
@@ -83,11 +79,10 @@ module {
 // CHECK: %[[PVIEW1:.+]] = make_partition_view %[[TVIEW1]] : partition_view<tile=(16x16), tensor_view<32x32xf32, strides=[32,1]>>
 // CHECK: %[[TILE1:.+]], %{{.+}} = load_view_tko weak %[[PVIEW1]][%[[ROW]], %[[COL]]] {{.+}} tile<16x16xf32>, token
 // CHECK: %[[MUL1:.+]] = mulf %[[TILE1]], %[[TILE1]] : tile<16x16xf32>
-// CHECK: %[[TVIEW2:.+]] = make_tensor_view %[[IN_PTR]], shape = [32, 32], strides = [1, 32]
-// CHECK: %[[PVIEW2:.+]] = make_partition_view %[[TVIEW2]] : partition_view<tile=(16x16), tensor_view<32x32xf32, strides=[1,32]>>
-// CHECK: %[[TILE2:.+]], %{{.+}} = load_view_tko weak %[[PVIEW2]][%[[ROW]], %[[COL]]] {{.+}} tile<16x16xf32>, token
+// CHECK: %[[TILE2:.+]], %{{.+}} = load_view_tko weak %[[PVIEW1]][%[[COL]], %[[ROW]]] {{.+}} tile<16x16xf32>, token
 // CHECK: %[[MUL2:.+]] = mulf %[[TILE2]], %[[TILE2]] : tile<16x16xf32>
-// CHECK: %[[SUM:.+]] = addf %[[MUL1]], %[[MUL2]] : tile<16x16xf32>
+// CHECK: %[[TRANS:.+]] = permute %[[MUL2]] [1, 0] : tile<16x16xf32> -> tile<16x16xf32>
+// CHECK: %[[SUM:.+]] = addf %[[MUL1]], %[[TRANS]] : tile<16x16xf32>
 // CHECK: %[[TVIEW_OUT:.+]] = make_tensor_view %[[OUT_PTR]], shape = [32, 32], strides = [32, 1]
 // CHECK: %[[PVIEW_OUT:.+]] = make_partition_view %[[TVIEW_OUT]] : partition_view<tile=(16x16), tensor_view<32x32xf32, strides=[32,1]>>
 // CHECK: store_view_tko weak %[[SUM]], %[[PVIEW_OUT]][%[[ROW]], %[[COL]]]
@@ -115,12 +110,11 @@ module {
 // CHECK: %[[TILE1:.+]], %{{.+}} = load_view_tko weak %[[PVIEW1]][%[[ROW]], %[[COL]]] {{.+}} tile<16x16xf32>, token
 // CHECK: %[[ABS1:.+]] = absf %[[TILE1]]
 // CHECK: %[[MUL1:.+]] = mulf %[[TILE1]], %[[ABS1]] : tile<16x16xf32>
-// CHECK: %[[TVIEW2:.+]] = make_tensor_view %[[IN_PTR]], shape = [32, 32], strides = [1, 32]
-// CHECK: %[[PVIEW2:.+]] = make_partition_view %[[TVIEW2]] : partition_view<tile=(16x16), tensor_view<32x32xf32, strides=[1,32]>>
-// CHECK: %[[TILE2:.+]], %{{.+}} = load_view_tko weak %[[PVIEW2]][%[[ROW]], %[[COL]]] {{.+}} tile<16x16xf32>, token
+// CHECK: %[[TILE2:.+]], %{{.+}} = load_view_tko weak %[[PVIEW1]][%[[COL]], %[[ROW]]] {{.+}} tile<16x16xf32>, token
 // CHECK: %[[ABS2:.+]] = absf %[[TILE2]]
 // CHECK: %[[MUL2:.+]] = mulf %[[TILE2]], %[[ABS2]] : tile<16x16xf32>
-// CHECK: %[[SUM:.+]] = addf %[[MUL1]], %[[MUL2]] : tile<16x16xf32>
+// CHECK: %[[TRANS:.+]] = permute %[[MUL2]] [1, 0] : tile<16x16xf32> -> tile<16x16xf32>
+// CHECK: %[[SUM:.+]] = addf %[[MUL1]], %[[TRANS]] : tile<16x16xf32>
 // CHECK: %[[TVIEW_OUT:.+]] = make_tensor_view %[[OUT_PTR]], shape = [32, 32], strides = [32, 1]
 // CHECK: %[[PVIEW_OUT:.+]] = make_partition_view %[[TVIEW_OUT]] : partition_view<tile=(16x16), tensor_view<32x32xf32, strides=[32,1]>>
 // CHECK: store_view_tko weak %[[SUM]], %[[PVIEW_OUT]][%[[ROW]], %[[COL]]]
@@ -149,12 +143,11 @@ module {
 // CHECK: %[[TILE1:.+]], %{{.+}} = load_view_tko weak %[[PVIEW1]][%[[ROW]], %[[COL]]] {{.+}} tile<16x16xf32>, token
 // CHECK: %[[ABS1:.+]] = absf %[[TILE1]]
 // CHECK: %[[MUL1:.+]] = mulf %[[ABS1]], %[[TILE1]] : tile<16x16xf32>
-// CHECK: %[[TVIEW2:.+]] = make_tensor_view %[[IN_PTR]], shape = [32, 32], strides = [1, 32]
-// CHECK: %[[PVIEW2:.+]] = make_partition_view %[[TVIEW2]] : partition_view<tile=(16x16), tensor_view<32x32xf32, strides=[1,32]>>
-// CHECK: %[[TILE2:.+]], %{{.+}} = load_view_tko weak %[[PVIEW2]][%[[ROW]], %[[COL]]] {{.+}} tile<16x16xf32>, token
+// CHECK: %[[TILE2:.+]], %{{.+}} = load_view_tko weak %[[PVIEW1]][%[[COL]], %[[ROW]]] {{.+}} tile<16x16xf32>, token
 // CHECK: %[[ABS2:.+]] = absf %[[TILE2]]
 // CHECK: %[[MUL2:.+]] = mulf %[[ABS2]], %[[TILE2]] : tile<16x16xf32>
-// CHECK: %[[SUM:.+]] = addf %[[MUL1]], %[[MUL2]] : tile<16x16xf32>
+// CHECK: %[[TRANS:.+]] = permute %[[MUL2]] [1, 0] : tile<16x16xf32> -> tile<16x16xf32>
+// CHECK: %[[SUM:.+]] = addf %[[MUL1]], %[[TRANS]] : tile<16x16xf32>
 // CHECK: %[[TVIEW_OUT:.+]] = make_tensor_view %[[OUT_PTR]], shape = [32, 32], strides = [32, 1]
 // CHECK: %[[PVIEW_OUT:.+]] = make_partition_view %[[TVIEW_OUT]] : partition_view<tile=(16x16), tensor_view<32x32xf32, strides=[32,1]>>
 // CHECK: store_view_tko weak %[[SUM]], %[[PVIEW_OUT]][%[[ROW]], %[[COL]]]
@@ -188,17 +181,12 @@ module {
 // CHECK: %[[PVIEW21:.+]] = make_partition_view %[[TVIEW21]] : partition_view<tile=(16x16), tensor_view<32x32xf32, strides=[32,1]>>
 // CHECK: %[[ARG2_TILE1:.+]], %{{.+}} = load_view_tko weak %[[PVIEW21]][%[[ROW]], %[[COL]]] {{.+}} tile<16x16xf32>, token
 // CHECK: %[[SELECT1:.+]] = select %[[ARG0_TILE1]], %[[ARG1_TILE1]], %[[ARG2_TILE1]]
-// CHECK: %[[TVIEW02:.+]] = make_tensor_view %[[IN0_PTR]], shape = [32, 32], strides = [1, 32]
-// CHECK: %[[PVIEW02:.+]] = make_partition_view %[[TVIEW02]] : partition_view<tile=(16x16), tensor_view<32x32xi1, strides=[1,32]>>
-// CHECK: %[[ARG0_TILE2:.+]], %{{.+}} = load_view_tko weak %[[PVIEW02]][%[[ROW]], %[[COL]]] {{.+}} tile<16x16xi1>, token
-// CHECK: %[[TVIEW12:.+]] = make_tensor_view %[[IN1_PTR]], shape = [32, 32], strides = [1, 32]
-// CHECK: %[[PVIEW12:.+]] = make_partition_view %[[TVIEW12]] : partition_view<tile=(16x16), tensor_view<32x32xf32, strides=[1,32]>>
-// CHECK: %[[ARG1_TILE2:.+]], %{{.+}} = load_view_tko weak %[[PVIEW12]][%[[ROW]], %[[COL]]] {{.+}} tile<16x16xf32>, token
-// CHECK: %[[TVIEW22:.+]] = make_tensor_view %[[IN2_PTR]], shape = [32, 32], strides = [1, 32]
-// CHECK: %[[PVIEW22:.+]] = make_partition_view %[[TVIEW22]] : partition_view<tile=(16x16), tensor_view<32x32xf32, strides=[1,32]>>
-// CHECK: %[[ARG2_TILE2:.+]], %{{.+}} = load_view_tko weak %[[PVIEW22]][%[[ROW]], %[[COL]]] {{.+}} tile<16x16xf32>, token
+// CHECK: %[[ARG0_TILE2:.+]], %{{.+}} = load_view_tko weak %[[PVIEW01]][%[[COL]], %[[ROW]]] {{.+}} tile<16x16xi1>, token
+// CHECK: %[[ARG1_TILE2:.+]], %{{.+}} = load_view_tko weak %[[PVIEW11]][%[[COL]], %[[ROW]]] {{.+}} tile<16x16xf32>, token
+// CHECK: %[[ARG2_TILE2:.+]], %{{.+}} = load_view_tko weak %[[PVIEW21]][%[[COL]], %[[ROW]]] {{.+}} tile<16x16xf32>, token
 // CHECK: %[[SELECT2:.+]] = select %[[ARG0_TILE2]], %[[ARG1_TILE2]], %[[ARG2_TILE2]]
-// CHECK: %[[SUM:.+]] = addf %[[SELECT1]], %[[SELECT2]] : tile<16x16xf32>
+// CHECK: %[[TRANS:.+]] = permute %[[SELECT2]] [1, 0] : tile<16x16xf32> -> tile<16x16xf32>
+// CHECK: %[[SUM:.+]] = addf %[[SELECT1]], %[[TRANS]] : tile<16x16xf32>
 // CHECK: %[[TVIEW_OUT:.+]] = make_tensor_view %[[OUT_PTR]], shape = [32, 32], strides = [32, 1]
 // CHECK: %[[PVIEW_OUT:.+]] = make_partition_view %[[TVIEW_OUT]] : partition_view<tile=(16x16), tensor_view<32x32xf32, strides=[32,1]>>
 // CHECK: store_view_tko weak %[[SUM]], %[[PVIEW_OUT]][%[[ROW]], %[[COL]]]
@@ -250,11 +238,10 @@ module {
 // CHECK: %[[PVIEW1:.+]] = make_partition_view %[[TVIEW1]] : partition_view<tile=(16x16), tensor_view<32x32xf16, strides=[32,1]>>
 // CHECK: %[[TILE1:.+]], %{{.+}} = load_view_tko weak %[[PVIEW1]][%[[ROW]], %[[COL]]] {{.+}} tile<16x16xf16>, token
 // CHECK: %[[CONVERT1:.+]] = ftof %[[TILE1]]
-// CHECK: %[[TVIEW2:.+]] = make_tensor_view %[[IN_PTR]], shape = [32, 32], strides = [1, 32]
-// CHECK: %[[PVIEW2:.+]] = make_partition_view %[[TVIEW2]] : partition_view<tile=(16x16), tensor_view<32x32xf16, strides=[1,32]>>
-// CHECK: %[[TILE2:.+]], %{{.+}} = load_view_tko weak %[[PVIEW2]][%[[ROW]], %[[COL]]] {{.+}} tile<16x16xf16>, token
+// CHECK: %[[TILE2:.+]], %{{.+}} = load_view_tko weak %[[PVIEW1]][%[[COL]], %[[ROW]]] {{.+}} tile<16x16xf16>, token
 // CHECK: %[[CONVERT2:.+]] = ftof %[[TILE2]]
-// CHECK: %[[SUM:.+]] = addf %[[CONVERT1]], %[[CONVERT2]] : tile<16x16xf32>
+// CHECK: %[[TRANS:.+]] = permute %[[CONVERT2]] [1, 0] : tile<16x16xf32> -> tile<16x16xf32>
+// CHECK: %[[SUM:.+]] = addf %[[CONVERT1]], %[[TRANS]] : tile<16x16xf32>
 // CHECK: %[[TVIEW_OUT:.+]] = make_tensor_view %[[OUT_PTR]], shape = [32, 32], strides = [32, 1]
 // CHECK: %[[PVIEW_OUT:.+]] = make_partition_view %[[TVIEW_OUT]] : partition_view<tile=(16x16), tensor_view<32x32xf32, strides=[32,1]>>
 // CHECK: store_view_tko weak %[[SUM]], %[[PVIEW_OUT]][%[[ROW]], %[[COL]]]
@@ -284,14 +271,11 @@ module {
 // CHECK: %[[PVIEW11:.+]] = make_partition_view %[[TVIEW11]] : partition_view<tile=(16x16), tensor_view<32x32xf32, strides=[32,1]>>
 // CHECK: %[[ARG1_TILE1:.+]], %{{.+}} = load_view_tko weak %[[PVIEW11]][%[[ROW]], %[[COL]]] {{.+}} tile<16x16xf32>, token
 // CHECK: %[[COMPARE1:.+]] = cmpf less_than unordered %[[ARG0_TILE1]], %[[ARG1_TILE1]]
-// CHECK: %[[TVIEW02:.+]] = make_tensor_view %[[IN0_PTR]], shape = [32, 32], strides = [1, 32]
-// CHECK: %[[PVIEW02:.+]] = make_partition_view %[[TVIEW02]] : partition_view<tile=(16x16), tensor_view<32x32xf32, strides=[1,32]>>
-// CHECK: %[[ARG0_TILE2:.+]], %{{.+}} = load_view_tko weak %[[PVIEW02]][%[[ROW]], %[[COL]]] {{.+}} tile<16x16xf32>, token
-// CHECK: %[[TVIEW12:.+]] = make_tensor_view %[[IN1_PTR]], shape = [32, 32], strides = [1, 32]
-// CHECK: %[[PVIEW12:.+]] = make_partition_view %[[TVIEW12]] : partition_view<tile=(16x16), tensor_view<32x32xf32, strides=[1,32]>>
-// CHECK: %[[ARG1_TILE2:.+]], %{{.+}} = load_view_tko weak %[[PVIEW12]][%[[ROW]], %[[COL]]] {{.+}} tile<16x16xf32>, token
+// CHECK: %[[ARG0_TILE2:.+]], %{{.+}} = load_view_tko weak %[[PVIEW01]][%[[COL]], %[[ROW]]] {{.+}} tile<16x16xf32>, token
+// CHECK: %[[ARG1_TILE2:.+]], %{{.+}} = load_view_tko weak %[[PVIEW11]][%[[COL]], %[[ROW]]] {{.+}} tile<16x16xf32>, token
 // CHECK: %[[COMPARE2:.+]] = cmpf less_than unordered %[[ARG0_TILE2]], %[[ARG1_TILE2]]
-// CHECK: %[[BOTH:.+]] = andi %[[COMPARE1]], %[[COMPARE2]] : tile<16x16xi1>
+// CHECK: %[[TRANS:.+]] = permute %[[COMPARE2]] [1, 0] : tile<16x16xi1> -> tile<16x16xi1>
+// CHECK: %[[BOTH:.+]] = andi %[[COMPARE1]], %[[TRANS]] : tile<16x16xi1>
 // CHECK: %[[TVIEW_OUT:.+]] = make_tensor_view %[[OUT_PTR]], shape = [32, 32], strides = [32, 1]
 // CHECK: %[[PVIEW_OUT:.+]] = make_partition_view %[[TVIEW_OUT]] : partition_view<tile=(16x16), tensor_view<32x32xi1, strides=[32,1]>>
 // CHECK: store_view_tko weak %[[BOTH]], %[[PVIEW_OUT]][%[[ROW]], %[[COL]]]
@@ -342,7 +326,6 @@ module {
 }
 
 // -----
-
 
 // CHECK-LABEL: entry @store_output_rank_decrease
 // CHECK-SAME: (%[[IN_PTR:.+]]: tile<ptr<f32>>, %[[OUT_PTR:.+]]: tile<ptr<f32>>)

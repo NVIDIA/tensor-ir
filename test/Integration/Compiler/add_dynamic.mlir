@@ -10,6 +10,11 @@ module {
     %a: tensor<?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>},
     %b: tensor<?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>}
   ) -> (tensor<?x?xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [?, 1]>}) {
+    %b_rows = dim %b dimension = 0 : tensor<?x?xf32>
+    %cols = dim %b dimension = 1 : tensor<?x?xf32>
+    %one = arith.constant 1 : index
+    %rows = arith.muli %b_rows, %one : index
+    assume_shape %a, [%rows, %cols] : tensor<?x?xf32>
     %add = add %a, %b : tensor<?x?xf32>
     results %add : tensor<?x?xf32>
   }

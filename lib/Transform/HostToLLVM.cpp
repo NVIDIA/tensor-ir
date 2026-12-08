@@ -171,7 +171,7 @@ private:
         continue;
       }
       Value stride = descriptor.stride(b, loc, idx);
-      checkRange(b, loc, stride, INT32_MIN, INT32_MAX, -2);
+      checkRange(b, loc, stride, 0, INT32_MAX, -2);
       Value narrow = LLVM::TruncOp::create(b, loc, b.getI32Type(), stride);
       appendValue(narrow);
     }

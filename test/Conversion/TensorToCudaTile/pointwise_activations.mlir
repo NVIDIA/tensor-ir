@@ -1,4 +1,3 @@
-// RUN: tensor_ir-opt -tir-expand-ops -discover-iteration-space-info -convert-tensor-to-cuda-tile -split-input-file %s | FileCheck %s --check-prefixes=CHECK,AFFINE
 // RUN: tensor_ir-opt -layout-propagation-pipeline -split-input-file %s | FileCheck %s --check-prefixes=CHECK,LAYOUT
 
 // Verify lowering of activation functions for a floating point type (F32).
@@ -111,8 +110,6 @@ nv_tensor_ir.graph @erf_f32(%arg0: tensor<32x64xf32>) -> (tensor<32x64xf32>) {
 // CHECK: %[[ERF:.*]] = select %[[IS_NONNEG]], %[[POS]], %[[NEG_POS]] : {{.*}}, [[TILE]]
 // Only the erf value's data flow is relevant for the final add.
 // CHECK-DAG: %[[ADD:.*]] = addf %[[ERF]], {{.*}} : [[TILE]]
-// AFFINE-DAG: %[[HALF:.*]] = constant <f32: 5.000000e-01> : [[TILE]]
-// AFFINE-DAG: %[[XHALF:.*]] = mulf %[[ARG0]], %[[HALF]] : [[TILE]]
 // CHECK: %[[RESULT:.*]] = mulf %[[XHALF]], %[[ADD]] : [[TILE]]
 // CHECK: store_view_tko weak %[[RESULT]]
 nv_tensor_ir.graph @gelu_fwd_f32(%arg0: tensor<32x64xf32>) -> (tensor<32x64xf32>) {
@@ -132,7 +129,6 @@ nv_tensor_ir.graph @gelu_fwd_f32(%arg0: tensor<32x64xf32>) -> (tensor<32x64xf32>
 //   CHECK-DAG:   %[[XSQR:.*]] = mulf %[[ARG0]], %[[ARG0]] : [[TILE]]
 //   CHECK-DAG:   %[[XCUBE:.*]] = mulf %[[XSQR]], %[[ARG0]] : [[TILE]]
 //   CHECK-DAG:   %[[MUL1:.*]] = mulf %[[XCUBE]], %[[CST2]] : [[TILE]]
-//  AFFINE-DAG:   %[[ADD1:.*]] = addf %[[ARG0]], %[[MUL1]] : [[TILE]]
 //  LAYOUT-DAG:   %[[ADD1:.*]] = addf %[[MUL1]], %[[ARG0]] : [[TILE]]
 //   CHECK-DAG:   %[[MUL2:.*]] = mulf %[[ADD1]], %[[CST1]] : [[TILE]]
 //   CHECK-DAG:   %[[TANH:.*]] = tanh %[[MUL2]] : [[TILE]]

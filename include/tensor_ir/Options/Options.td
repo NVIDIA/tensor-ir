@@ -21,13 +21,6 @@ def DeviceTargetOptions : ComponentOptions<"DeviceTarget"> {
   ];
 }
 
-def CudaTileCodegenStrategyOpt
-    : EnumOption<"codegenStrategy", "codegen-strategy",
-                 CudaTileCodegenStrategyEnum, "LayoutPropagation",
-                 "TensorIR-to-CUDA-Tile lowering strategy"> {
-  let capiType = "MlirTensorIRCudaTileCodegenStrategy";
-}
-
 def CudaTileArtifactKindOpt
     : EnumOption<"artifactKind", "artifact-kind", ArtifactKindEnum, "TileIR",
                  "CUDA Tile device artifact">;
@@ -60,7 +53,7 @@ def CodegenOptions : ComponentOptions<"Codegen"> {
       Option<"ctaCount", "cta-count", "int32_t", "1",
               "Number of cooperative thread arrays", 1, [RangeTrait<1, 8>]>,
       TileShapeOption<"tileSize", "tile-size", "int32_t",
-                       "Per-dimension kernel tile sizes ('x' or ',' separated)">,
+                       "Tile extents concatenated in normalized computation-region order ('x' or ',' separated)">,
       StringOption<"cudaToolkitPath", "cuda-toolkit-path",
                "Path to the CUDA toolkit root (replaces the CUDA_ROOT env "
                "variable for compilation)">,
@@ -101,7 +94,7 @@ def CudaTileOptions : ComponentOptions<"CudaTile"> {
               "Make each layout-propagation kernel take exactly its "
               "entrypoint's arguments, in order, so it can be launched "
               "without the native host code">,
-       CudaTileCodegenStrategyOpt, CudaTileArtifactKindOpt, PersistenceModeOpt];
+       CudaTileArtifactKindOpt, PersistenceModeOpt];
 }
 
 def CompilerDebugOptions : ComponentOptions<"CompilerDebug"> {
@@ -145,6 +138,8 @@ def OptimizationRemarkOptions : ComponentOptions<"OptimizationRemark"> {
 
 def LayoutPropagationPipelineOptions : PipelineOptions<[
     PipelineOption<DeviceTargetOptions, "kernelTarget", "\"sm_100f\"">,
+    PipelineOption<CodegenOptions, "ctaCount">,
+    PipelineOption<CudaTileOptions, "warpCount">,
     PipelineOption<CodegenOptions, "tileSize">,
     PipelineOption<CudaTileOptions, "bytecodeVersion">,
     PipelineOption<CudaTileOptions, "reductionTileSize">,
@@ -154,7 +149,6 @@ def LayoutPropagationPipelineOptions : PipelineOptions<[
 ]>;
 
 /// The Python `CompileOptions` properties and the enums they take.
-def : PythonEnum<CudaTileCodegenStrategyEnum, "CodegenStrategy">;
 def : PythonEnum<ArtifactKindEnum, "CudaTileArtifactKind">;
 def : PythonEnum<RemarkCategoryEnum, "RemarkCategory", /*upperCase=*/1>;
 def : PythonEnum<AutoGdcInsertionEnum, "AutoGdcInsertion", /*upperCase=*/1>;
@@ -173,7 +167,6 @@ def : PythonOption<CudaTileOptions, "maxTileCandidates">;
 def : PythonOption<CudaTileOptions, "occupancy">;
 def : PythonOption<CudaTileOptions, "smCount">;
 def : PythonOption<CudaTileOptions, "autoGdcInsertion">;
-def : PythonOption<CudaTileOptions, "codegenStrategy">;
 def : PythonOption<CudaTileOptions, "artifactKind">;
 def : PythonOption<CudaTileOptions, "persistenceMode">;
 def : PythonOption<CompilerDebugOptions, "printIRAfterAll">;

@@ -196,16 +196,24 @@ TEST_F(SymbolicLayoutTest, SliceScalesStridesAndAccumulatesTheOffset) {
   auto layout = SymbolicLayout::getCompact(context, shape({16}));
   ASSERT_TRUE(layout.ok()) << layout.status().message();
   PolyExpr offset = c(0);
-  auto sliced = layout->slice({4}, {12}, {1}, offset);
+  auto sliced = layout->slice({c(4)}, {12}, {1}, offset);
   ASSERT_TRUE(sliced.ok()) << sliced.status().message();
   EXPECT_EQ(sliced->toString(), "(8):(1)");
   EXPECT_EQ(offset.getConstantValue(), 4);
 
   offset = c(0);
-  auto sliced2 = layout->slice({0}, {16}, {2}, offset);
+  auto sliced2 = layout->slice({c(0)}, {16}, {2}, offset);
   ASSERT_TRUE(sliced2.ok()) << sliced2.status().message();
   EXPECT_EQ(sliced2->toString(), "(8):(2)");
   EXPECT_EQ(offset.getConstantValue(), 0);
+
+  // A runtime start counts the limit from zero and shifts the offset by
+  // `start * stride`.
+  offset = c(3);
+  auto sliced3 = layout->slice({s(1)}, {8}, {2}, offset);
+  ASSERT_TRUE(sliced3.ok()) << sliced3.status().message();
+  EXPECT_EQ(sliced3->toString(), "(4):(2)");
+  EXPECT_EQ(offset, s(1) + c(3));
 }
 
 TEST_F(SymbolicLayoutTest, SliceOfADynamicExtentIsStatic) {
@@ -213,7 +221,7 @@ TEST_F(SymbolicLayoutTest, SliceOfADynamicExtentIsStatic) {
   auto layout = SymbolicLayout::get(context, {s(0)}, {c(1)});
   ASSERT_TRUE(layout.ok()) << layout.status().message();
   PolyExpr offset = c(0);
-  auto sliced = layout->slice({2}, {10}, {1}, offset);
+  auto sliced = layout->slice({c(2)}, {10}, {1}, offset);
   ASSERT_TRUE(sliced.ok()) << sliced.status().message();
   EXPECT_EQ(sliced->getDim(0).getSize().getConstantValue(), 8);
 }
@@ -316,7 +324,7 @@ TEST_F(SymbolicLayoutTest, RejectsNullAndForeignExpressions) {
   EXPECT_FALSE(layout->broadcastTo({foreign}).ok());
   EXPECT_FALSE(getCommonIterationSpace(context, {foreign}, {foreign}));
   PolyExpr offset = foreign;
-  EXPECT_FALSE(layout->slice({0}, {1}, {1}, offset).ok());
+  EXPECT_FALSE(layout->slice({c(0)}, {1}, {1}, offset).ok());
   EXPECT_EQ(offset, foreign);
   EXPECT_FALSE(layout->compose({nullptr}).ok());
 }
@@ -345,7 +353,7 @@ TEST_F(SymbolicLayoutTest, FailuresPreserveLayoutAndSliceOffset) {
   ASSERT_TRUE(layout.ok()) << layout.status().message();
   PolyExpr offset = c(7);
   // The first axis contributes an offset before the second axis fails.
-  auto sliced = layout->slice({1, 0}, {3, 9}, {1, 1}, offset);
+  auto sliced = layout->slice({c(1), c(0)}, {3, 9}, {1, 1}, offset);
   ASSERT_FALSE(sliced.ok());
   EXPECT_EQ(sliced.status().code(), StatusCode::kInvalidArgument);
   EXPECT_EQ(offset, c(7));
@@ -373,7 +381,7 @@ TEST_F(SymbolicLayoutTest, PreservesArbitraryPrecisionConstants) {
   EXPECT_FALSE(delinearize(0, {extent}));
   PolyExpr offset = c(0);
   auto subset = layout->take(1, 2);
-  auto sliced = subset.slice({1}, {5}, {2}, offset);
+  auto sliced = subset.slice({c(1)}, {5}, {2}, offset);
   ASSERT_TRUE(sliced.ok()) << sliced.status().message();
   EXPECT_EQ(sliced->toString(), "(2):(2)");
   EXPECT_EQ(offset, c(1));
@@ -424,13 +432,13 @@ TEST_F(SymbolicLayoutTest, SlicesGroupedDimensions) {
   layout = layout->compose(shape({16}));
   ASSERT_TRUE(layout.ok()) << layout.status().message();
   PolyExpr offset = c(0);
-  auto sliced = layout->slice({1}, {16}, {2}, offset);
+  auto sliced = layout->slice({c(1)}, {16}, {2}, offset);
   ASSERT_TRUE(sliced.ok()) << sliced.status().message();
   EXPECT_EQ(sliced->toString(), "(8):(1)");
   EXPECT_EQ(offset, c(8));
   EXPECT_EQ(layout->flatten().toString(), "(8,2):(1,8)");
   offset = c(0);
-  auto sliced2 = layout->slice({0}, {8}, {1}, offset);
+  auto sliced2 = layout->slice({c(0)}, {8}, {1}, offset);
   ASSERT_TRUE(sliced2.ok()) << sliced2.status().message();
   EXPECT_EQ(sliced2->toString(), "((4,2)):((1,8))");
 }

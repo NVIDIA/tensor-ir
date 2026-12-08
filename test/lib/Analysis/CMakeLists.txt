@@ -3,7 +3,6 @@ add_tensor_ir_test_library(NVTensorIRTestAnalysis
   TestIterationSpace.cpp
   TestLayoutPropagation.cpp
   TestShapeOracle.cpp
-  TestTileAnalyzer.cpp
   TestTilingEnumerator.cpp
   TestTilingEvaluator.cpp
 

@@ -12,10 +12,12 @@
 #include "tensor_ir/Transform/TranslateToArtifact.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/Pass/PassManager.h"
 
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
@@ -24,7 +26,11 @@
 #include <array>
 #include <cassert>
 #include <cstdint>
+#include <functional>
+#include <limits>
 #include <optional>
+#include <queue>
+#include <set>
 
 using namespace mlir;
 using namespace mlir::nv_tensor_ir;
@@ -179,6 +185,8 @@ translateToTensorIRArtifact(ModuleOp module) {
 
 static bool isSupportedTensorIrOp(Operation *op) {
   return isa<GraphOp, ResultsOp,
+             // Shape assumptions and normalized computations.
+             AssumeShapeOp, ComputeOp,
              // Data movement.
              TransposeOp, ConcatenateOp, ScanSliceOp, SliceOp, ReshapeOp,
              tensor::CollapseShapeOp, tensor::ExpandShapeOp, BroadcastOp, DimOp,
@@ -202,7 +210,7 @@ static bool isSupportedTensorIrOp(Operation *op) {
              // Reduction.
              ReduceOp, ReduceUDOp, YieldOp,
              // Matmul.
-             MatmulOp,
+             MatmulOp, ContractionOp,
              // Arith dialect ops used inside reductions.
              arith::AddFOp, arith::SubFOp, arith::MulFOp, arith::DivFOp,
              arith::RemFOp, arith::MaximumFOp, arith::MinimumFOp, arith::NegFOp,
@@ -246,34 +254,6 @@ static bool isSupportedGraph(GraphOp graphOp,
   return true;
 }
 
-static bool isFp4Type(Type type) {
-  if (auto shaped = dyn_cast<ShapedType>(type)) {
-    type = shaped.getElementType();
-  }
-  return isa<Float4E2M1FNType>(type);
-}
-
-static bool containsFp4(GraphOp graphOp) {
-  if (llvm::any_of(graphOp.getArgumentTypes(), isFp4Type) ||
-      llvm::any_of(graphOp.getResultTypes(), isFp4Type)) {
-    return true;
-  }
-  WalkResult result = graphOp.walk([&](Operation *op) {
-    if (llvm::any_of(op->getResultTypes(), isFp4Type)) {
-      return WalkResult::interrupt();
-    }
-    for (Region &region : op->getRegions()) {
-      for (Block &block : region) {
-        if (llvm::any_of(block.getArgumentTypes(), isFp4Type)) {
-          return WalkResult::interrupt();
-        }
-      }
-    }
-    return WalkResult::advance();
-  });
-  return result.wasInterrupted();
-}
-
 /// Returns whether `module` has graphs and the backend supports all of them,
 /// and diagnoses the reason when it does not.
 static bool hasSupportedGraphs(ModuleOp module,
@@ -283,31 +263,8 @@ static bool hasSupportedGraphs(ModuleOp module,
     emitError(module.getLoc()) << "expected an nv_tensor_ir.graph";
     return false;
   }
-  if (!llvm::all_of(graphs, [&](GraphOp graph) {
-        return isSupportedGraph(graph, options);
-      })) {
-    return false;
-  }
-  if (options.cudaTile.codegenStrategy != CudaTileCodegenStrategy::AffineMap ||
-      llvm::none_of(graphs, containsFp4)) {
-    return true;
-  }
-
-  // AffineMap composes the option tile through discovered iteration-space maps,
-  // caps partition dimensions to static extents, and auto-selects when no
-  // option was supplied. Analyze a clone so capability queries validate those
-  // exact concrete shapes without mutating their input module.
-  OwningOpRef<ModuleOp> analyzed(module.clone());
-  PassManager pm(module.getContext());
-  buildGraphAnalysisPipeline(pm, options);
-  if (failed(pm.run(*analyzed))) {
-    return false;
-  }
-  return llvm::all_of(analyzed->getOps<GraphOp>(), [&](GraphOp graph) {
-    return !containsFp4(graph) ||
-           succeeded(tensor_to_cuda_tile::validateAffineMapTileShapes(graph,
-                                                                      options));
-  });
+  return llvm::all_of(
+      graphs, [&](GraphOp graph) { return isSupportedGraph(graph, options); });
 }
 
 static std::string createUniqueReproducerDir(StringRef dir) {
@@ -452,18 +409,22 @@ CudaTileCompiler::analyzeModule(ModuleOp module,
   }
   GraphOp graphOp = graphOps.front();
 
-  bool hasTileHint =
-      !opts.codegen.tileSize.empty() ||
-      graphOp->hasAttr(TensorIRDialect::getTileSizeAttrName()) ||
-      graphOp->hasAttr(TensorIRDialect::getTileCandidatesAttrName());
+  StringRef tileName = TensorIRDialect::getTileSizeAttrName();
+  StringRef candidatesName = TensorIRDialect::getTileCandidatesAttrName();
+  bool hasTileHint = !opts.codegen.tileSize.empty();
+  graphOp.walk([&](Operation *op) {
+    hasTileHint |= op->hasAttr(tileName) || op->hasAttr(candidatesName);
+  });
   if (opts.cudaTile.maxTileCandidates <= 0 && !hasTileHint) {
     return Status::CompilationError(
         "analyzeModule: maxTileCandidates must be > 0 or tile hint provided");
   }
 
+  // The analysis pipeline bufferizes the program, so it analyzes a copy.
+  OwningOpRef<ModuleOp> analyzed(module.clone());
   PassManager pm(module->getContext());
   buildGraphAnalysisPipeline(pm, opts);
-  if (failed(pm.run(module))) {
+  if (failed(pm.run(*analyzed))) {
     return Status::CompilationError(
         "analyzeModule: graph analysis pipeline failed");
   }
@@ -472,30 +433,98 @@ CudaTileCompiler::analyzeModule(ModuleOp module,
     return std::vector<::tensor_ir::TileCandidate>{};
   }
 
-  auto candidatesAttr = graphOp->getAttrOfType<ArrayAttr>(
-      TensorIRDialect::getTileCandidatesAttrName());
-  auto tileSizeAttr = graphOp->getAttrOfType<DenseI32ArrayAttr>(
-      TensorIRDialect::getTileSizeAttrName());
-  if (!candidatesAttr && !tileSizeAttr) {
-    return Status::CompilationError(
-        "analyzeModule: no tile_candidates or tile_size after analysis");
+  auto readCandidates =
+      [&](Operation *op) -> StatusOr<std::vector<::tensor_ir::TileCandidate>> {
+    ArrayAttr candidates = op->getAttrOfType<ArrayAttr>(candidatesName);
+    if (auto tile = op->getAttrOfType<DenseI32ArrayAttr>(tileName)) {
+      candidates = ArrayAttr::get(op->getContext(), {tile});
+    }
+    if (!candidates || candidates.empty()) {
+      return Status::CompilationError(
+          "analyzeModule: no tile_candidates or tile_size after analysis");
+    }
+    std::vector<::tensor_ir::TileCandidate> result;
+    for (Attribute attr : candidates) {
+      auto shape = dyn_cast<DenseI32ArrayAttr>(attr);
+      if (!shape) {
+        return Status::CompilationError(
+            "analyzeModule: tile_candidates element is not DenseI32ArrayAttr");
+      }
+      result.push_back({std::vector<int32_t>(shape.asArrayRef().begin(),
+                                             shape.asArrayRef().end())});
+    }
+    return result;
+  };
+  llvm::SmallVector<func::FuncOp> functions;
+  for (auto function : analyzed->getOps<func::FuncOp>()) {
+    if (function->hasAttr(TensorIRDialect::getBufferizedProgramAttrName())) {
+      functions.push_back(function);
+    }
   }
-  if (!candidatesAttr) {
-    candidatesAttr = ArrayAttr::get(graphOp.getContext(), {tileSizeAttr});
+  if (functions.size() != 1) {
+    return Status::CompilationError(
+        "analyzeModule: expected exactly one bufferized program");
+  }
+  func::FuncOp function = functions.front();
+  if (function->hasAttr(tileName) || function->hasAttr(candidatesName)) {
+    return readCandidates(function);
   }
 
-  std::vector<::tensor_ir::TileCandidate> result;
-  for (Attribute attr : candidatesAttr) {
-    auto arr = dyn_cast<DenseI32ArrayAttr>(attr);
-    if (!arr) {
-      return Status::CompilationError(
-          "analyzeModule: tile_candidates element is not DenseI32ArrayAttr");
-    }
-    ::tensor_ir::TileCandidate c;
-    auto values = arr.asArrayRef();
-    c.shape.assign(values.begin(), values.end());
-    result.push_back(std::move(c));
+  llvm::SmallVector<ComputeOp> computes(
+      function.getBody().front().getOps<ComputeOp>());
+  if (computes.empty()) {
+    return Status::CompilationError(
+        "analyzeModule: no normalized computations");
   }
+  std::vector<std::vector<::tensor_ir::TileCandidate>> choices;
+  for (ComputeOp compute : computes) {
+    TIR_ASSIGN_OR_RETURN(auto candidates, readCandidates(compute));
+    choices.push_back(std::move(candidates));
+  }
+
+  // Enumerate complete configurations by the sum of their per-computation
+  // ranks.
+  using RankedChoice = std::pair<size_t, std::vector<size_t>>;
+  std::priority_queue<RankedChoice, std::vector<RankedChoice>,
+                      std::greater<RankedChoice>>
+      pending;
+  std::set<std::vector<size_t>> visited;
+  std::vector<size_t> first(choices.size(), 0);
+  pending.emplace(0, first);
+  visited.insert(std::move(first));
+  size_t limit = opts.cudaTile.maxTileCandidates > 0
+                     ? static_cast<size_t>(opts.cudaTile.maxTileCandidates)
+                     : std::numeric_limits<size_t>::max();
+  std::vector<::tensor_ir::TileCandidate> result;
+  while (!pending.empty() && result.size() < limit) {
+    auto [rank, indices] = pending.top();
+    pending.pop();
+    ::tensor_ir::TileCandidate config;
+    for (auto [computation, index] : llvm::enumerate(indices)) {
+      const auto &shape = choices[computation][index].shape;
+      config.shape.insert(config.shape.end(), shape.begin(), shape.end());
+    }
+    result.push_back(std::move(config));
+    for (size_t computation = 0; computation < choices.size(); ++computation) {
+      if (indices[computation] + 1 == choices[computation].size()) {
+        continue;
+      }
+      auto next = indices;
+      ++next[computation];
+      if (visited.insert(next).second) {
+        pending.emplace(rank + 1, std::move(next));
+      }
+    }
+  }
+  // Record the configurations on the graph so that compilation selects the
+  // best one.
+  SmallVector<Attribute> configurations;
+  for (const ::tensor_ir::TileCandidate &config : result) {
+    configurations.push_back(
+        DenseI32ArrayAttr::get(module.getContext(), config.shape));
+  }
+  graphOp->setAttr(candidatesName,
+                   ArrayAttr::get(module.getContext(), configurations));
   return result;
 }
 

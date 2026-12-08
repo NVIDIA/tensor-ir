@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-/// Pointwise legality checks and composite builders shared by the
-/// `layout_propagation` and legacy `affine_map` codegen strategies.
+/// Pointwise legality checks and composite builders shared by the conversion
+/// patterns.
 
 #include "tensor_ir/Conversion/TensorToCudaTile/TensorToCudaTileInternal.h"
 
@@ -141,8 +141,8 @@ bool isConvertSupported(ConvertOp op) {
 
 /// Shared per-op legality check for pointwise operations. This is the single
 /// source of truth for the element-type guards that the pointwise conversion
-/// patterns enforce in both codegen strategies. Ops without an element-type
-/// restriction trivially succeed.
+/// patterns enforce. Ops without an element-type restriction trivially
+/// succeed.
 LogicalResult validatePointwiseOpLowerable(Operation *op) {
   if (isa<arith::AddFOp, arith::SubFOp, arith::MulFOp, arith::DivFOp,
           arith::RemFOp, arith::MaximumFOp, arith::MinimumFOp, arith::NegFOp>(
@@ -258,31 +258,6 @@ LogicalResult validatePointwiseOpLowerable(Operation *op) {
         return success();
       })
       .Default([](Operation *) { return success(); });
-}
-
-LogicalResult validateSplatOpLowerable(SplatOp op) {
-  if (isa<ShapedType>(op.getInput().getType())) {
-    return op.emitError("expected scalar input");
-  }
-  return success();
-}
-
-/// Shared pre-rewrite legality check for `ConstantOp`. Single source of truth
-/// for the "unsupported constant value" guard: a tensor-typed constant must
-/// carry a splat literal. The scalar / splat literal *conversions* depend on
-/// the strategy's tile shape, so each strategy's constant pattern performs
-/// them.
-LogicalResult validateConstantOpLowerable(ConstantOp op) {
-  if (!isa<RankedTensorType>(op.getType())) {
-    return success();
-  }
-  // Tensor-typed constants must be splats; any other dense literal is
-  // unsupported.
-  auto denseAttr = dyn_cast<DenseElementsAttr>(op.getValue());
-  if (!denseAttr || !denseAttr.isSplat()) {
-    return op.emitError("unsupported constant value");
-  }
-  return success();
 }
 
 } // namespace tensor_to_cuda_tile

@@ -12,11 +12,13 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/raw_ostream.h"
@@ -198,9 +200,33 @@ StatusOr<DataType> parseDataType(mlir::Type mlirType) {
 
 Status ReferenceGraph::buildFromMLIR(mlir::ModuleOp module) {
   TIR_RETURN_IF_ERROR(buildIOTensorsFromMLIR(module));
+  llvm::SmallPtrSet<Operation *, 16> shapeOnlyOps;
+  SmallVector<Operation *> worklist;
+  module.walk([&](AssumeShapeOp assume) {
+    shapeOnlyOps.insert(assume);
+    worklist.push_back(assume);
+  });
+  while (!worklist.empty()) {
+    Operation *op = worklist.pop_back_val();
+    for (Value operand : op->getOperands()) {
+      Operation *producer = operand.getDefiningOp();
+      if (operand.getType().isIndex() && producer &&
+          isMemoryEffectFree(producer) &&
+          shapeOnlyOps.insert(producer).second) {
+        worklist.push_back(producer);
+      }
+    }
+  }
+  while (shapeOnlyOps.remove_if([&](Operation *op) {
+    return !isa<AssumeShapeOp>(op) &&
+           llvm::any_of(op->getUsers(), [&](Operation *user) {
+             return !shapeOnlyOps.contains(user);
+           });
+  })) {
+  }
   Status status;
   module.walk([&](Operation *op) {
-    if (isa<ModuleOp, GraphOp, ResultsOp>(op)) {
+    if (isa<ModuleOp, GraphOp, ResultsOp>(op) || shapeOnlyOps.contains(op)) {
       return WalkResult::advance();
     }
     status = createNode(op);

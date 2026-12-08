@@ -172,8 +172,17 @@ module {
 
 // -----
 
+// expected-error @+1 {{conversion requires the outlined gpu.kernel form; run tir-bufferize, tir-normalize, tile-selection, tir-form-grid, and outline-tensor-ir-kernel first}}
 module {
-  // expected-error @+1 {{layout-propagation conversion does not accept analysis attribute 'tile_size'; run TensorIR tiled-program formation first}}
+  nv_tensor_ir.graph @unformed(%arg: tensor<4xf32>) -> tensor<4xf32> {
+    results %arg : tensor<4xf32>
+  }
+}
+
+// -----
+
+module {
+  // expected-error @+1 {{conversion does not accept analysis attribute 'tile_size'; run TensorIR tiled-program formation first}}
   func.func @analysis_attribute() attributes {
       gpu.kernel, tile_size = array<i32: 4>} {
     return

@@ -115,28 +115,6 @@ FailureOr<int64_t> getAlignmentFromGraph(Value tensor);
 /// Get the stride of the tensor which should be graph input or output
 FailureOr<tcutegen::Stride> getStrideFromGraph(Value tensor);
 
-/// Returns true if the graph has no operations in the region other than the
-/// `results` op. The graph may have inputs and outputs.
-bool isEmptyRegionGraphOp(nv_tensor_ir::GraphOp graphOp);
-
-/// Returns true if any input or output tensor in the graph has dynamic shape.
-bool hasDynamicInputOrOutputTensor(nv_tensor_ir::GraphOp graphOp);
-
-/// Derive root-carrier dimensions that every CTA tile must cover completely.
-/// A dimension is fixed when at least one physical result view has zero stride
-/// in that dimension; partitioning it would give the same output element more
-/// than one writer CTA. The result has root rank and uses zero for unconstrained
-/// dimensions. Empty `views` return an empty vector. Diagnostics are emitted on
-/// `diagnosticOp`.
-FailureOr<SmallVector<int64_t>>
-deriveResultFixedTileSizes(ArrayRef<TensorSourceAttr> views,
-                           Operation *diagnosticOp);
-
-/// Get block argument index offsets for a dynamic layout.
-/// By convention, a tensor block argument is followed by the dynamic
-/// dimension size arguments and then dynamic stride arguments.
-SmallVector<int32_t> getDynamicValueMapping(const tcutegen::Layout &layout);
-
 /// Describes the layout of a tensor for codegen: per-dimension sizes and
 /// strides (each dimension may be a known constant or a dynamic value),
 /// together with memory alignment, an access cost hint, and whether TMA
@@ -192,7 +170,7 @@ getTensorDescriptors(ArrayRef<Type> types, ArrayAttr attributes);
 /// misaligned: a dynamic stride is skipped and a dynamic size prevents merging.
 /// Single-element and broadcast (zero-stride) dimensions are ignored.
 bool hasUnalignedTmaStride(ArrayRef<int64_t> sizes, ArrayRef<int64_t> strides,
-                           ArrayRef<int64_t> tile, int64_t elementBytes);
+                           ArrayRef<int64_t> tile, int64_t elementBits);
 
 /// Preserve descriptor-derived logical argument types before boundary lowering.
 FailureOr<FunctionType> getLogicalSignature(GraphOp graph);
@@ -210,24 +188,6 @@ FailureOr<llvm::hash_code> getModuleHash(ModuleOp moduleOp);
 
 /// Type alias for dimension sizes
 using DimSize = int64_t;
-
-template <typename T>
-FailureOr<llvm::SmallVector<int64_t>> toSmallVector(const T &attribute) {
-  if (!tcutegen::is_static(attribute) ||
-      (tcutegen::depth(attribute) != 0 && tcutegen::depth(attribute) != 1)) {
-    return failure();
-  }
-
-  int64_t rank = tcutegen::rank(attribute);
-  llvm::SmallVector<int64_t> result;
-  result.reserve(rank);
-
-  for (int64_t i = 0; i < rank; ++i) {
-    result.push_back(attribute[i].as_int());
-  }
-
-  return result;
-}
 
 int64_t getDefaultAlignment(RankedTensorType tensorType);
 

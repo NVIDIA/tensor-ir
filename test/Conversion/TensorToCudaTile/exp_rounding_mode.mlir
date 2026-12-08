@@ -1,8 +1,7 @@
-// RUN: tensor_ir-opt %s --tir-expand-ops --discover-iteration-space-info --convert-tensor-to-cuda-tile --split-input-file | FileCheck %s
 // RUN: tensor_ir-opt %s --layout-propagation-pipeline --split-input-file | FileCheck %s
 
 // The same input with different accuracy policies must remain distinct after
-// graph transformations and CSE. Both codegen paths use the shared emitter.
+// graph transformations and CSE. The conversion preserves each operation’s accuracy policy.
 // CHECK-LABEL: entry @explicit_modes(
 // CHECK: %[[INPUT:.*]], %{{.*}} = load_view_tko
 // CHECK-DAG: %[[FULL:.*]] = exp %[[INPUT]] : tile<{{[0-9]+}}xf32>

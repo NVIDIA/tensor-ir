@@ -19,7 +19,7 @@
 // RUN: tensor_ir-opt %t/bad-version.mlir --verify-diagnostics \
 // RUN:   --pass-pipeline='builtin.module(tir-cuda-tile-to-binary{bytecode-version=invalid})'
 // RUN: tensor_ir-opt %t/pipeline.mlir --split-input-file \
-// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides,discover-iteration-space-info),convert-tensor-to-cuda-tile{tile-size=8},func.func(canonicalize,convert-scf-to-cf),tir-host-abi-bridge,tir-host-to-llvm,llvm.func(canonicalize,cse),tir-host-to-object,tir-cuda-tile-to-binary{bytecode-version=13.4})' \
+// RUN:   --pass-pipeline='builtin.module(layout-propagation-pipeline{tile-size=8},tir-cuda-tile-to-binary{bytecode-version=13.4})' \
 // RUN:   | tensor_ir-opt --emit-bytecode | tensor_ir-opt \
 // RUN:   | FileCheck %t/pipeline.mlir --implicit-check-not='nv_tensor_ir.graph'
 // RUN: tensor_ir-opt %t/metadata.mlir --split-input-file --pass-pipeline='builtin.module(tir-cuda-tile-to-binary{bytecode-version=13.4})' | FileCheck %t/metadata.mlir

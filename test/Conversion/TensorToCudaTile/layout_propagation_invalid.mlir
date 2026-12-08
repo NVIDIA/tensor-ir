@@ -1,9 +1,9 @@
 // RUN: tensor_ir-opt -layout-propagation-pipeline -verify-diagnostics -split-input-file %s
 
 // Verify failures at each relevant stage of layout-propagation lowering:
-// tensor constants are validated during grid formation, while compute ops are
-// validated during outlined-kernel conversion. The accept case confirms that a
-// supported pointwise op completes the full pipeline.
+// tensor constants are validated during layout propagation, while compute ops
+// are validated during outlined-kernel conversion. The accept case confirms that
+// a supported pointwise op completes the full pipeline.
 
 // `pow` only supports a floating-point result; an integer result is rejected.
 nv_tensor_ir.graph @negative_pow_integer_result(
@@ -19,11 +19,11 @@ nv_tensor_ir.graph @negative_pow_integer_result(
 // -----
 
 // A tensor-typed constant must carry a splat literal; a non-splat dense literal
-// is unsupported by the lowering.
+// has no layout.
 nv_tensor_ir.graph @negative_non_splat_constant(
     %arg0: tensor<4xf32>) -> (tensor<4xf32>)
     attributes {tile_size = array<i32: 4>} {
-  // expected-error @below {{grid formation requires tensor constants to be splats}}
+  // expected-error @below {{a constant tensor that is no splat is not normalizable}}
   %c = nv_tensor_ir.constant dense<[0.0, 1.0, 2.0, 3.0]> : tensor<4xf32>
   %out = add %arg0, %c : tensor<4xf32>
   results %out : tensor<4xf32>
@@ -47,30 +47,16 @@ nv_tensor_ir.graph @accept_supported_pointwise(
 // `reduce` with the `customize` reduction mode carries a user-defined combiner
 // that the tile lowering cannot synthesize, so the mode is rejected.
 // The staged converter currently groups this with unsupported element types
-// under "Unsupported reduction type".
+// under "unsupported reduction identity".
 nv_tensor_ir.graph @negative_reduce_customize(
     %arg0: tensor<128xf32>) -> (tensor<1xf32>)
     attributes {tile_size = array<i32: 1>} {
-  // expected-error @below {{Unsupported reduction type}}
-  // expected-error @below {{failed to legalize operation 'nv_tensor_ir.reduce'}}
+  // expected-error @below {{unsupported reduction identity}}
   %out = nv_tensor_ir.reduce(%arg0)<
       dimensions = [0],
       reduction_mode = <customize> >
       : tensor<128xf32> -> tensor<1xf32>
   results %out : tensor<1xf32>
-}
-
-// -----
-
-nv_tensor_ir.graph @matmul_accumulator_layout_prop_unsupported(
-    %a: tensor<32x128xf32>,
-    %b: tensor<128x16xf32>,
-    %acc: tensor<32x16xf32>
-    ) -> tensor<32x16xf32> {
-  // expected-error@below {{custom accumulator is not supported by layout propagation}}
-  %out = matmul(%a, %b) accum(%acc : tensor<32x16xf32>)
-    : (tensor<32x128xf32>, tensor<128x16xf32>) -> tensor<32x16xf32>
-  results %out : tensor<32x16xf32>
 }
 
 // -----

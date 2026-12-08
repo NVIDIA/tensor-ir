@@ -194,6 +194,41 @@ static FailureOr<Value> only(ValueRange range) {
   return range.front();
 }
 
+/// Emit non-negativity and divisibility assumptions on dynamic stride
+/// parameters of boundary memrefs carrying `nv_tensor_ir.mem_layout`.
+static SmallVector<Value>
+constrainArgParams(ConversionPatternRewriter &rewriter, Location loc,
+                   Type argType, MemLayoutAttr layout, ValueRange params) {
+  SmallVector<Value> remapped(params);
+  auto type = dyn_cast<MemRefType>(argType);
+  if (!type || !layout || type.getLayout().isIdentity()) {
+    return remapped;
+  }
+  SmallVector<int64_t> strides;
+  int64_t offset = 0;
+  if (failed(type.getStridesAndOffset(strides, offset))) {
+    return remapped;
+  }
+  MLIRContext *ctx = rewriter.getContext();
+  auto nonNegative = cuda_tile::BoundedAttr::get(ctx, 0, std::nullopt);
+  size_t next = 1 + ShapedType::isDynamic(offset) + type.getNumDynamicDims();
+  for (auto [dim, stride] : llvm::enumerate(strides)) {
+    if (!ShapedType::isDynamic(stride)) {
+      continue;
+    }
+    Value value =
+        cuda_tile::AssumeOp::create(rewriter, loc, remapped[next], nonNegative);
+    int64_t divisor = layout.hasStrides() ? layout.getDivisibility()[dim] : 1;
+    if (divisor > 1) {
+      auto divBy =
+          cuda_tile::DivByAttr::get(ctx, divisor, std::nullopt, std::nullopt);
+      value = cuda_tile::AssumeOp::create(rewriter, loc, value, divBy);
+    }
+    remapped[next++] = value;
+  }
+  return remapped;
+}
+
 class KernelFuncConversion : public OpConversionPattern<func::FuncOp> {
 public:
   KernelFuncConversion(const TypeConverter &converter, MLIRContext *context,
@@ -211,19 +246,18 @@ public:
       return rewriter.notifyMatchFailure(func, "entrypoint must return void");
     }
 
-    TypeConverter::SignatureConversion signature(func.getNumArguments());
-    bool validSignature = true;
+    SmallVector<size_t> paramCounts;
+    SmallVector<Type> entryParamTypes;
+    SmallVector<Location> paramLocs;
     for (auto [index, type] : llvm::enumerate(func.getArgumentTypes())) {
-      SmallVector<Type> parameters;
-      if (failed(appendKernelABIType(type, parameters))) {
-        validSignature = false;
-        break;
+      size_t offset = entryParamTypes.size();
+      if (failed(appendKernelABIType(type, entryParamTypes))) {
+        return rewriter.notifyMatchFailure(
+            func, "failed to convert outlined kernel signature");
       }
-      signature.addInputs(index, parameters);
-    }
-    if (!validSignature) {
-      return rewriter.notifyMatchFailure(
-          func, "failed to convert outlined kernel signature");
+      size_t count = entryParamTypes.size() - offset;
+      paramCounts.push_back(count);
+      paramLocs.append(count, func.getArgument(index).getLoc());
     }
 
     auto logicalTypes =
@@ -241,15 +275,37 @@ public:
       return failure();
     }
 
-    auto functionType = FunctionType::get(rewriter.getContext(),
-                                          signature.getConvertedTypes(), {});
+    auto functionType =
+        FunctionType::get(rewriter.getContext(), entryParamTypes, {});
     auto entry = cuda_tile::EntryOp::create(
         rewriter, func.getLoc(), func.getName(), functionType,
         /*arg_attrs=*/{}, /*res_attrs=*/{}, optimizationHints);
+    Block *entryBlock = rewriter.createBlock(
+        &entry.getBody(), entry.getBody().end(), entryParamTypes, paramLocs);
+    rewriter.setInsertionPointToStart(entryBlock);
+
+    TypeConverter::SignatureConversion signature(func.getNumArguments());
+    size_t paramOffset = 0;
+    for (auto [index, arg] : llvm::enumerate(func.getArguments())) {
+      ValueRange params =
+          entryBlock->getArguments().slice(paramOffset, paramCounts[index]);
+      paramOffset += paramCounts[index];
+      if (arg.use_empty()) {
+        continue;
+      }
+      auto layout = func.getArgAttrOfType<MemLayoutAttr>(
+          index, TensorIRDialect::getMemLayoutAttrName());
+      SmallVector<Value> constrained = constrainArgParams(
+          rewriter, arg.getLoc(), arg.getType(), layout, params);
+      signature.remapInput(index, constrained);
+    }
+
+    Block *oldBlock = &func.getBody().front();
     rewriter.inlineRegionBefore(func.getBody(), entry.getBody(),
                                 entry.getBody().end());
-    rewriter.applySignatureConversion(&entry.getBody().front(), signature,
-                                      typeConverter);
+    Block *converted =
+        rewriter.applySignatureConversion(oldBlock, signature, typeConverter);
+    rewriter.mergeBlocks(converted, entryBlock);
     entry->setAttr(TensorIRDialect::getKernelMetadataAttrName(), metadata);
 
     rewriter.eraseOp(func);
@@ -428,6 +484,14 @@ public:
       return failure();
     }
     ViewMetadata view = getViewMetadata(op);
+    SmallVector<int64_t> accessShape(tileType.getShape());
+    bool scalarAccess = accessShape.empty();
+    if (scalarAccess) {
+      // Backend partition views require an axis even for scalar accesses.
+      accessShape.push_back(1);
+      view.shape = accessShape;
+      view.strides = {1};
+    }
     FailureOr<Value> backendView = createBackendMemRefView(
         rewriter, op.getLoc(), cast<MemRefType>(op.getView().getType()),
         adaptor.getView(), view);
@@ -440,20 +504,36 @@ public:
       padding = op.getPaddingAttr();
     }
     auto partition = createBackendPartition(rewriter, op.getLoc(), *backendView,
-                                            tileType.getShape(), padding);
+                                            accessShape, padding);
     SmallVector<Value> indices = convertIndices(
         rewriter, op.getLoc(), op.getStaticIndices(), adaptor.getIndices());
+    if (scalarAccess) {
+      Value coordinate = createConstant(
+          rewriter, op.getLoc(),
+          KernelTypeConverter::scalarIndex(rewriter.getContext()), int64_t{0});
+      indices.push_back(coordinate);
+    }
+    Type accessType = partition.getType().getViewTileType();
     auto hints = createLoadStoreOptimizationHints(
         rewriter.getContext(), op.getAllowTma(), /*latency=*/-1);
     if constexpr (std::is_same_v<OpTy, LoadOp>) {
       auto load = cuda_tile::LoadViewTkoOp::create(
-          rewriter, op.getLoc(), tileType,
+          rewriter, op.getLoc(), accessType,
           cuda_tile::TokenType::get(rewriter.getContext()),
           cuda_tile::MemoryOrderingSemantics::WEAK, /*memory_scope=*/nullptr,
           partition, indices, /*token=*/nullptr, hints);
-      rewriter.replaceOp(op, load.getResult(0));
+      Value result = load.getResult(0);
+      if (scalarAccess) {
+        result = cuda_tile::ReshapeOp::create(rewriter, op.getLoc(), tileType,
+                                              result);
+      }
+      rewriter.replaceOp(op, result);
     } else {
       Value tile = adaptor.getTile().front();
+      if (scalarAccess) {
+        tile = cuda_tile::ReshapeOp::create(rewriter, op.getLoc(), accessType,
+                                            tile);
+      }
       cuda_tile::StoreViewTkoOp::create(
           rewriter, op.getLoc(),
           cuda_tile::TokenType::get(rewriter.getContext()),

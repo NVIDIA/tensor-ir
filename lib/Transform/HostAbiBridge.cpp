@@ -178,6 +178,48 @@ private:
     for (auto [dim, value] : llvm::zip(dynamicDims, joined)) {
       strides[dim] = value;
     }
+    if (!type.getLayout().isIdentity()) {
+      Value zero = constantI64(0);
+      if (llvm::is_contained(type.getShape(), 0)) {
+        for (int dim : dynamicDims) {
+          strides[dim] = zero;
+        }
+        return strides;
+      }
+      Value one = constantI64(1);
+      Value empty;
+      if (type.getNumDynamicDims() > 1 ||
+          llvm::any_of(dynamicDims,
+                       [&](int dim) { return !type.isDynamicDim(dim); })) {
+        for (int dim = 0; dim < type.getRank(); ++dim) {
+          if (!type.isDynamicDim(dim)) {
+            continue;
+          }
+          Value isZero = LLVM::ICmpOp::create(b, loc, LLVM::ICmpPredicate::eq,
+                                              sizes[dim], zero);
+          empty = empty ? LLVM::OrOp::create(b, loc, empty, isZero).getResult()
+                        : isZero;
+        }
+      }
+      for (int dim : dynamicDims) {
+        if (!type.isDynamicDim(dim)) {
+          if (type.getDimSize(dim) == 1) {
+            strides[dim] = zero;
+          } else if (empty) {
+            strides[dim] =
+                LLVM::SelectOp::create(b, loc, empty, zero, strides[dim]);
+          }
+          continue;
+        }
+        Value single = LLVM::ICmpOp::create(b, loc, LLVM::ICmpPredicate::sle,
+                                            sizes[dim], one);
+        Value unobservable =
+            empty ? LLVM::OrOp::create(b, loc, single, empty).getResult()
+                  : single;
+        strides[dim] =
+            LLVM::SelectOp::create(b, loc, unobservable, zero, strides[dim]);
+      }
+    }
     return strides;
   }
 
@@ -390,10 +432,11 @@ public:
                            Twine(alignment) + " bytes"));
   }
 
-  void emitTensorArg(const ArgLayoutV1Reader &arg, MemRefType memref) {
+  void emitTensorArg(const ArgLayoutV1Reader &arg, MemRefType memref,
+                     MemLayoutAttr memLayout) {
     if (Value shapes = emitRank(arg, memref)) {
       SmallVector<Value> extents = emitExtents(arg, memref, shapes);
-      emitStrides(arg, memref, extents);
+      emitStrides(arg, memref, memLayout, extents);
     }
     emitElementType(arg.loadElementType(b, loc),
                     runtimeElementType(memref.getElementType()),
@@ -445,13 +488,29 @@ private:
 
   /// A caller that supplies no stride array is read as contiguous.
   void emitStrides(const ArgLayoutV1Reader &arg, MemRefType memref,
-                   ArrayRef<Value> extents) {
+                   MemLayoutAttr memLayout, ArrayRef<Value> extents) {
     SmallVector<int64_t> compiled;
     int64_t offset = 0;
     bool stated = succeeded(memref.getStridesAndOffset(compiled, offset));
     assert(stated && "layout must be strided; canStateCriteria screens it");
     (void)stated;
     bool fixed = isa<StridedLayoutAttr>(memref.getLayout());
+
+    Value zero = constantI64(0);
+    Value one = constantI64(1);
+    Value empty;
+    for (Value extent : extents) {
+      Value isZero = compare(LLVM::ICmpPredicate::eq, extent, zero);
+      empty = empty ? LLVM::OrOp::create(b, loc, empty, isZero).getResult()
+                    : isZero;
+    }
+    SmallVector<Value> unobservable;
+    for (Value extent : extents) {
+      Value single = compare(LLVM::ICmpPredicate::sle, extent, one);
+      Value skip = empty ? LLVM::OrOp::create(b, loc, single, empty).getResult()
+                         : single;
+      unobservable.push_back(skip);
+    }
 
     SmallVector<Value> contiguous = emitContiguousStrides(extents);
     Value strides = arg.loadStridePointer(b, loc);
@@ -463,47 +522,67 @@ private:
     Block *implied = b.createBlock(region, region->end());
 
     b.setInsertionPointToEnd(entry);
-    LLVM::CondBrOp::create(b, loc, isNotNull(strides), supplied, ValueRange{},
-                           implied, ValueRange{});
+    Value hasStrides = isNotNull(strides);
+    LLVM::CondBrOp::create(b, loc, hasStrides, supplied, ValueRange{}, implied,
+                           ValueRange{});
 
     b.setInsertionPointToStart(supplied);
     for (int32_t dim = 0; dim < memref.getRank(); ++dim) {
       Value given = ArgLayoutV1Reader::loadArrayElement(b, loc, strides, dim);
-      rejectUnless(compare(LLVM::ICmpPredicate::sge, given, constantI64(0)),
+      Value nonneg = compare(LLVM::ICmpPredicate::sge, given, zero);
+      Value validSign = LLVM::OrOp::create(b, loc, nonneg, unobservable[dim]);
+      rejectUnless(validSign,
                    at("dimension " + Twine(dim) + " has a negative stride"));
-      emitStrideMatches(given, extents[dim], contiguous[dim], fixed,
-                        compiled[dim], dim);
+      int64_t divisor = memLayout && memLayout.hasStrides()
+                            ? memLayout.getDivisibility()[dim]
+                            : 1;
+      emitStrideMatches(given, unobservable[dim], contiguous[dim], fixed,
+                        compiled[dim], divisor, dim);
     }
     LLVM::BrOp::create(b, loc, rest);
 
     b.setInsertionPointToStart(implied);
     for (int64_t dim = 0; dim < memref.getRank(); ++dim) {
-      emitStrideMatches(contiguous[dim], extents[dim], contiguous[dim], fixed,
-                        compiled[dim], dim);
+      int64_t divisor = memLayout && memLayout.hasStrides()
+                            ? memLayout.getDivisibility()[dim]
+                            : 1;
+      emitStrideMatches(contiguous[dim], unobservable[dim], contiguous[dim],
+                        fixed, compiled[dim], divisor, dim);
     }
     LLVM::BrOp::create(b, loc, rest);
 
     b.setInsertionPointToStart(rest);
   }
 
-  /// `given` must equal what the signature fixes, unless this dimension's
-  /// extent is one, which leaves the stride unobservable.
-  void emitStrideMatches(Value given, Value extent, Value contiguous,
-                         bool fixed, int64_t compiled, int64_t dim) {
+  /// `given` must satisfy the signature's stride and divisibility constraints,
+  /// unless `unobservable` holds (extent <= 1 or empty tensor).
+  void emitStrideMatches(Value given, Value unobservable, Value contiguous,
+                         bool fixed, int64_t compiled, int64_t divisor,
+                         int64_t dim) {
+    if (fixed && ShapedType::isDynamic(compiled)) {
+      if (divisor > 1) {
+        Value mask = constantI64(divisor - 1);
+        Value low = LLVM::AndOp::create(b, loc, given, mask);
+        Value zero = constantI64(0);
+        Value divisible = compare(LLVM::ICmpPredicate::eq, low, zero);
+        Value holds = LLVM::OrOp::create(b, loc, divisible, unobservable);
+        rejectUnless(holds,
+                     at("dimension " + Twine(dim) +
+                        " stride must be a multiple of " + Twine(divisor)));
+      }
+      return;
+    }
     Value want;
     if (!fixed) {
       want = contiguous;
-    } else if (!ShapedType::isDynamic(compiled)) {
-      want = constantI64(compiled);
     } else {
-      return;
+      want = constantI64(compiled);
     }
     if (given == want) {
       return;
     }
     Value matches = compare(LLVM::ICmpPredicate::eq, given, want);
-    Value singleton = compare(LLVM::ICmpPredicate::eq, extent, constantI64(1));
-    Value holds = LLVM::OrOp::create(b, loc, matches, singleton);
+    Value holds = LLVM::OrOp::create(b, loc, matches, unobservable);
     rejectUnless(holds,
                  fixed ? at("dimension " + Twine(dim) + " must have stride " +
                             Twine(compiled))
@@ -635,16 +714,17 @@ static bool canStateCriteria(func::FuncOp entrypoint) {
 
 static void emitOperandCriteria(CheckEntryEmitter &emitter,
                                 const ArgLayoutV1Reader &arg, Type operand,
-                                int64_t alignment) {
+                                MemLayoutAttr memLayout) {
   auto memref = dyn_cast<MemRefType>(operand);
   if (!memref) {
     emitter.emitScalarArg(arg, operand);
     return;
   }
   Block *pointerRejoin = emitter.emitOperandForm(arg, pointerCanSupply(memref));
-  emitter.emitTensorArg(arg, memref);
+  emitter.emitTensorArg(arg, memref, memLayout);
   emitter.joinPointerBranch(pointerRejoin);
-  if (alignment > 1) {
+  if (int64_t alignment = memLayout ? memLayout.getAlignment().value_or(1) : 1;
+      alignment > 1) {
     emitter.emitAlignment(arg, alignment);
   }
 }
@@ -695,11 +775,9 @@ emitTensorIRCheckSupportEntries(RewriterBase &b, ModuleOp module,
     for (auto [index, operand] : llvm::enumerate(operands)) {
       emitter.beginOperand(index);
       ArgLayoutV1Reader arg(b, loc, layout, args, static_cast<int32_t>(index));
-      auto layout = entrypoint.getArgAttrOfType<MemLayoutAttr>(
+      auto memLayout = entrypoint.getArgAttrOfType<MemLayoutAttr>(
           index + 1, TensorIRDialect::getMemLayoutAttrName());
-      std::optional<int64_t> alignment =
-          layout ? layout.getAlignment() : std::nullopt;
-      emitOperandCriteria(emitter, arg, operand, alignment.value_or(1));
+      emitOperandCriteria(emitter, arg, operand, memLayout);
     }
     cf::BranchOp::create(b, loc, supported);
     checkSymbols.push_back(EntrypointMetadataAttr::get(

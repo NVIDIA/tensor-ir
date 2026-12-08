@@ -2,8 +2,6 @@ add_tensor_ir_conversion_library(NVTensorIRToCudaTileConversion
   ComputeOps.cpp
   EmitHelpers.cpp
   KernelConversion.cpp
-  LegacyAffineMap.cpp
-  LegacyAffineMapPointwiseOps.cpp
   MinVersionInfo.cpp
   PointwiseOps.cpp
   TensorToCudaTile.cpp
@@ -20,7 +18,5 @@ add_tensor_ir_conversion_library(NVTensorIRToCudaTileConversion
   MLIRSCFDialect
   MLIRTransformUtils
 
-  # For TileAnalyzer and analyzeTileSizeForGraph
-  NVTensorIR::Analysis
   NVTensorIR::CompilerOptions
  )

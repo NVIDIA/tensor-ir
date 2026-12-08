@@ -25,15 +25,6 @@ static bool isUnitExtent(PolyExpr extent) {
   return extent && extent.getContext().isOne(extent) == true;
 }
 
-static PolyExpr product(PolyExprContext &context,
-                        llvm::ArrayRef<PolyExpr> values) {
-  PolyExpr result = PolyExpr::getConstant(context, 1);
-  for (PolyExpr value : values) {
-    result *= value;
-  }
-  return result;
-}
-
 /// Shape symbols denote positive extents here. Reject zero and expressions whose
 /// positivity cannot be established under that precondition.
 static bool isPositiveExtent(PolyExprContext &context, PolyExpr expr) {
@@ -85,7 +76,6 @@ static void printExpr(llvm::raw_ostream &os, PolyExpr expr, bool symbolic) {
 
 static void printLayout(llvm::raw_ostream &os, llvm::ArrayRef<LayoutDim> dims,
                         bool symbolic, bool strides) {
-  // Omits spaces around separators to conform to legacy layout-propagation string syntax.
   os << '(';
   llvm::interleave(
       dims, os,
@@ -203,11 +193,7 @@ llvm::SmallVector<PolyExpr> SymbolicLayout::getShape() const {
 }
 
 PolyExpr SymbolicLayout::getSize() const {
-  PolyExpr size = PolyExpr::getConstant(*context, 1);
-  for (const LayoutDim &dim : dims) {
-    size *= dim.getSize();
-  }
-  return size;
+  return getProduct(*context, getShape());
 }
 
 SymbolicLayout SymbolicLayout::take(size_t begin, size_t end) const {
@@ -231,7 +217,8 @@ SymbolicLayout SymbolicLayout::flatten() const {
   return result;
 }
 
-SymbolicLayout SymbolicLayout::coalesce() const {
+SymbolicLayout
+SymbolicLayout::coalesce(std::optional<int64_t> maxCoefficient) const {
   llvm::SmallVector<LayoutLeaf> leaves;
   for (const LayoutDim &dim : dims) {
     llvm::append_range(leaves, dim.leaves);
@@ -255,7 +242,10 @@ SymbolicLayout SymbolicLayout::coalesce() const {
       continue;
     }
     LayoutLeaf merged(left.size * right.size, right.stride);
-    if (!merged.size) {
+    if (!merged.size ||
+        (maxCoefficient &&
+         (exceedsCoefficient(merged.size.normalize(), *maxCoefficient) ||
+          exceedsCoefficient(left.stride.normalize(), *maxCoefficient)))) {
       continue;
     }
     leaves[index - 1] = merged;
@@ -278,6 +268,11 @@ SymbolicLayout SymbolicLayout::coalesce() const {
     resultDims.emplace_back(leaf.size, leaf.stride);
   }
   return SymbolicLayout(*context, resultDims);
+}
+
+bool SymbolicLayout::exceedsCoefficient(const PolyExpr &expr, int64_t bound) {
+  return llvm::any_of(
+      expr, [&](PolyExpr::Term term) { return term.coefficient > bound; });
 }
 
 //===----------------------------------------------------------------------===//
@@ -423,22 +418,28 @@ SymbolicLayout::transpose(llvm::ArrayRef<int64_t> permutation) const {
   return SymbolicLayout(*context, resultDims);
 }
 
-StatusOr<SymbolicLayout> SymbolicLayout::slice(llvm::ArrayRef<int64_t> starts,
+StatusOr<SymbolicLayout> SymbolicLayout::slice(llvm::ArrayRef<PolyExpr> starts,
                                                llvm::ArrayRef<int64_t> limits,
                                                llvm::ArrayRef<int64_t> strides,
                                                PolyExpr &offset) const {
   size_t rank = dims.size();
   if (starts.size() != rank || limits.size() != rank ||
-      strides.size() != rank || !context->normalize(offset)) {
-    return Status::InvalidArgument(
-        "slice requires matching ranks and an offset in the layout context");
+      strides.size() != rank || !context->normalize(offset) ||
+      llvm::any_of(starts, [&](const PolyExpr &start) {
+        return !context->normalize(start);
+      })) {
+    return Status::InvalidArgument("slice requires matching ranks, and starts "
+                                   "and an offset in the layout context");
   }
 
   llvm::SmallVector<LayoutDim> resultDims;
   PolyExpr sliceOffset = PolyExpr::getConstant(*context, 0);
   for (size_t index = 0; index < rank; ++index) {
     const LayoutDim &dim = dims[index];
-    int64_t start = starts[index];
+    // A runtime start counts its limit from zero.
+    std::optional<int64_t> constantStart =
+        context->normalize(starts[index]).getConstantInt64();
+    int64_t start = constantStart.value_or(0);
     int64_t end = limits[index];
     int64_t step = strides[index];
     if (start < 0 || end <= start || step <= 0) {
@@ -462,9 +463,12 @@ StatusOr<SymbolicLayout> SymbolicLayout::slice(llvm::ArrayRef<int64_t> starts,
       resultDims.emplace_back(PolyExpr::getConstant(*context, count),
                               count > 1 ? newStride
                                         : PolyExpr::getConstant(*context, 0));
-      sliceOffset = (sliceOffset +
-                     (leaf.stride * PolyExpr::getConstant(*context, start)));
+      sliceOffset = (sliceOffset + (leaf.stride * starts[index]));
       continue;
+    }
+    if (!constantStart) {
+      return Status::NotSupported(
+          "a runtime slice start requires an ungrouped dimension");
     }
 
     // Grouped dimension: the slice has to be re-expressed against the leaves
@@ -594,6 +598,15 @@ nv_tensor_ir::delinearize(int64_t index, llvm::ArrayRef<PolyExpr> shape) {
   return coordinate;
 }
 
+PolyExpr nv_tensor_ir::getProduct(PolyExprContext &ctx,
+                                  llvm::ArrayRef<PolyExpr> values) {
+  PolyExpr result = PolyExpr::getConstant(ctx, 1);
+  for (const PolyExpr &value : values) {
+    result *= value;
+  }
+  return result;
+}
+
 std::optional<size_t>
 nv_tensor_ir::findDimensionWithSuffixProduct(llvm::ArrayRef<PolyExpr> shape,
                                              PolyExpr suffixProduct) {
@@ -623,10 +636,10 @@ nv_tensor_ir::getCommonIterationSpace(
   }
   llvm::SmallVector<llvm::SmallVector<PolyExpr>> shapes(input.begin(),
                                                         input.end());
-  PolyExpr volume = product(*context, shapes.front());
+  PolyExpr volume = getProduct(*context, shapes.front());
   for (const auto &shape : shapes) {
     if (!validShape(*context, shape) ||
-        !equals(volume, product(*context, shape))) {
+        !equals(volume, getProduct(*context, shape))) {
       return std::nullopt;
     }
   }
@@ -676,7 +689,7 @@ nv_tensor_ir::getCommonIterationSpace(
   // Any unmatched leading dimensions across input shapes must evaluate to unit extent.
   size_t unitDims = 0;
   for (const auto &shape : shapes) {
-    PolyExpr size = product(*context, shape);
+    PolyExpr size = getProduct(*context, shape);
     if (!isUnitExtent(size)) {
       return std::nullopt;
     }

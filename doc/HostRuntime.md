@@ -12,9 +12,8 @@ calls the selected entrypoint. The generated host code computes launch grids,
 sequences kernel launches, packs device parameters, and checks every value it
 narrows. It launches each kernel through a callback that the runtime supplies.
 
-AffineMap and LayoutPropagation both generate host code. The C++ runtime, the
-C API, the Python bindings, and `tensor_ir-compiler` all execute artifacts
-through the same entry points and calling convention.
+The C++ runtime, the C API, the Python bindings, and `tensor_ir-compiler` all
+execute artifacts through the same entry points and calling convention.
 
 ### Design principles
 
@@ -45,9 +44,9 @@ are in `lib/Compiler/CudaTile/Pipelines.cpp`.
 
 | Stage | Builder | Passes |
 | :--- | :--- | :--- |
-| Graph analysis | `buildGraphAnalysisPipeline` | `materialize-default-strides`, `tir-disable-unaligned-tma-stores`, `tir-expand-ops`, `tir-decompose-reshape` (LayoutPropagation), `tir-resolve-dim-queries`, then `tile-analyzer` (LayoutPropagation) or `discover-iteration-space-info` (AffineMap) |
-| Tile selection | `buildTileSelectionPipeline` | `tile-selection` (LayoutPropagation) |
-| Program formation | `buildTensorIRTiledProgramFormationPipeline` | `tir-bufferize`, `tir-form-grid`, `tir-static-persistence` (static persistence only), `outline-tensor-ir-kernel` (LayoutPropagation) |
+| Graph analysis | `buildGraphAnalysisPipeline` | `materialize-default-strides`, `tir-disable-unaligned-tma-stores`, `tir-expand-ops`, `tir-decompose-reshape`, `tir-resolve-dim-queries`, `tir-bufferize`, `tir-normalize`, then `tile-analyzer` |
+| Tile selection | `buildTileSelectionPipeline` | `tile-selection` |
+| Program formation | `buildTensorIRTiledProgramFormationPipeline` | `tir-erase-shape-assumptions`, `tir-form-grid`, `tir-static-persistence` (static persistence only), `outline-tensor-ir-kernel` |
 | Device conversion | `buildTensorToCudaTileConversionOnlyPipeline` | `convert-tensor-to-cuda-tile`, cleanup, `tir-cuda-tile-insert-gdc-wait` (conservative GDC insertion on SM90+) |
 | Host lowering | `buildHostToLLVMPipeline` | `canonicalize`, `convert-scf-to-cf`, `tir-host-abi-bridge`, `tir-host-to-llvm`, `canonicalize`, `cse` |
 | Code emission | `buildCudaTileCompilationPipeline` | `tir-host-to-object`, `tir-cuda-tile-to-binary` |
@@ -57,8 +56,7 @@ clone of the input module and translates the result into a `TensorIRArtifact`.
 
 ### 1. Host entrypoints
 
-Each `nv_tensor_ir.graph` becomes one host entrypoint. For LayoutPropagation,
-`tir-bufferize` creates a destination-passing `func.func @<graph>_dispatch`
+Each `nv_tensor_ir.graph` becomes one host entrypoint. `tir-bufferize` creates a destination-passing `func.func @<graph>_dispatch`
 whose arguments are the graph inputs followed by one buffer per graph result.
 It attaches `nv_tensor_ir.entrypoint_metadata`, which records the entrypoint
 name (the graph name) and the logical signature, with result destinations
@@ -66,10 +64,10 @@ still listed as results. The entrypoint name determines the exported host
 symbols and is the name by which runtimes select the entrypoint. Names must be
 unique within a module.
 
-### 2. Grid formation and outlining (LayoutPropagation)
+### 2. Grid formation and outlining
 
 `tir-form-grid` tiles the bufferized function onto a rank-one `scf.forall`
-mapped to `#gpu.block<x>` and materializes reduction loops.
+mapped to `#gpu.block<x>` and materializes reduction loops, and
 `tir-static-persistence` caps the grid at `sm-count * occupancy` and adds a
 grid-stride loop over logical tiles. All of these computations stay in host
 IR. `outline-tensor-ir-kernel` then moves each forall body into a `func.func`
@@ -122,21 +120,9 @@ other host-computed value; host memref arguments must have statically zero
 offsets. When an artifact has one entrypoint and one kernel compiled this way
 with a `static_grid`, a runtime can launch that kernel itself with the
 entrypoint's arguments and the recorded grid, without running the native host
-code. Only LayoutPropagation records static grids.
+code.
 
-### 3. AffineMap host formation
-
-AffineMap forms the device entry and its host function together during device
-conversion. It creates `func.func @<entry>_dispatch` with
-`nv_tensor_ir.entrypoint_metadata` and a single `nv_tensor_ir.launch`. The grid
-is the product of the tile counts of the grid-mapped iteration-space
-dimensions. Each tile count is `ceil(extent / tile)`, where the extent is read
-with `memref.dim` from the argument that carries that iteration-space
-dimension. Dimensions handled by device reduction loops do not contribute.
-Static persistence launches a fixed grid on both host and device; AffineMap
-requires those work counts to be statically known.
-
-### 4. Device conversion and `nv_tensor_ir.launch`
+### 3. Device conversion and `nv_tensor_ir.launch`
 
 Device conversion converts the outlined `gpu.module` into the backend's device
 module and replaces each `gpu.launch_func` with `nv_tensor_ir.launch`. For CUDA
@@ -161,7 +147,7 @@ entry's argument types. A launch invokes a synchronous host callback that
 enqueues the kernel on the caller's stream and consumes the parameter table
 before returning.
 
-### 5. `tir-host-abi-bridge`
+### 4. `tir-host-abi-bridge`
 
 `buildHostToLLVMPipeline` first canonicalizes host functions and lowers SCF to
 the `cf` dialect, because the bridge splits the block after each call between
@@ -203,7 +189,7 @@ field is truncated to the type's width and bitcast for floating-point types.
 The launch entry relies on the check entry having verified the arguments; a
 mismatch other than the argument count is undefined behavior.
 
-### 6. `tir-host-to-llvm`
+### 5. `tir-host-to-llvm`
 
 `tir-host-to-llvm` (`lib/Transform/HostToLLVM.cpp`) replaces each
 `nv_tensor_ir.launch` with an indirect call to the runtime's launch callback and
@@ -257,7 +243,7 @@ llvm.store %config, %config_ptr : !llvm.struct<(...)>, !llvm.ptr
 llvm.cond_br %ok, ^continue, ^error  // ^error returns -3
 ```
 
-### 7. `tir-host-to-object`
+### 6. `tir-host-to-object`
 
 `tir-host-to-object` (`lib/Transform/HostToObject.cpp`) compiles the
 host LLVM dialect into a relocatable object.
@@ -282,7 +268,7 @@ host LLVM dialect into a relocatable object.
    `nv_tensor_ir.host_object`, and the triple is recorded in
    `nv_tensor_ir.host_triple`.
 
-### 8. Device serialization and artifact assembly
+### 7. Device serialization and artifact assembly
 
 Device serialization writes the device module into a device image and collects
 the kernel metadata in device-entry order, which is ordinal order. For CUDA

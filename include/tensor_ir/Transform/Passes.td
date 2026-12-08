@@ -14,7 +14,8 @@ def EraseShapeAssumptionsPass : Pass<"tir-erase-shape-assumptions"> {
   let description = [{
     Erases `nv_tensor_ir.assume_shape` operations after analyses have consumed
     their promises, then removes trivially dead operations. Leaves the IR
-    unchanged when no shape assumptions are present.
+    unchanged when no shape assumptions are present. The CUDA Tile pipeline
+    runs it after normalization, the last consumer of shape promises.
   }];
 }
 
@@ -91,54 +92,101 @@ def ResolveDimQueriesPass : Pass<"tir-resolve-dim-queries", "nv_tensor_ir::Graph
     the region. Queries on graph arguments remain unchanged.
 
     Fails when an extent cannot be expressed using graph arguments, or as a
-    constant in an isolated region. Run before
-    affine-map iteration-space discovery and conversion to CUDA Tile.
+    constant in an isolated region. Run before tir-normalize.
   }];
   let dependentDialects = ["arith::ArithDialect", "nv_tensor_ir::TensorIRDialect"];
 }
 
-def DiscoverIterationSpaceInfoPass : Pass<"discover-iteration-space-info", "nv_tensor_ir::GraphOp"> {
-  let summary = "Discover iteration space structure and attach iteration space maps to operations";
+def NormalizePass : Pass<"tir-normalize"> {
+  let summary = "Normalize TensorIR computations prior to tile selection";
   let description = [{
-    This pass analyzes Tensor IR operations to discover their iteration space
-    structure and attaches iteration space map attributes to operations and
-    function arguments.
+    Reconstructs the computations of a bufferized TensorIR program over the
+    coarsest shared iteration spaces computed by LayoutNormalization. Each
+    nv_tensor_ir.compute encloses one computation; other functions are left
+    unchanged. The pass runs on a function-like operation, or on each
+    function-like operation in the regions of the operation it runs on.
+
+    The tensor inputs of a computation are `bufferization.to_tensor` loads of
+    buffer views, and each of its results is materialized into a buffer view.
+    Boundary reshapes, transposes, and slices fold into the views: each view is
+    the function argument itself or one `memref.reinterpret_cast` of it, with
+    the offset, extents, and strides of the normalized layout.
+
+    Broadcast views become explicit broadcasts inside the computation; a
+    result that is uniform along dimensions its destination does not
+    enumerate is projected to unit extents there.
+
+    All results share one computation when they normalize into one iteration
+    space. Otherwise each result that does not depend on a `scan_slice` has a
+    computation of its own, and the results that do share one.
+
+    A concatenation splits the iteration space at the seams between its
+    operands, which may lie at runtime positions. Each piece between seams
+    forms a computation of its own that reads one operand of every
+    concatenation and writes the sub-view of each result at the seam offset.
+    Results written by several computations drop `restrict` on their
+    destinations. A reduction or contraction along a concatenated dimension
+    splits into one per segment: contractions accumulate each segment into
+    the previous one, and primitive reductions combine the segments with their
+    combiner.
+
+    Interior indexing uses projected permutations. Reductions, matmuls, and
+    contractions are emitted from
+    the loop lists of their normalized domains. Each operand is read in its own
+    normalized layout. A reduction reduces the positions of its reduction loops
+    and keeps them as unit dimensions when they are the result dimensions that
+    produce no loop; a matmul or contraction becomes an
+    nv_tensor_ir.contraction whose indexing maps name its loops, and reads its
+    accumulator, if any, in the order of the loops it produces. The result is
+    transposed into result order, takes unit extents where it produces no loop,
+    and is broadcast along them. ScanSlice retains native carry axes and native
+    streaming-result shapes inside the computation.
+
+    Dynamic extents retain distinct identities unless IR relationships prove equality. Use nv_tensor_ir.assume_shape with dimension queries and index arithmetic to declare equalities between input dimensions:
+
+    ```mlir
+    nv_tensor_ir.graph @g(%a: tensor<?x4xf32>, %b: tensor<?x4xf32>) -> tensor<?x4xf32> {
+      %rows = dim %a dimension = 0 : tensor<?x4xf32>
+      assume_shape %b, [%rows, 4] : tensor<?x4xf32>
+      %sum = add %a, %b : tensor<?x4xf32>
+      results %sum : tensor<?x4xf32>
+    }
+    ```
+
+    Reductions and matmuls support runtime extents. Independent output domains
+    and the pieces of a concatenation use separate nv_tensor_ir.compute
+    operations, with tile extents concatenated in operation order for
+    compilation options.
   }];
+  let dependentDialects = [
+    "::mlir::arith::ArithDialect",
+    "::mlir::bufferization::BufferizationDialect",
+    "::mlir::memref::MemRefDialect",
+    "::mlir::nv_tensor_ir::TensorIRDialect"
+  ];
+  let statistics = [
+    Statistic<"numLayoutSources", "num-layout-sources",
+              "Number of distinct layout sources built while normalizing">
+  ];
 }
 
-def RemoveIterationSpaceMapsPass : Pass<"remove-iteration-space-maps", "nv_tensor_ir::GraphOp"> {
-  let summary = "Remove iteration space map attributes from operations and function arguments";
-  let description = [{
-    This pass removes all iteration space map attributes that were previously
-    attached by the DiscoverIterationSpaceInfo pass.
-  }];
-}
-
-def TileAnalyzerPass : Pass<"tile-analyzer", "nv_tensor_ir::GraphOp"> {
+def TileAnalyzerPass : Pass<"tile-analyzer", "mlir::func::FuncOp"> {
   let summary = "Analyze iteration space and generate tile candidates";
   let description = [{
-    This pass computes the normalized layout-propagation iteration space,
-    extracts its shape and source strides, and generates tile candidates.
+    For each nv_tensor_ir.compute of a normalized bufferized program, extracts
+    the iteration space and the strides of its buffer views, and attaches tile
+    candidates to the computation.
 
-    Candidate generation is skipped when a tile shape is already available:
-    - "tile_size" attribute already exists on GraphOp (tile from tensor-ir)
-    - tile_size pass option is non-empty (tile from compilation options)
-
-    When neither source provides a tile, generates candidates based on
-    max_candidates (must be >= 1). Tile selection and verification are handled
-    by TileSelectionPass.
-
-    Note: tile_size is duplicated on TileSelectionPass by design — here it
-    gates candidate generation (skip when tile is already known), while
-    TileSelectionPass uses it as the resolved tile source. Both are populated
-    from the same compilation options in Compiler/CudaTile/Pipelines.cpp.
+    Candidate generation is skipped when the program carries a "tile_size" or
+    "tile_candidates" attribute (from tensor-ir). Otherwise, generates
+    candidates based on max_candidates (must be >= 1). Tile selection and
+    verification are handled by TileSelectionPass. A tile from compilation
+    options goes to TileSelectionPass's tile_size option instead, and
+    Compiler/CudaTile/Pipelines.cpp schedules this pass only when the options
+    provide no tile.
   }];
 
   let options = [
-    ListOption<"tile_size", "tile-size", "int32_t",
-               "Skip candidate generation when a tile is already provided "
-               "via compilation options (TileSelectionPass uses this value "
-               "as the resolved tile).">,
     Option<"max_candidates", "max-candidates", "int32_t", /*default=*/"1",
            "Number of tile candidates to generate (must be >= 1)">,
     Option<"computeCapability", "compute-capability", "int32_t", /*default=*/"100",
@@ -149,30 +197,35 @@ def TileAnalyzerPass : Pass<"tile-analyzer", "nv_tensor_ir::GraphOp"> {
   ];
 }
 
-def TileSelectionPass : Pass<"tile-selection", "nv_tensor_ir::GraphOp"> {
+def TileSelectionPass : Pass<"tile-selection", "mlir::func::FuncOp"> {
   let summary = "Select and verify final tile size for codegen";
   let description = [{
-    Resolves the final tile shape from one of three sources (in priority order):
+    Resolves the tile shape of each nv_tensor_ir.compute of a normalized
+    bufferized program from one of these sources (in priority order):
 
     1. tile_size pass option (from compilation options — highest priority)
-    2. "tile_size" attribute already on GraphOp (set through tensor-ir
-       by the graph producer)
-    3. "tile_candidates" attribute on GraphOp (from TileAnalyzerPass)
-    If none of the above are available, the pass emits an error.
+    2. "tile_size" attribute on the program (set through tensor-ir by the
+       graph producer)
+    3. "tile_candidates" attribute on the program (set through tensor-ir)
+    4. "tile_size" or "tile_candidates" on the computation (from
+       TileAnalyzerPass)
+    Program-level tiles concatenate the tiles of all computations in operation
+    order. If no source is available, the pass emits an error.
 
-    Verifies the selected tile against the normalized layout-propagation
-    iteration space (rank match and validity). On failure, emits an error including the selected tile shape
-    and the current iteration space shape.
+    Verifies the selected tile with `ComputeOp::verifyTileShape`: one positive
+    extent per iteration-space dimension, covering each result-projected
+    dimension. The
+    tile must also be a valid candidate shape for the iteration space.
 
-    Removes "tile_candidates" (if present), and sets "tile_size" as a
-    DenseI32ArrayAttr on GraphOp. After this pass, "tile_size" is guaranteed
-    to be present — no empty tile_size is allowed in codegen from this point on.
+    Sets "tile_size" on each computation and removes the candidate lists and
+    the program-level tile attributes. After this pass, every computation has
+    a "tile_size".
   }];
 
   let options = [
     ListOption<"tile_size", "tile-size", "int32_t",
                "Tile size from compilation options. Overrides tile_size "
-               "already present on the GraphOp.">
+               "already present on the program.">
   ];
 }
 
@@ -183,10 +236,11 @@ def BufferizePass : Pass<"tir-bufferize", "mlir::ModuleOp"> {
     appended result destinations are strided memrefs carrying
     `nv_tensor_ir.mem_layout` alignments. Restrict `bufferization.to_tensor` and
     `bufferization.materialize_in_destination` operations bridge these buffers
-    to the unchanged tensor computation. The pass emits no memory accesses,
-    preserves tile-selection metadata, and performs no tiling or grid
-    construction. Records the logical input/result signature on the host
-    function as `nv_tensor_ir.entrypoint_metadata`.
+    to the unchanged tensor computation. Boundary buffers have nonzero strides.
+    The pass emits no memory accesses, preserves the graph's tile-selection
+    metadata, and performs no tiling or grid construction. Records the logical
+    input/result signature on the host function as
+    `nv_tensor_ir.entrypoint_metadata`.
   }];
   let dependentDialects = [
     "::mlir::arith::ArithDialect",
@@ -198,26 +252,14 @@ def BufferizePass : Pass<"tir-bufferize", "mlir::ModuleOp"> {
 }
 
 def FormGridPass : Pass<"tir-form-grid", "mlir::func::FuncOp"> {
-  let summary = "Tile a bufferized TensorIR function onto a GPU grid";
+  let summary = "Tile a normalized TensorIR function onto a GPU grid";
   let description = [{
-    Consumes a function produced by `tir-bufferize` and the selected tile
-    shape, and computes the layout propagation and normalized iteration space
-    of its tensor computation from the bufferization boundary. The function
-    signature remains unchanged. A rank-one `scf.forall` mapped to
-    `#gpu.block<x>` delinearizes the block coordinate, loads fixed-shape tiles,
-    computes graph results, and stores them. These tiled `nv_tensor_ir.load` and
-    `nv_tensor_ir.store` operations replace the bufferization bridges.
-
-    Layout-only reshape, transpose, broadcast, and slice operations are folded
-    into the explicit access metadata. Tile-selection attributes do not
-    survive formation.
-
-    Reductions and matrix products tile their contracting dimensions into
-    strips of at most `reduction-tile-size` elements. An `scf.for` nest steps
-    through the strips: its induction variables are the contracting tile
-    coordinates of the operand loads, and tensor `iter_args` carry partial
-    accumulators. Contractions whose complete domain fits one strip remain
-    loop-free.
+    Consumes `tir-normalize` output with a selected tile shape on each
+    computation. A rank-one `scf.forall` mapped to `#gpu.block<x>`
+    delinearizes block coordinates and materializes fixed-size producer tiles
+    directly from normalized SSA. Reduction and contraction loops carry
+    partial accumulators; buffer views become `memref.reinterpret_cast`
+    operands of explicit TensorIR loads and stores.
   }];
   let options = [
     Option<"reduction_tile_size", "reduction-tile-size", "int64_t", "128",

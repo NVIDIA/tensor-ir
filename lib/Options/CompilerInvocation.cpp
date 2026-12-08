@@ -94,6 +94,13 @@ Status CompilerInvocation::validate() const {
         std::to_string(cudaTile.smCount));
   }
 
+  if (cudaTile.persistenceMode == PersistenceMode::Static &&
+      codegen.ctaCount > 1) {
+    return Status::InvalidArgument(
+        "Static persistent kernels are incompatible with CGA clusters "
+        "(num_ctas > 1)");
+  }
+
   if (targetCc >= toCcInt(ComputeCapability::Sm90)) {
     if (cudaTile.artifactKind == ArtifactKind::Cubin &&
         target->getPortability() != ArchPortability::arch_conditional) {

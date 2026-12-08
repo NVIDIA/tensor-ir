@@ -4,11 +4,9 @@
 #ifndef TENSOR_IR_CONVERSION_TENSORTOCUDATILE_TENSORTOCUDATILEINTERNAL_H_
 #define TENSOR_IR_CONVERSION_TENSORTOCUDATILE_TENSORTOCUDATILEINTERNAL_H_
 
-/// Library-internal plumbing for the TensorIR-to-CudaTile conversion. These
-/// declarations implement the default `layout_propagation` codegen strategy
-/// and the helpers it shares with the legacy `affine_map` strategy declared in
-/// `lib/Conversion/TensorToCudaTile/LegacyAffineMap.h`. They are not part of
-/// the public interface consumed by backend code.
+/// Library-internal plumbing for the TensorIR-to-CudaTile conversion of
+/// outlined kernels, shared between its implementation files. These
+/// declarations are not part of the public interface consumed by backend code.
 
 #include "tensor_ir/Conversion/TensorToCudaTile/TensorToCudaTile.h"
 #include "tensor_ir/Dialect/TensorIR.h"
@@ -53,18 +51,6 @@ void registerComputePatterns(RewritePatternSet &patterns,
                              bool enableExperimentalCudaTileOps,
                              cuda_tile::BytecodeVersion targetBytecodeVersion);
 
-/// Verify the state-free type and shape contract of a matmul in a tiled
-/// kernel. Emits a diagnostic on `op` when the contract is invalid.
-LogicalResult validateMatmulLowerable(MatmulOp op);
-
-/// Emit the CUDA Tile implementation of a validated pointwise operation.
-/// `operands` must contain the strategy-adapted values in source operand order.
-/// Shared by both codegen strategies.
-LogicalResult lowerPointwiseOp(
-    Operation *op, ArrayRef<Value> operands, cuda_tile::TileType resultType,
-    ConversionPatternRewriter &rewriter, bool enableExperimentalCudaTileOps,
-    cuda_tile::BytecodeVersion targetBytecodeVersion);
-
 /// Whether the staged reduction-body conversion can lower this floating-point
 /// comparison predicate.
 bool isReductionBodyCmpFPredicateSupported(arith::CmpFPredicate predicate);
@@ -74,25 +60,13 @@ bool isReductionBodyCmpFPredicateSupported(arith::CmpFPredicate predicate);
 /// Shared per-op legality check for pointwise operations. This is a pure
 /// predicate over the op's element types / attributes: it does not consult the
 /// rewriter or any conversion-driver state. It is invoked by the pointwise
-/// conversion patterns of both codegen strategies.
+/// conversion patterns.
 ///
 /// On failure the diagnostic is emitted on `op`, matching the error that the
 /// conversion pattern would have produced.
 LogicalResult validatePointwiseOpLowerable(Operation *op);
 
-/// Verify that a splat input is scalar before either codegen strategy lowers
-/// it.
-LogicalResult validateSplatOpLowerable(SplatOp op);
-
-/// Shared pre-rewrite legality check for `ConstantOp`. Constants do not have
-/// the `Elementwise` trait and use this check directly. Pure predicate over
-/// the constant's result type and value attribute (a tensor-typed constant
-/// must be a splat literal);
-/// it does not consult the rewriter or the type converter. Shared by both
-/// codegen strategies and emits the diagnostic on `op`.
-LogicalResult validateConstantOpLowerable(ConstantOp op);
-
-/// Shared state-free builders used by both codegen strategies.
+/// Shared state-free builders.
 Value buildExp(OpBuilder &rewriter, Location loc, Value tile,
                ExpRoundingMode mode);
 Value buildErfApprox(OpBuilder &rewriter, Location loc, Value tile);

@@ -14,18 +14,19 @@ add_tensor_ir_library(NVTensorIRTransform
   TranslateToArtifact.cpp
   HostToObject.cpp
   HostToLLVM.cpp
+  BoundaryChains.cpp
   Bufferize.cpp
   CudaTileInsertGdcWait.cpp
   CudaTileToBinary.cpp
   DisableUnalignedTmaStores.cpp
-  DiscoverIterationSpaceInfo.cpp
   EraseShapeAssumptions.cpp
   ResolveDimQueries.cpp
   FormGrid.cpp
   DecomposeReshape.cpp
+  Normalize.cpp
   MergeContiguousDims.cpp
   StaticPersistence.cpp
-  ContractionTiling.cpp
+  TileReductions.cpp
   MaterializeDefaultStrides.cpp
   OutlineKernel.cpp
   TileAnalyzerPass.cpp
@@ -44,6 +45,7 @@ add_tensor_ir_library(NVTensorIRTransform
   MLIRArithToLLVM
   MLIRArithTransforms
   MLIRArithUtils
+  MLIRArithValueBoundsOpInterfaceImpl
   MLIRBufferizationDialect
   MLIRControlFlowDialect
   MLIRControlFlowToLLVM
@@ -62,6 +64,7 @@ add_tensor_ir_library(NVTensorIRTransform
   MLIRPtrToLLVM
   MLIRSCFDialect
   MLIRSCFUtils
+  MLIRTensorDialect
   MLIRSupport
   MLIRTransforms
   MLIRUBDialect
@@ -73,6 +76,7 @@ add_tensor_ir_library(NVTensorIRTransform
   MLIRTargetLLVMIRExport
   NVTensorIR::Analysis
   NVTensorIR::CompilerOptions
+  NVTensorIR::TilingAnalysis
   NVTensorIR::Dialect
   NVTensorIR::ToCudaTileConversion
   NVTensorIR::Utils

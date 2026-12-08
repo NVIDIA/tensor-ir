@@ -1,8 +1,8 @@
 // RUN: tensor_ir-opt %s \
-// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(tir-decompose-reshape,materialize-default-strides,tile-selection),tir-bufferize,func.func(tir-form-grid))' \
-// RUN:   --split-input-file \
-// RUN:   | FileCheck %s \
-// RUN:   --implicit-check-not="= nv_tensor_ir.scan_slice(" --implicit-check-not="{{[^_]}}layout =" --implicit-check-not="nv_tensor_ir.iter_space_id"
+// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(tir-decompose-reshape,materialize-default-strides),tir-bufferize,func.func(tir-normalize,tile-selection,tir-form-grid))' \
+// RUN:   --split-input-file | FileCheck %s --implicit-check-not="= \
+// RUN:   nv_tensor_ir.scan_slice(" --implicit-check-not="{{[^_]}}layout =" \
+// RUN:   --implicit-check-not="nv_tensor_ir.iter_space_id"
 
 // Expand the recurrence into a carry loop with per-step input/output accesses.
 // CHECK-LABEL: func.func @streaming_metadata_dispatch(
@@ -143,9 +143,9 @@ nv_tensor_ir.graph @composite_carry(%a: tensor<2x8xf32>,
 // size one. Both the next carry and the history reduction reuse the same add.
 // CHECK-LABEL: func.func @unit_reshape_scan_slice_dispatch(
 //       CHECK: %[[LOOP:.*]] = scf.for {{.*}} iter_args(%[[CARRY:.*]] = {{.*}}) -> (tensor<1x8xf32>) {
+//       CHECK: %[[EXPANDED_CARRY:.*]] = nv_tensor_ir.reshape %[[CARRY]] : tensor<1x8xf32> -> tensor<1x1x8xf32>
 //       CHECK: %[[VALUE:.*]] = nv_tensor_ir.load
 //  CHECK-SAME: to tensor<1x8xf32>
-//       CHECK: %[[EXPANDED_CARRY:.*]] = nv_tensor_ir.reshape %[[CARRY]] : tensor<1x8xf32> -> tensor<1x1x8xf32>
 //       CHECK: %[[EXPANDED_VALUE:.*]] = nv_tensor_ir.reshape %[[VALUE]] : tensor<1x8xf32> -> tensor<1x1x8xf32>
 //       CHECK: %[[SUM:.*]] = nv_tensor_ir.add %[[EXPANDED_CARRY]], %[[EXPANDED_VALUE]] : tensor<1x1x8xf32>
 //   CHECK-NOT: nv_tensor_ir.add
@@ -244,4 +244,62 @@ nv_tensor_ir.graph @native_slice_last_axis(%initial: tensor<2x8xf32>, %values: t
       yield %next : tensor<2x8xf32>
   }
   results %final : tensor<2x8xf32>
+}
+
+// -----
+
+// The body tiles backward from its results through each operation's tile
+// maps. The scanned row broadcasts across the carry rows, so each grid tile
+// loads the whole row at every step; any tileable operation and a reduction
+// covered by the tile may appear in the body.
+// CHECK-LABEL: func.func @remapped_broadcast_scan_dispatch(
+//       CHECK: scf.forall (%[[BID:.*]]) in (4) {
+//       CHECK: scf.for {{.*}} iter_args(%[[CARRY:.*]] = {{.*}}) -> (tensor<2x8xf32>) {
+//       CHECK: %[[VALUE:.*]] = nv_tensor_ir.load {{.*}} tile_indices [0], {{.*}} to tensor<8xf32>
+//       CHECK: %[[ROW:.*]] = nv_tensor_ir.reshape %[[VALUE]] : tensor<8xf32> -> tensor<1x8xf32>
+//       CHECK: %[[WIDE:.*]] = nv_tensor_ir.broadcast %[[ROW]] : tensor<1x8xf32> -> tensor<2x8xf32>
+//       CHECK: %[[POWER:.*]] = nv_tensor_ir.pow %[[CARRY]], %[[WIDE]]
+//       CHECK: %[[NEXT:.*]] = nv_tensor_ir.add %[[POWER]], %[[WIDE]] : tensor<2x8xf32>
+//       CHECK: %[[PEAK:.*]] = nv_tensor_ir.reduce(%[[NEXT]]) <dimensions = [1], reduction_mode = <max>> : tensor<2x8xf32> -> tensor<2x1xf32>
+//       CHECK: %[[PEAK_TILE:.*]] = nv_tensor_ir.reshape %[[PEAK]] : tensor<2x1xf32> -> tensor<2xf32>
+//       CHECK: nv_tensor_ir.store %[[PEAK_TILE]], {{.*}} tile_indices [%[[BID]]]
+//       CHECK: scf.yield %[[NEXT]] : tensor<2x8xf32>
+nv_tensor_ir.graph @remapped_broadcast_scan(%initial: tensor<8x8xf32>, %values: tensor<5x8xf32>)
+    -> (tensor<8x8xf32>, tensor<5x8x1xf32>)
+    attributes {tile_size = array<i32: 2, 8>} {
+  %final, %history = scan_slice(%initial, %values) <scan_dimensions = [0], output_dimensions = [0]>
+      : (tensor<8x8xf32>, tensor<5x8xf32>) {
+    ^bb0(%carry: tensor<8x8xf32>, %value: tensor<8xf32>):
+      %row = reshape %value : tensor<8xf32> -> tensor<1x8xf32>
+      %wide = broadcast %row : tensor<1x8xf32> -> tensor<8x8xf32>
+      %power = pow %carry, %wide : (tensor<8x8xf32>, tensor<8x8xf32>) -> tensor<8x8xf32>
+      %next = add %power, %wide : tensor<8x8xf32>
+      %peak = reduce(%next) <dimensions = [1], reduction_mode = <max>>
+          : tensor<8x8xf32> -> tensor<8x1xf32>
+      yield %next, %peak : tensor<8x8xf32>, tensor<8x1xf32>
+  }
+  results %final, %history : tensor<8x8xf32>, tensor<5x8x1xf32>
+}
+
+// -----
+
+// A reduction of a leading dimension reads the whole carry tile.
+// CHECK-LABEL: func.func @outer_reduction_dispatch(
+//       CHECK: scf.for {{.*}} iter_args(%[[CARRY:.*]] = {{.*}}) -> (tensor<2x8xf32>) {
+//       CHECK: %[[NEXT:.*]] = nv_tensor_ir.add %[[CARRY]],
+//       CHECK: %[[STEP:.*]] = nv_tensor_ir.reduce(%[[NEXT]]) <dimensions = [0], reduction_mode = <add>> : tensor<2x8xf32> -> tensor<1x8xf32>
+//       CHECK: %[[STEP_TILE:.*]] = nv_tensor_ir.reshape %[[STEP]] : tensor<1x8xf32> -> tensor<8xf32>
+//       CHECK: nv_tensor_ir.store %[[STEP_TILE]],
+//       CHECK: scf.yield %[[NEXT]] : tensor<2x8xf32>
+nv_tensor_ir.graph @outer_reduction(%initial: tensor<2x8xf32>, %values: tensor<5x2x8xf32>)
+    -> (tensor<2x8xf32>, tensor<5x1x8xf32>)
+    attributes {tile_size = array<i32: 2, 8>} {
+  %final, %history = scan_slice(%initial, %values) <scan_dimensions = [0], output_dimensions = [0]>
+      : (tensor<2x8xf32>, tensor<5x2x8xf32>) {
+    ^bb0(%carry: tensor<2x8xf32>, %value: tensor<2x8xf32>):
+      %next = add %carry, %value : tensor<2x8xf32>
+      %step = reduce(%next) <dimensions = [0], reduction_mode = <add>> : tensor<2x8xf32> -> tensor<1x8xf32>
+      yield %next, %step : tensor<2x8xf32>, tensor<1x8xf32>
+  }
+  results %final, %history : tensor<2x8xf32>, tensor<5x1x8xf32>
 }

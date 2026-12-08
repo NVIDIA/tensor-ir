@@ -241,7 +241,6 @@ def test_dynamic_tensors_without_unit_stride(profiling: bool) -> None:
     b = torch.randn(16, device="cuda", dtype=torch.float32)[::2]
     output = torch.full((16,), float("nan"), device="cuda")[::2]
     options = tir.CompileOptions()
-    options.codegen_strategy = tir.CodegenStrategy.LayoutPropagation
     # Explicit tiles bypass automatic tile analysis, which needs static layouts.
     options.tile_sizes = [8]
 
@@ -496,7 +495,6 @@ def test_dynamic_shape_matmul_graph(profiling: bool) -> None:
     rhs = torch.randn((16, 32), device="cuda", dtype=torch.float16)
     output = torch.empty((8, 32), device="cuda", dtype=torch.float16)
     options = tir.CompileOptions()
-    options.codegen_strategy = tir.CodegenStrategy.AffineMap
     options.tile_sizes = [8, 16]
 
     compiled = tir.compile(
@@ -521,21 +519,6 @@ def test_dynamic_shape_matmul_graph(profiling: bool) -> None:
         atol=1e-2,
         profile=profiling,
     )
-
-
-def test_dynamic_shape_matmul_rejects_layout_propagation() -> None:
-    lhs = torch.randn((8, 16), dtype=torch.float16)
-    rhs = torch.randn((16, 32), dtype=torch.float16)
-    output = torch.empty((8, 32), dtype=torch.float16)
-
-    with pytest.raises(ValueError, match="requires CodegenStrategy.AffineMap"):
-        tir.compile(
-            dynamic_matmul_kernel,
-            lhs,
-            rhs,
-            output=output,
-            dynamic_shape=True,
-        )
 
 
 def test_dynamic_shape_rejects_mismatched_trace_shapes() -> None:
@@ -796,7 +779,6 @@ def test_tensor_spec_alignment_in_compiled_mlir(
     options = tir.CompileOptions()
     if dynamic_shape:
         options.tile_sizes = [8, 8]
-        options.codegen_strategy = tir.CodegenStrategy.AffineMap
 
     compiled = tir.compile(
         add_kernel,
@@ -1068,7 +1050,6 @@ def test_public_api_surface() -> None:
         set(tir.__all__)
         == {
             "BytecodeVersion",
-            "CodegenStrategy",
             "CompileOptions",
             "CompiledKernel",
             "DataType",
@@ -1113,8 +1094,7 @@ def test_multiple_outputs(profiling: bool) -> None:
     add_output = torch.empty_like(a)
     sub_output = torch.empty_like(a)
     options = tir.CompileOptions()
-    options.codegen_strategy = tir.CodegenStrategy.AffineMap
-    options.tile_sizes = [8, 8]
+    options.tile_sizes = [64]
 
     compiled = tir.compile(
         add_sub_kernel,
@@ -1515,6 +1495,36 @@ def test_scan_slice_two_inputs_different_axes(reverse, with_history):
         kernel, values, scales, initial, output=outputs, tile_sizes=(1, 8)
     )
     _run_assert_trace(compiled, values, scales, initial, output=outputs, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_scan_slice_row_broadcast_across_carry(reverse):
+    _require_runtime_launch()
+
+    @tir.kernel
+    def kernel(values, initial):
+        def body(carry, value):
+            row = tir.reshape(value, shape=(1, 8))
+            wide = tir.broadcast(row, shape=(8, 8))
+            next_carry = carry * wide + wide
+            return next_carry, tir.reduce(next_carry, dimensions=(1,), mode="max")
+
+        return tir.scan_slice(
+            initial,
+            (values,),
+            body,
+            scan_dimensions=(0,),
+            output_dimensions=(0,),
+            reverse=reverse,
+        )
+
+    # Each grid tile carries two rows of the carry and reads the whole scanned
+    # row, which broadcasts across the rows.
+    values = torch.randint(-4, 5, (5, 8), device="cuda").float() / 8
+    initial = torch.randint(-8, 9, (8, 8), device="cuda").float() / 8
+    outputs = (torch.empty_like(initial), initial.new_empty((5, 8, 1)))
+    compiled = tir.compile(kernel, values, initial, output=outputs, tile_sizes=(2, 8))
+    _run_assert_trace(compiled, values, initial, output=outputs, rtol=0, atol=0)
 
 
 def test_reduction_reshape_preserves_contracting_axes():

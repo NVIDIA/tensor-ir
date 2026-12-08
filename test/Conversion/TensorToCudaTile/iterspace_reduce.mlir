@@ -213,7 +213,8 @@ nv_tensor_ir.graph @test_reduce_nested_large(
 // TEST 8: Softmax reduction [exp(X) / sum(exp(X))]
 // ============================================================================
 // CHECK-LABEL: entry @test_reduce_softmax(
-// CHECK: %[[REDUCE:.*]] = reduce %{{.*}} dim=1 identities=[0.000000e+00 : f32]
+// CHECK: %[[EXP:.*]] = exp %{{.*}} : tile<32x128xf32>
+// CHECK: %[[REDUCE:.*]] = reduce %[[EXP]] dim=1 identities=[0.000000e+00 : f32]
 // CHECK: %[[RESHAPE:.*]] = reshape %[[REDUCE]] : tile<32xf32> -> tile<32x1xf32>
 // CHECK: %[[BCAST:.*]] = broadcast %[[RESHAPE]] : tile<32x1xf32> -> tile<32x128xf32>
 // CHECK: %[[RESULT:.*]] = divf %{{.*}}, %[[BCAST]]
@@ -237,9 +238,9 @@ nv_tensor_ir.graph @test_reduce_softmax(
 // TEST 9: Full reduction (edge case)
 // ============================================================================
 // CHECK-LABEL: entry @test_reduce_full(
-// CHECK: %[[LOADED:.*]], %{{.*}} = load_view_tko {{.*}} -> tile<128xf32>
-// CHECK: %[[INPUT:.*]] = reshape %[[LOADED]] : tile<128xf32> -> tile<1x128xf32>
-// CHECK: %[[RESULT:.*]] = reduce %[[INPUT]] dim=1 identities=[0.000000e+00 : f32] : tile<1x128xf32> -> tile<1xf32>
+// CHECK: %[[INPUT:.*]], %{{.*}} = load_view_tko {{.*}} -> tile<128xf32>
+// CHECK: %[[REDUCE:.*]] = reduce %[[INPUT]] dim=0 identities=[0.000000e+00 : f32] : tile<128xf32> -> tile<f32>
+// CHECK: %[[RESULT:.*]] = reshape %[[REDUCE]] : tile<f32> -> tile<1xf32>
 // CHECK: store_view_tko weak %[[RESULT]], %{{.+}}[%{{.+}}] optimization_hints = <default = {allow_tma = false}>
 
 nv_tensor_ir.graph @test_reduce_full(

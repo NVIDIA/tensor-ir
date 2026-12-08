@@ -200,8 +200,8 @@ nv_tensor_ir.graph @test_reduce_add_large(
 // CHECK:   (%[[LHS:.*]]: tile<i32>, %[[RHS:.*]]: tile<i32>)
 // CHECK:   %[[RES:.*]] = addi %[[RHS]], %[[LHS]]
 // CHECK:   yield %[[RES]]
-// CHECK: %[[DIVIDED:.*]] = divi %[[REDUCE]], %[[C8192]] unsigned : tile<32xi32>
-// CHECK: store_view_tko weak %[[DIVIDED]]
+// CHECK: %[[RESULT:.*]] = divi %[[REDUCE]], %[[C8192]] unsigned : tile<32xi32>
+// CHECK: store_view_tko weak %[[RESULT]]
 
 nv_tensor_ir.graph @test_reduce_avg_large(
     %arg0: tensor<64x8192xui32>

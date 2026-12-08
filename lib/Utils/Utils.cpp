@@ -160,93 +160,6 @@ FailureOr<tcg::Stride> getStrideFromGraph(Value tensor) {
          << "Expect tensor value is either Graph input or output";
 }
 
-/// Returns true if the graph has no operations in the region other than the
-/// `results` op. The graph may have inputs and outputs.
-bool isEmptyRegionGraphOp(nv_tensor_ir::GraphOp graphOp) {
-  Region &region = graphOp.getGraphBody();
-  Block &block = region.front();
-  return &block.front() == &block.back();
-}
-
-bool hasDynamicInputOrOutputTensor(nv_tensor_ir::GraphOp graphOp) {
-  for (Type type : graphOp.getArgumentTypes()) {
-    if (auto tensorType = dyn_cast<RankedTensorType>(type);
-        tensorType && isTensorType(type)) {
-      if (!tensorType.hasStaticShape()) {
-        return true;
-      }
-    }
-  }
-
-  for (Type type : graphOp.getResultTypes()) {
-    if (auto tensorType = dyn_cast<RankedTensorType>(type);
-        tensorType && isTensorType(type)) {
-      if (!tensorType.hasStaticShape()) {
-        return true;
-      }
-    }
-  }
-
-  return false;
-}
-
-FailureOr<SmallVector<int64_t>>
-deriveResultFixedTileSizes(ArrayRef<TensorSourceAttr> views,
-                           Operation *diagnosticOp) {
-  if (views.empty()) {
-    return SmallVector<int64_t>{};
-  }
-
-  SmallVector<int64_t> carrierShape = views.front().getShape();
-  SmallVector<int64_t> result(carrierShape.size(), 0);
-  for (auto [resultIndex, view] : llvm::enumerate(views)) {
-    if (view.getShape() != carrierShape) {
-      diagnosticOp->emitError()
-          << "result view " << resultIndex << " has shape "
-          << vectorToString(view.getShape()) << ", expected carrier shape "
-          << vectorToString(carrierShape);
-      return failure();
-    }
-
-    auto layout = view.getCuteLayout();
-    for (size_t dim = 0; dim < carrierShape.size(); ++dim) {
-      auto stride = tcutegen::get(layout.stride(), dim);
-      if (tcutegen::is_static(stride) && stride.as_int() == 0 &&
-          carrierShape[dim] != 1) {
-        if (ShapedType::isDynamic(carrierShape[dim])) {
-          diagnosticOp->emitError()
-              << "dynamic projected result dimension " << dim
-              << " is not yet supported for multi-output layout propagation";
-          return failure();
-        }
-        result[dim] =
-            llvm::PowerOf2Ceil(static_cast<uint64_t>(carrierShape[dim]));
-      }
-    }
-  }
-  return result;
-}
-
-/// Get block argument index offsets for a dynamic layout.
-SmallVector<int32_t> getDynamicValueMapping(const tcg::Layout &layout) {
-  size_t dynamicCount = 0;
-  for (size_t i = 0, n = tcg::rank(layout); i < n; ++i) {
-    auto shape = tcg::get(layout.shape(), i);
-    auto stride = tcg::get(layout.stride(), i);
-    bool isLogicalBroadcast =
-        !shape.isStatic() && stride.isStatic() && stride.as_int() == 0;
-    if (!shape.isStatic() && !isLogicalBroadcast) {
-      ++dynamicCount;
-    }
-    if (!stride.isStatic()) {
-      ++dynamicCount;
-    }
-  }
-  SmallVector<int32_t> result(dynamicCount);
-  std::iota(result.begin(), result.end(), 0);
-  return result;
-}
-
 /// Returns a vector of `TensorDescriptor`s for each tensor in the graph
 /// signature (inputs or outputs).
 FailureOr<SmallVector<TensorDescriptor>>
@@ -305,7 +218,7 @@ getTensorDescriptors(ArrayRef<Type> types, ArrayAttr attributes) {
 }
 
 bool hasUnalignedTmaStride(ArrayRef<int64_t> sizes, ArrayRef<int64_t> strides,
-                           ArrayRef<int64_t> tile, int64_t elementBytes) {
+                           ArrayRef<int64_t> tile, int64_t elementBits) {
   struct Dimension {
     int64_t stride;
     int64_t size;
@@ -328,7 +241,7 @@ bool hasUnalignedTmaStride(ArrayRef<int64_t> sizes, ArrayRef<int64_t> strides,
   bool covered = true;
   for (const Dimension &dimension : dimensions) {
     bool merges = covered && dimension.stride == expectedStride;
-    if (!merges && (dimension.stride * elementBytes) % 16 != 0) {
+    if (!merges && (dimension.stride * elementBits) % 128 != 0) {
       return true;
     }
     bool isStatic = dimension.size != ShapedType::kDynamic;

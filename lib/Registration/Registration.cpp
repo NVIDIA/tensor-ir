@@ -203,6 +203,7 @@ void nv_tensor_ir::registerDialects(DialectRegistry &registry) {
   vector::registerSubsetOpInterfaceExternalModels(registry);
   vector::registerValueBoundsOpInterfaceExternalModels(registry);
   builtin::registerCastOpInterfaceExternalModels(registry);
+  nv_tensor_ir::registerTensorIRExternalModels(registry);
 }
 
 void nv_tensor_ir::registerPasses() {

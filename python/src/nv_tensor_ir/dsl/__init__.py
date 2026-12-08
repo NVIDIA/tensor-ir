@@ -9,7 +9,6 @@ because TensorIR ops such as ``abs``, ``max``, and ``pow`` shadow Python builtin
 
 from .dsl import (
     BytecodeVersion,
-    CodegenStrategy,
     CompiledKernel,
     CompileOptions,
     CudaTileArtifactKind,
@@ -31,7 +30,6 @@ for _op_name in _ops.__all__:
 
 __all__ = [
     "BytecodeVersion",
-    "CodegenStrategy",
     "CompileOptions",
     "CompiledKernel",
     "DataType",

@@ -98,12 +98,21 @@ static LogicalResult verifyTensorSignatureAttribute(Operation *op, Type type,
              << "expects mem_layout is `#nv_tensor_ir.mem_layout`, but got "
              << attr.getValue();
     }
-    // Bufferized function arguments carry their strides in the memref type.
-    if (isa<MemRefType>(type)) {
-      if (layout.hasStrides()) {
+    // Bufferized function arguments carry their strides in the memref type; an
+    // optional mem_layout stride list supplies dynamic stride divisors and must
+    // match the strided layout of the memref.
+    if (auto memrefType = dyn_cast<MemRefType>(type)) {
+      if (!layout.hasStrides()) {
+        return success();
+      }
+      SmallVector<int64_t> strides;
+      int64_t offset = 0;
+      if (memrefType.getLayout().isIdentity() ||
+          failed(memrefType.getStridesAndOffset(strides, offset)) ||
+          layout.getStrides() != ArrayRef<int64_t>(strides)) {
         return op->emitError()
-               << "expects mem_layout on a memref to carry no strides, but got "
-               << layout;
+               << "expects mem_layout strides to match the strided layout of "
+               << memrefType << ", but got " << layout;
       }
       return success();
     }
@@ -159,18 +168,6 @@ static LogicalResult verifyTensorSignatureAttribute(Operation *op, Type type,
     return success();
   }
 
-  if (attrName == TensorIRDialect::getIterSpaceMapAttrName()) {
-    if (failed(requireTensorType())) {
-      return failure();
-    }
-    if (!isa<AffineMapAttr>(attr.getValue())) {
-      return op->emitOpError()
-             << "expects iter_space_map is `AffineMapAttr`, but got "
-             << attr.getValue();
-    }
-    return success();
-  }
-
   if (attrName == TensorIRDialect::getAllowTMAAttrName()) {
     // Memref arguments in bufferized functions also carry allow_tma attributes.
     if (!isa<MemRefType>(type) && failed(requireTensorType())) {
@@ -179,42 +176,6 @@ static LogicalResult verifyTensorSignatureAttribute(Operation *op, Type type,
     if (!isa<BoolAttr>(attr.getValue())) {
       return op->emitOpError()
              << "expects allow_tma is `BoolAttr`, but got " << attr.getValue();
-    }
-    return success();
-  }
-
-  if (attrName == TensorIRDialect::getIterSpaceIdAttrName()) {
-    if (failed(requireTensorType())) {
-      return failure();
-    }
-    if (!isa<IntegerAttr>(attr.getValue())) {
-      return op->emitOpError()
-             << "expects iter_space_id is `IntegerAttr`, but got "
-             << attr.getValue();
-    }
-    return success();
-  }
-
-  if (attrName == TensorIRDialect::getIterSpaceIdsAttrName()) {
-    if (failed(requireTensorType())) {
-      return failure();
-    }
-    if (!isa<DenseI32ArrayAttr>(attr.getValue())) {
-      return op->emitOpError()
-             << "expects iter_space_ids is `DenseI32ArrayAttr`, but got "
-             << attr.getValue();
-    }
-    return success();
-  }
-
-  if (attrName == TensorIRDialect::getIterSpaceDimDomainsAttrName()) {
-    if (failed(requireTensorType())) {
-      return failure();
-    }
-    if (!isa<IterSpaceDimDomainsAttr>(attr.getValue())) {
-      return op->emitOpError() << "expects iter_space_dim_domains is "
-                                  "`IterSpaceDimDomainsAttr`, but got "
-                               << attr.getValue();
     }
     return success();
   }
@@ -283,30 +244,6 @@ StringAttr ModuleInfo::getNativeTriple() const {
 CudaTileCompilationAttr ModuleInfo::getCudaTileCompilation() const {
   return module->getAttrOfType<CudaTileCompilationAttr>(
       TensorIRDialect::getCudaTileCompilationAttrName());
-}
-
-/// Parses a `TensorSourceAttr` offset: an integer literal or a `poly`
-/// attribute.
-static ParseResult parseOffset(AsmParser &parser, PolyExprAttr &offset) {
-  int64_t constant;
-  OptionalParseResult parsed = parser.parseOptionalInteger(constant);
-  if (!parsed.has_value()) {
-    return parser.parseAttribute(offset);
-  }
-  if (failed(*parsed)) {
-    return failure();
-  }
-  offset = PolyExprAttr::getConstant(parser.getContext(), constant);
-  return success();
-}
-
-/// Prints a constant offset as an integer literal, else as a `poly` attribute.
-static void printOffset(AsmPrinter &printer, PolyExprAttr offset) {
-  if (std::optional<int64_t> constant = offset.getConstantValue()) {
-    printer << *constant;
-  } else {
-    printer << offset;
-  }
 }
 
 #define GET_ATTRDEF_CLASSES

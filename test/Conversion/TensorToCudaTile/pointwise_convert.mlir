@@ -1,4 +1,3 @@
-// RUN: tensor_ir-opt -discover-iteration-space-info -convert-tensor-to-cuda-tile -split-input-file %s | FileCheck %s
 // RUN: tensor_ir-opt -layout-propagation-pipeline -split-input-file %s | FileCheck %s
 
 // Verify type conversion lowering for all supported combinations of input and
@@ -146,7 +145,6 @@ nv_tensor_ir.graph @convert_si64_to_si8(%arg0: tensor<4x8x16xsi64>) -> tensor<4x
 }
 
 // -----
-
 
 // CHECK-LABEL: entry @convert_si32_to_si64(
 // CHECK: exti %{{.*}} signed : tile<[[DIMS:.*]]xi32> -> tile<[[DIMS]]xi64>

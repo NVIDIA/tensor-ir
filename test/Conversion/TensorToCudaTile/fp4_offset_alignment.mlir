@@ -1,5 +1,5 @@
 // RUN: tensor_ir-opt %s \
-// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides,tile-selection{tile-size=2}),tir-bufferize,func.func(tir-form-grid))' \
+// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides),tir-bufferize,func.func(tir-normalize,tile-selection{tile-size=2},tir-form-grid))' \
 // RUN:   --split-input-file | FileCheck %s
 
 // Two logical FP4 elements advance one byte. Starting from a 16-byte-aligned

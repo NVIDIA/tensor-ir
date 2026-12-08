@@ -1,13 +1,9 @@
 // REQUIRES: cuda-tile-translate
 // RUN: tensor_ir-opt %s --layout-propagation-pipeline='tile-size=64' \
 // RUN:   --mlir-print-debuginfo | FileCheck %s
-// RUN: tensor_ir-compiler %s --tile-size=64 --codegen-strategy=layout-propagation \
+// RUN: tensor_ir-compiler %s --tile-size=64 \
 // RUN:   --dump-tileir-bc=%t.layout.bc
 // RUN: cuda-tile-translate --cudatilebc-to-mlir --mlir-print-debuginfo %t.layout.bc \
-// RUN:   | FileCheck %s
-// RUN: tensor_ir-compiler %s --tile-size=64 --codegen-strategy=affine-map \
-// RUN:   --dump-tileir-bc=%t.affine.bc
-// RUN: cuda-tile-translate --cudatilebc-to-mlir --mlir-print-debuginfo %t.affine.bc \
 // RUN:   | FileCheck %s
 
 // Check both the lowered module and serialized bytecode: bare file locations

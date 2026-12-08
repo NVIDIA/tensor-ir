@@ -1,6 +1,7 @@
-// RUN: tensor_ir-opt %s -tile-selection -split-input-file -verify-diagnostics
+// RUN: tensor_ir-opt -tir-bufferize -tir-normalize %s -tile-selection \
+// RUN:   -split-input-file -verify-diagnostics
 
-// expected-error @below {{Selected tile [128, 4] is not valid for iteration space [1048576] — rank mismatch (tile rank 2 vs iteration space rank 1)}}
+// expected-error @below {{tile shape [128, 4] does not have one positive extent per dimension of iteration space [1048576]}}
 nv_tensor_ir.graph @invalid_rank_mismatch(%in: tensor<1048576xf32>) -> tensor<1048576xf32>
     attributes {tile_size = array<i32: 128, 4>} {
     %out = abs %in : tensor<1048576xf32>

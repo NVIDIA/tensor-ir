@@ -127,11 +127,28 @@ nv_tensor_ir.graph @test_pad_load_min(
 
 // -----
 
+// CHECK-LABEL: entry @test_pad_load_min_f8E5M2(
+// CHECK: make_partition_view %{{.*}} : partition_view<tile=(32x64), padding_value = pos_inf
+// CHECK: %[[INPUT:.*]], %{{.*}} = load_view_tko weak {{.*}} -> tile<32x64xf8E5M2>
+// CHECK: %[[WIDE:.*]] = ftof %[[INPUT]] : tile<32x64xf8E5M2> -> tile<32x64xf16>
+// CHECK: reduce %[[WIDE]] dim=1 identities=[0x7C00 : f16]
+
+nv_tensor_ir.graph @test_pad_load_min_f8E5M2(
+    %arg0: tensor<64x50xf8E5M2>
+    ) -> (tensor<64x1xf8E5M2>)
+    attributes {tile_size = array<i32: 32>} {
+  %out = reduce(%arg0) <dimensions = [1], reduction_mode = <min>>
+    : tensor<64x50xf8E5M2> -> tensor<64x1xf8E5M2>
+  results %out : tensor<64x1xf8E5M2>
+}
+
+// -----
+
 // CHECK-LABEL: entry @test_pad_load_chain(
 // CHECK: %[[PVIEW:.*]] = make_partition_view %{{.*}} : partition_view<tile=(8x64), padding_value = zero
 // CHECK: %[[INPUT:.*]], %{{.*}} = load_view_tko weak %[[PVIEW]]{{.*}} -> tile<8x64xbf16>
-// CHECK: %[[RESHAPE:.*]] = reshape %[[INPUT]] : tile<8x64xbf16> -> tile<1x8x64xbf16>
-// CHECK: %[[BCAST:.*]] = broadcast %[[RESHAPE]] : tile<1x8x64xbf16> -> tile<4x8x64xbf16>
+// CHECK: %[[ROW:.*]] = reshape %[[INPUT]] : tile<8x64xbf16> -> tile<1x8x64xbf16>
+// CHECK: %[[BCAST:.*]] = broadcast %[[ROW]] : tile<1x8x64xbf16> -> tile<4x8x64xbf16>
 // CHECK: %[[CONVERT:.*]] = ftof %[[BCAST]] : tile<4x8x64xbf16> -> tile<4x8x64xf32>
 // CHECK: %[[RESULT:.*]] = reduce %[[CONVERT]] dim=2
 // CHECK:   (%[[VAL:.*]]: tile<f32>, %[[ACC:.*]]: tile<f32>)
@@ -163,11 +180,11 @@ nv_tensor_ir.graph @test_pad_load_chain(
 // CHECK-NOT: padding_value
 // CHECK-DAG: %[[C50:.*]] = constant <i32: 50>
 // CHECK-DAG: %[[NEUTRAL:.*]] = constant <f32: 1.000000e+00> : [[TILE:tile<32x64xf32>]]
-// CHECK: %[[INPUT:.*]], %{{.*}} = load_view_tko {{.*}} -> [[TILE]]
 // CHECK: %[[IOTA:.*]] = iota : tile<64xi32>
 // CHECK: %[[CMP:.*]] = cmpi less_than %[[IOTA]], %[[C50]], unsigned : tile<64xi32> -> tile<64xi1>
 // CHECK: %[[CMP1:.*]] = reshape %[[CMP]] : tile<64xi1> -> tile<1x64xi1>
 // CHECK: %[[CMP2:.*]] = broadcast %[[CMP1]] : tile<1x64xi1> -> tile<32x64xi1>
+// CHECK: %[[INPUT:.*]], %{{.*}} = load_view_tko {{.*}} -> [[TILE]]
 // CHECK: %[[MASKED:.*]] = select %[[CMP2]], %[[INPUT]], %[[NEUTRAL]] : tile<32x64xi1>, [[TILE]]
 // CHECK: %[[RESULT:.*]] = reduce %[[MASKED]] dim=1
 // CHECK:   (%[[VAL:.*]]: tile<f32>, %[[ACC:.*]]: tile<f32>)
@@ -186,6 +203,25 @@ nv_tensor_ir.graph @test_pad_mask_no_loop(
 
 // -----
 
+// f8E4M3FN has no infinities, so the minimum masks its input instead.
+// CHECK-LABEL: entry @test_pad_mask_min_f8E4M3FN(
+// CHECK-NOT: padding_value
+// CHECK: %[[INPUT:.*]], %{{.*}} = load_view_tko {{.*}} -> tile<32x64xf8E4M3FN>
+// CHECK: %[[WIDE:.*]] = ftof %[[INPUT]] : tile<32x64xf8E4M3FN> -> [[TILE:tile<32x64xf16>]]
+// CHECK: %[[MASKED:.*]] = select %{{.*}}, %[[WIDE]], %{{.*}} : tile<32x64xi1>, [[TILE]]
+// CHECK: reduce %[[MASKED]] dim=1 identities=[0x7C00 : f16]
+
+nv_tensor_ir.graph @test_pad_mask_min_f8E4M3FN(
+    %arg0: tensor<64x50xf8E4M3FN>
+    ) -> (tensor<64x1xf8E4M3FN>)
+    attributes {tile_size = array<i32: 32>} {
+  %out = reduce(%arg0) <dimensions = [1], reduction_mode = <min>>
+    : tensor<64x50xf8E4M3FN> -> tensor<64x1xf8E4M3FN>
+  results %out : tensor<64x1xf8E4M3FN>
+}
+
+// -----
+
 // CHECK-LABEL: entry @test_pad_mask_one_loop(
 // CHECK-NOT: padding_value
 // CHECK-DAG: %[[ZERO:.*]] = constant <i32: 0>
@@ -197,7 +233,6 @@ nv_tensor_ir.graph @test_pad_mask_no_loop(
 // CHECK: %[[BLOCK:.*]], %{{.*}}, %{{.*}} = get_tile_block_id : tile<i32>
 // CHECK: %[[LOOP:.*]] = for %[[IVAR:.*]] in (%[[ZERO]] to %[[C4]], step %[[ONE]])
 // CHECK-SAME: iter_values(%[[IARG:.*]] = %[[ACCUM]]) -> ([[TILE]])
-// CHECK:   %[[ARG0:.*]], %{{.*}} = load_view_tko {{.*}}[%[[BLOCK]], %[[IVAR]]]
 // CHECK:   %[[MUL:.*]] = muli %[[IVAR]], %[[C128]] : tile<i32>
 // CHECK:   %[[MUL1:.*]] = reshape %[[MUL]] : tile<i32> -> tile<1xi32>
 // CHECK:   %[[MUL2:.*]] = broadcast %[[MUL1]] : tile<1xi32> -> tile<128xi32>
@@ -206,6 +241,7 @@ nv_tensor_ir.graph @test_pad_mask_no_loop(
 // CHECK:   %[[CMP:.*]] = cmpi less_than %[[ADD]], %[[C500]], unsigned : tile<128xi32> -> tile<128xi1>
 // CHECK:   %[[CMP1:.*]] = reshape %[[CMP]] : tile<128xi1> -> tile<1x128xi1>
 // CHECK:   %[[CMP2:.*]] = broadcast %[[CMP1]] : tile<1x128xi1> -> tile<32x128xi1>
+// CHECK:   %[[ARG0:.*]], %{{.*}} = load_view_tko {{.*}}[%[[BLOCK]], %[[IVAR]]]
 // CHECK:   %[[MASKED:.*]] = select %[[CMP2]], %[[ARG0]], %[[ACCUM]] : tile<32x128xi1>, [[TILE]]
 // CHECK:   %[[INNER:.*]] = mulf %[[IARG]], %[[MASKED]] : [[TILE]]
 // CHECK:   continue %[[INNER]] : [[TILE]]
@@ -241,7 +277,6 @@ nv_tensor_ir.graph @test_pad_mask_one_loop(
 // CHECK-SAME: iter_values(%[[IARG1:.*]] = %[[ACCUM]]) -> ([[TILE]])
 // CHECK:   %[[LOOP2:.*]] = for %[[IVAR2:.*]] in (%[[ZERO]] to %[[C8]], step %[[ONE]])
 // CHECK-SAME: iter_values(%[[IARG2:.*]] = %[[IARG1]]) -> ([[TILE]])
-// CHECK:     %[[ARG0:.*]], %{{.*}} = load_view_tko {{.*}}[%[[BLOCK]], %[[IVAR1]], %[[IVAR2]]]
 // CHECK:     %[[A_MUL:.*]] = muli %[[IVAR1]], %[[C16]] : tile<i32>
 // CHECK:     %[[A_MUL1:.*]] = reshape %[[A_MUL]] : tile<i32> -> tile<1xi32>
 // CHECK:     %[[A_MUL2:.*]] = broadcast %[[A_MUL1]] : tile<1xi32> -> tile<16xi32>
@@ -261,6 +296,7 @@ nv_tensor_ir.graph @test_pad_mask_one_loop(
 // CHECK:     %[[MASK:.*]] = andi %[[A_CMP2]], %[[B_CMP2]] : tile<16x8xi1>
 // CHECK:     %[[MASK1:.*]] = reshape %[[MASK]] : tile<16x8xi1> -> tile<1x16x8xi1>
 // CHECK:     %[[MASK2:.*]] = broadcast %[[MASK1]] : tile<1x16x8xi1> -> tile<32x16x8xi1>
+// CHECK:     %[[ARG0:.*]], %{{.*}} = load_view_tko {{.*}}[%[[BLOCK]], %[[IVAR1]], %[[IVAR2]]]
 // CHECK:     %[[MASKED:.*]] = select %[[MASK2]], %[[ARG0]], %[[ACCUM]] : tile<32x16x8xi1>, [[TILE]]
 // CHECK:     %[[INNER:.*]] = mulf %[[IARG2]], %[[MASKED]] : [[TILE]]
 // CHECK:     continue %[[INNER]] : [[TILE]]
@@ -289,12 +325,12 @@ nv_tensor_ir.graph @test_pad_mask_two_loops(
 // CHECK-NOT: padding_value
 // CHECK-DAG: %[[C50:.*]] = constant <i32: 50>
 // CHECK-DAG: %[[NEUTRAL:.*]] = constant <f32: 0xFF800000> : [[TILE:tile<32x64xf32>]]
-// CHECK: %[[INPUT:.*]], %{{.*}} = load_view_tko {{.*}} -> [[TILE]]
-// CHECK: %[[NEG:.*]] = negf %[[INPUT]] : [[TILE]]
 // CHECK: %[[IOTA:.*]] = iota : tile<64xi32>
 // CHECK: %[[CMP:.*]] = cmpi less_than %[[IOTA]], %[[C50]], unsigned : tile<64xi32> -> tile<64xi1>
 // CHECK: %[[CMP1:.*]] = reshape %[[CMP]] : tile<64xi1> -> tile<1x64xi1>
 // CHECK: %[[CMP2:.*]] = broadcast %[[CMP1]] : tile<1x64xi1> -> tile<32x64xi1>
+// CHECK: %[[INPUT:.*]], %{{.*}} = load_view_tko {{.*}} -> [[TILE]]
+// CHECK: %[[NEG:.*]] = negf %[[INPUT]] : [[TILE]]
 // CHECK: %[[MASKED:.*]] = select %[[CMP2]], %[[NEG]], %[[NEUTRAL]] : tile<32x64xi1>, [[TILE]]
 // CHECK: %[[RESULT:.*]] = reduce %[[MASKED]] dim=1
 // CHECK:   (%[[VAL:.*]]: tile<f32>, %[[ACC:.*]]: tile<f32>)
@@ -331,4 +367,34 @@ nv_tensor_ir.graph @test_pad_abs_max(
   %out = reduce(%abs) <dimensions = [1], reduction_mode = <max>>
     : tensor<64x50xf32> -> tensor<64x1xf32>
   results %out : tensor<64x1xf32>
+}
+
+// -----
+
+// Converting through f8E4M3FN cannot forward -infinity load padding because
+// f8E4M3FN has no infinity representation and would convert -inf to NaN; the
+// strip must be masked instead.
+// CHECK-LABEL: entry @test_pad_fp8_convert_max(
+// CHECK-NOT: padding_value
+// CHECK-DAG: %[[NEUTRAL:.*]] = constant <f16: 0xFC00> : tile<32x64xf16>
+// CHECK-DAG: %[[C50:.*]] = constant <i32: 50> : tile<64xi32>
+// CHECK: %[[IOTA:.*]] = iota : tile<64xi32>
+// CHECK: %[[CMP:.*]] = cmpi less_than %[[IOTA]], %[[C50]], unsigned : tile<64xi32> -> tile<64xi1>
+// CHECK: %[[CMP_RESHAPE:.*]] = reshape %[[CMP]] : tile<64xi1> -> tile<1x64xi1>
+// CHECK: %[[CMP_BCAST:.*]] = broadcast %[[CMP_RESHAPE]] : tile<1x64xi1> -> tile<32x64xi1>
+// CHECK: %[[INPUT:.*]], %{{.*}} = load_view_tko {{.*}} -> tile<32x64xf32>
+// CHECK: %[[TO_FP8:.*]] = ftof %[[INPUT]] {{.*}}: tile<32x64xf32> -> tile<32x64xf8E4M3FN>
+// CHECK: %[[TO_F16:.*]] = ftof %[[TO_FP8]] {{.*}}: tile<32x64xf8E4M3FN> -> tile<32x64xf16>
+// CHECK: %[[MASKED:.*]] = select %[[CMP_BCAST]], %[[TO_F16]], %[[NEUTRAL]] : tile<32x64xi1>, tile<32x64xf16>
+// CHECK: %[[RESULT:.*]] = reduce %[[MASKED]] dim=1
+// CHECK: %[[OUT_FP8:.*]] = ftof %[[RESULT]] {{.*}}: tile<32xf16> -> tile<32xf8E4M3FN>
+// CHECK: store_view_tko weak %[[OUT_FP8]],
+nv_tensor_ir.graph @test_pad_fp8_convert_max(
+    %arg0: tensor<64x50xf32>
+    ) -> (tensor<64x1xf8E4M3FN>)
+    attributes {tile_size = array<i32: 32>} {
+  %fp8 = convert %arg0 : tensor<64x50xf32> -> tensor<64x50xf8E4M3FN>
+  %out = reduce(%fp8) <dimensions = [1], reduction_mode = <max>>
+    : tensor<64x50xf8E4M3FN> -> tensor<64x1xf8E4M3FN>
+  results %out : tensor<64x1xf8E4M3FN>
 }

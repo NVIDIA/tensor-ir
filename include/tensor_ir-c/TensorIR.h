@@ -282,15 +282,18 @@ MLIR_CAPI_EXPORTED MlirLogicalResult mlirTensorIRCalculateCacheKey(
     MlirStringCallback keyCallback, void *keyUserData,
     MlirStringCallback errorCallback, void *errorUserData);
 
-/// Receives one tile shape. `shape` contains `rank` extents and is valid only
-/// for the duration of the callback.
+/// Receives one complete tile configuration. `shape` concatenates the tiles of
+/// normalized computation regions in IR order; `rank` is the total number of
+/// extents. The array is valid only for the duration of the callback.
 typedef void (*MlirTensorIRTileCandidateCallback)(const int32_t *shape,
                                                   size_t rank, void *userData);
 
-/// Analyzes exactly one graph in place using the CUDA Tile compiler and sends
-/// tile candidates to `candidateCallback` in best-first order. Requires a
+/// Analyzes exactly one graph using the CUDA Tile compiler and sends tile
+/// configurations to `candidateCallback`, ordered by the sum of their
+/// per-region candidate ranks. Generated configurations are recorded as the
+/// graph's `tile_candidates`; the graph is otherwise unchanged. Requires a
 /// positive maxTileCandidates or a tile hint. An explicit invocation tile size
-/// produces no callbacks. The module may also be modified on failure.
+/// produces no callbacks.
 ///
 /// `module`, `invocation`, and `candidateCallback` must not be NULL. On failure,
 /// no candidates are delivered and an error is optionally sent to

@@ -1,4 +1,3 @@
-// RUN: tensor_ir-opt -tir-expand-ops -discover-iteration-space-info -convert-tensor-to-cuda-tile -split-input-file %s | FileCheck %s --check-prefixes=CHECK,AFFINE
 // RUN: tensor_ir-opt -layout-propagation-pipeline -split-input-file %s | FileCheck %s --check-prefixes=CHECK,LAYOUT
 
 // Verify lowering of pointwise operations for a floating point type (F32).
@@ -72,8 +71,6 @@ nv_tensor_ir.graph @test_constant_op() -> tensor<128xf32> {
 
 // Compile-time splats become shaped constants in both pipelines.
 // CHECK-LABEL: entry @test_splat_op(
-// AFFINE: %[[RESULT:.*]] = constant <f32: 0.000000e+00> : tile<{{[0-9]+}}xf32>
-// AFFINE: store_view_tko weak %[[RESULT]]
 // LAYOUT: %[[RESULT:.*]] = constant <f32: 0.000000e+00> : tile<{{[0-9]+}}xf32>
 // LAYOUT-NOT: reshape
 // LAYOUT-NOT: broadcast

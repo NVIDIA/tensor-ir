@@ -44,12 +44,6 @@ def HostOSEnum : CompilerOptionEnum<
     [CompilerOptionEnumCase<"Windows", 0, "windows", "Windows">,
      CompilerOptionEnumCase<"Linux", 1, "linux", "Linux">]>;
 
-def CudaTileCodegenStrategyEnum : CompilerOptionEnum<
-    "CudaTileCodegenStrategy", "TensorIR-to-CUDA-Tile lowering strategy",
-    [CompilerOptionEnumCase<"AffineMap", 0, "affine-map">,
-     CompilerOptionEnumCase<"LayoutPropagation", 1, "layout-propagation">]> {
-}
-
 def ArtifactKindEnum : CompilerOptionEnum<
     "ArtifactKind", "CUDA Tile device artifact",
     [CompilerOptionEnumCase<"TileIR", 0, "tileir",

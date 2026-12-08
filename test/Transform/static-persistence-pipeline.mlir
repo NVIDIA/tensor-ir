@@ -1,6 +1,6 @@
 // RUN: tensor_ir-opt %s --split-input-file \
-// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides,tile-selection),tir-bufferize,func.func(tir-form-grid,tir-static-persistence{sm-count=2 occupancy=1}))' \
-// RUN:   | FileCheck %s
+// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides),tir-bufferize,func.func(tir-normalize,tile-selection,tir-form-grid,tir-static-persistence{sm-count=2 \
+// RUN:   occupancy=1}))' | FileCheck %s
 // RUN: tensor_ir-opt %s --split-input-file --layout-propagation-pipeline="sm-count=2 occupancy=1 persistence-mode=static" \
 // RUN:   | FileCheck %s --check-prefix=LOWERED
 
@@ -108,10 +108,12 @@ nv_tensor_ir.graph @fits_grid(%input: tensor<32xf32>)
 // LOWERED-LABEL: entry @dynamic_grid(
 //    LOWERED-SAME: %[[INPUT:[^:]+]]: tile<ptr<f32>>
 //    LOWERED-SAME: %[[IROWS:[^:]+]]: tile<i32>
-//    LOWERED-SAME: %[[ISTRIDE:[^:]+]]: tile<i32>
+//    LOWERED-SAME: %[[ISTRIDE_IN:[^:]+]]: tile<i32>
 //    LOWERED-SAME: %[[OUTPUT:[^:]+]]: tile<ptr<f32>>
 //    LOWERED-SAME: %[[OROWS:[^:]+]]: tile<i32>
-//    LOWERED-SAME: %[[OSTRIDE:[^:]+]]: tile<i32>
+//    LOWERED-SAME: %[[OSTRIDE_IN:[^:]+]]: tile<i32>
+//     LOWERED-DAG: %[[ISTRIDE:.*]] = assume bounded<0, ?>, %[[ISTRIDE_IN]] : tile<i32>
+//     LOWERED-DAG: %[[OSTRIDE:.*]] = assume bounded<0, ?>, %[[OSTRIDE_IN]] : tile<i32>
 //     LOWERED-DAG: %[[BLOCK:[^,]+]], %{{[^,]+}}, %{{[^,]+}} = get_tile_block_id
 //     LOWERED-DAG: %[[GRID:[^,]+]], %{{[^,]+}}, %{{[^,]+}} = get_num_tile_blocks
 //     LOWERED-DAG: %[[C4:.*]] = constant <i32: 4>

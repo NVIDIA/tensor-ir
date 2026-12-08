@@ -4,10 +4,13 @@ add_public_tablegen_target(TensorIROpsCanonicalizationIncGen)
 
 add_tensor_ir_dialect_library(NVTensorIRDialect
   Canonicalization.cpp
+  DomainBuilders.cpp
+  ExternalModels.cpp
   TensorAttrs.cpp
   TensorDialect.cpp
   TensorOps.cpp
   TensorTypes.cpp
+  TileableOpModels.cpp
 
   DEPENDS
   TensorIRIncGen
@@ -18,7 +21,9 @@ add_tensor_ir_dialect_library(NVTensorIRDialect
   NVTensorIR::CompilerOptionsEnums
   NVTensorIR::PolyExprs
   NVTensorIR::Support
+  MLIRArithDialect
   MLIRControlFlowInterfaces
+  MLIRDialectUtils
   MLIRFunctionInterfaces
   MLIRGPUDialect
   MLIRInferTypeOpInterface

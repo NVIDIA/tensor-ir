@@ -1,22 +1,20 @@
 // RUN: tensor_ir-opt %s -layout-propagation-pipeline -split-input-file | FileCheck %s
 // RUN: tensor_ir-opt %s \
-// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(tir-decompose-reshape,materialize-default-strides),test-layout-normalization)' \
+// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(tir-decompose-reshape,materialize-default-strides),tir-bufferize,test-layout-normalization)' \
 // RUN:   --split-input-file -o /dev/null \
 // RUN:   | FileCheck %s --check-prefix=LAYOUT
 
 // RUN: tensor_ir-opt %s \
-// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(tir-decompose-reshape,materialize-default-strides,tile-analyzer,tile-selection),tir-bufferize,func.func(tir-form-grid{reduction-tile-size=4}))' \
-// RUN:   --split-input-file \
-// RUN:   | FileCheck %s --check-prefix=GRID \
-// RUN:   --implicit-check-not='nv_tensor_ir.scan_slice' --implicit-check-not='scan_reduction'
+// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(tir-decompose-reshape,materialize-default-strides),tir-bufferize,func.func(tir-normalize,tile-analyzer,tile-selection,tir-form-grid{reduction-tile-size=4}))' \
+// RUN:   --split-input-file | FileCheck %s --check-prefix=GRID \
+// RUN:   --implicit-check-not='nv_tensor_ir.scan_slice' \
+// RUN:   --implicit-check-not='scan_reduction'
 
 // Strided streaming input, interleaved ordinary output, and a downstream
 // pointwise operation whose composite layout contains the scan_slice.
 // LAYOUT-LABEL: layout normalization for @generic_add_scan
-//  LAYOUT-NEXT: iteration_space: #nv_tensor_ir.composite_source<
-//  LAYOUT-SAME: #nv_tensor_ir.scan_slice_source<
-//  LAYOUT-SAME: inputs = [#nv_tensor_ir.scan_slice_input<source =
-//  LAYOUT-SAME: #nv_tensor_ir.tensor_source<0, 0, "(2,8):(16,2)">, dim = 0, extent = 5, stride = 64>]
+//  LAYOUT: root = composite_source<
+//  LAYOUT-SAME: scan_slice_source<carry = tensor_source<arg1, 0, "(2,8):(8,1)">>
 
 //  CHECK-LABEL: entry @generic_add_scan(
 //   CHECK-SAME:  %[[VALUES:[^ ,:]+]]: tile<ptr<f32>>,
@@ -110,7 +108,7 @@ nv_tensor_ir.graph @generic_add_scan(
 
 // Composite carry, no streaming output, and ordinary downstream pointwise.
 // LAYOUT-LABEL: layout normalization for @pointwise_carry_scan
-//  LAYOUT-NEXT: iteration_space: #nv_tensor_ir.scan_slice_source<carry = #nv_tensor_ir.composite_source<
+//  LAYOUT: root = scan_slice_source<carry = composite_source<
 
 //  CHECK-LABEL: entry @pointwise_carry_scan(
 //   CHECK-SAME:  %[[VALUES:[^ ,:]+]]: tile<ptr<f32>>,
@@ -194,9 +192,7 @@ nv_tensor_ir.graph @pointwise_carry_scan(
 // A scan_slice reduction uses the complete carry tile even when the ordinary
 // reduction strip-mining option is smaller than that tile.
 // LAYOUT-LABEL: layout normalization for @state_passing_scan_slice_reverse
-//  LAYOUT-NEXT: iteration_space: #nv_tensor_ir.scan_slice_source<
-//  LAYOUT-SAME: "(1,2,4,8):(0,32,8,1)"
-//  LAYOUT-SAME: output_dims = [2, 2],
+//  LAYOUT: root = scan_slice_source<carry = tensor_source<arg3, 0, "(1,2,4,8):(0,32,8,1)">>
 
 //  CHECK-LABEL: entry @state_passing_scan_slice_reverse(
 //   CHECK-SAME:  %[[PREVIOUS:[^ ,:]+]]: tile<ptr<bf16>>,
@@ -216,33 +212,35 @@ nv_tensor_ir.graph @pointwise_carry_scan(
 //        CHECK: %[[DFINAL_VIEW:.+]] = make_tensor_view
 //   CHECK-SAME: %[[DFINAL]], shape = [2, 4, 8], strides = [32, 8, 1]
 //        CHECK: %[[DFINAL_PARTITION:.+]] = make_partition_view %[[DFINAL_VIEW]]
-//        CHECK: %[[LOAD_DFINAL:.+]], %{{[^ ,]+}} = load_view_tko weak %[[DFINAL_PARTITION]][%[[C0]], %[[C0]], %[[C0]]]
-//        CHECK: %[[READ_DFINAL:.+]] = reshape %[[LOAD_DFINAL]] : tile<2x4x8xbf16> -> tile<1x2x4x8xbf16>
-//        CHECK: %[[INITIAL_CARRY:.+]] = ftof %[[READ_DFINAL]] : tile<1x2x4x8xbf16> -> tile<1x2x4x8xf32>
+//        CHECK: %[[READ_DFINAL:.+]], %{{[^ ,]+}} = load_view_tko weak %[[DFINAL_PARTITION]][%[[C0]], %[[C0]], %[[C0]]]
+//        CHECK: %[[DFINAL_TILE:.+]] = reshape %[[READ_DFINAL]] : tile<2x4x8xbf16> -> tile<1x2x4x8xbf16>
+//        CHECK: %[[INITIAL_CARRY:.+]] = ftof %[[DFINAL_TILE]] : tile<1x2x4x8xbf16> -> tile<1x2x4x8xf32>
 //        CHECK: %[[FINAL_CARRY:.+]] = for %[[IV:.+]] in (%[[C0]] to %[[C4]], step %[[C1]]) : tile<i32>
 //   CHECK-SAME:    iter_values(%[[CARRY:.+]] = %[[INITIAL_CARRY]]) -> (tile<1x2x4x8xf32>) {
 //        CHECK:   %[[STEP:.+]] = subi %[[C3]], %[[IV]] : tile<i32>
 //        CHECK:   %[[MULI:.+]] = muli %[[STEP]], %[[C64]] : tile<i32>
-//        CHECK:   %[[PREVIOUS_PTR:.+]] = offset %[[PREVIOUS]], %[[MULI]]
-//        CHECK:   %[[PREVIOUS_VIEW:.+]] = make_tensor_view %[[PREVIOUS_PTR]], shape = [2, 4, 8], strides = [32, 8, 1]
-//        CHECK:   %[[PREVIOUS_PARTITION:.+]] = make_partition_view %[[PREVIOUS_VIEW]]
-//        CHECK:   %[[LOAD_PREVIOUS:.+]], %{{.+}} = load_view_tko weak %[[PREVIOUS_PARTITION]][%[[C0]], %[[C0]], %[[C0]]]
-//        CHECK:   %[[READ_PREVIOUS:.+]] = reshape %[[LOAD_PREVIOUS]] : tile<2x4x8xbf16> -> tile<1x2x4x8xbf16>
-//        CHECK:   %[[DA_PTR:.+]] = offset %[[DA]], %[[STEP]]
-//        CHECK:   %[[DA_VIEW:.+]] = make_tensor_view %[[DA_PTR]], shape = [2], strides = [4]
-//        CHECK:   %[[DA_PARTITION:.+]] = make_partition_view %[[DA_VIEW]]
-//        CHECK:   %[[LOAD_DA:.+]], %{{.+}} = load_view_tko weak %[[DA_PARTITION]][%[[C0]]]
 //        CHECK:   %[[DPREVIOUS_PTR:.+]] = offset %[[DPREVIOUS]], %[[MULI]]
 //        CHECK:   %[[DPREVIOUS_VIEW:.+]] = make_tensor_view %[[DPREVIOUS_PTR]], shape = [2, 4, 8], strides = [32, 8, 1]
 //        CHECK:   %[[DPREVIOUS_PARTITION:.+]] = make_partition_view %[[DPREVIOUS_VIEW]]
-//        CHECK:   %[[LOAD_DPREVIOUS:.+]], %{{.+}} = load_view_tko weak %[[DPREVIOUS_PARTITION]][%[[C0]], %[[C0]], %[[C0]]]
-//        CHECK:   %[[READ_DPREVIOUS:.+]] = reshape %[[LOAD_DPREVIOUS]] : tile<2x4x8xbf16> -> tile<1x2x4x8xbf16>
-//        CHECK:   %[[PREV_F32:.+]] = ftof %[[READ_PREVIOUS]] : tile<1x2x4x8xbf16> -> tile<1x2x4x8xf32>
-//        CHECK:   %[[DPREV_F32:.+]] = ftof %[[READ_DPREVIOUS]] : tile<1x2x4x8xbf16> -> tile<1x2x4x8xf32>
-//        CHECK:   %[[DA_EXPANDED:.+]] = reshape %[[LOAD_DA]] : tile<2xf32> -> tile<1x2x1x1xf32>
+//        CHECK:   %[[READ_DPREVIOUS:.+]], %{{.+}} = load_view_tko weak %[[DPREVIOUS_PARTITION]][%[[C0]], %[[C0]], %[[C0]]]
+//        CHECK:   %[[DPREVIOUS_TILE:.+]] = reshape %[[READ_DPREVIOUS]] : tile<2x4x8xbf16> -> tile<1x2x4x8xbf16>
+//        CHECK:   %[[DPREV_F32:.+]] = ftof %[[DPREVIOUS_TILE]] : tile<1x2x4x8xbf16> -> tile<1x2x4x8xf32>
+//        CHECK:   %[[DA_PTR:.+]] = offset %[[DA]], %[[STEP]]
+//        CHECK:   %[[DA_VIEW:.+]] = make_tensor_view %[[DA_PTR]], shape = [2], strides = [4]
+//        CHECK:   %[[DA_PARTITION:.+]] = make_partition_view %[[DA_VIEW]]
+//        CHECK:   %[[READ_DA:.+]], %{{.+}} = load_view_tko weak %[[DA_PARTITION]][%[[C0]]]
+//        CHECK:   %[[DA_EXPANDED:.+]] = reshape %[[READ_DA]] : tile<2xf32> -> tile<1x2x1x1xf32>
 //        CHECK:   %[[BROADCAST:.+]] = broadcast %[[DA_EXPANDED]] : tile<1x2x1x1xf32> -> tile<1x2x4x8xf32>
 //        CHECK:   %[[DECAY:.+]] = exp %[[BROADCAST]] : tile<1x2x4x8xf32>
+//        CHECK:   %[[DECAYED_CARRY:.+]] = mulf %[[CARRY]], %[[DECAY]] : tile<1x2x4x8xf32>
+//        CHECK:   %[[NEXT:.+]] = addf %[[DECAYED_CARRY]], %[[DPREV_F32]] : tile<1x2x4x8xf32>
 //        CHECK:   %[[DCHUNK_STEP:.+]] = ftof %[[CARRY]] : tile<1x2x4x8xf32> -> tile<1x2x4x8xbf16>
+//        CHECK:   %[[PREVIOUS_PTR:.+]] = offset %[[PREVIOUS]], %[[MULI]]
+//        CHECK:   %[[PREVIOUS_VIEW:.+]] = make_tensor_view %[[PREVIOUS_PTR]], shape = [2, 4, 8], strides = [32, 8, 1]
+//        CHECK:   %[[PREVIOUS_PARTITION:.+]] = make_partition_view %[[PREVIOUS_VIEW]]
+//        CHECK:   %[[READ_PREVIOUS:.+]], %{{.+}} = load_view_tko weak %[[PREVIOUS_PARTITION]][%[[C0]], %[[C0]], %[[C0]]]
+//        CHECK:   %[[PREVIOUS_TILE:.+]] = reshape %[[READ_PREVIOUS]] : tile<2x4x8xbf16> -> tile<1x2x4x8xbf16>
+//        CHECK:   %[[PREV_F32:.+]] = ftof %[[PREVIOUS_TILE]] : tile<1x2x4x8xbf16> -> tile<1x2x4x8xf32>
 //        CHECK:   %[[CARRY_PREV:.+]] = mulf %[[CARRY]], %[[PREV_F32]] : tile<1x2x4x8xf32>
 //        CHECK:   %[[DDA_PRODUCT:.+]] = mulf %[[CARRY_PREV]], %[[DECAY]] : tile<1x2x4x8xf32>
 //        CHECK:   %[[REDUCE:.+]] = reduce %[[DDA_PRODUCT]] dim=3 identities=[0.000000e+00 : f32] : tile<1x2x4x8xf32> -> tile<1x2x4xf32>
@@ -250,8 +248,6 @@ nv_tensor_ir.graph @pointwise_carry_scan(
 //        CHECK:     %[[REDUCE_SUM:.+]] = addf %[[REDUCE_RHS]], %[[REDUCE_LHS]] : tile<f32>
 //        CHECK:     yield %[[REDUCE_SUM]] : tile<f32>
 //        CHECK:   %[[DDA_STEP:.+]] = reshape %[[REDUCE]] : tile<1x2x4xf32> -> tile<1x2x4x1xf32>
-//        CHECK:   %[[DECAYED_CARRY:.+]] = mulf %[[CARRY]], %[[DECAY]] : tile<1x2x4x8xf32>
-//        CHECK:   %[[NEXT:.+]] = addf %[[DECAYED_CARRY]], %[[DPREV_F32]] : tile<1x2x4x8xf32>
 //        CHECK:   %[[MULI_2:.+]] = muli %[[STEP]], %[[C32]] : tile<i32>
 //        CHECK:   %[[DCHUNK_TILE:.+]] = reshape %[[DCHUNK_STEP]] : tile<1x2x4x8xbf16> -> tile<2x4x8xbf16>
 //        CHECK:   %[[DCHUNK_PTR:.+]] = offset %[[DCHUNK]], %[[MULI_2]]
@@ -281,10 +277,10 @@ nv_tensor_ir.graph @pointwise_carry_scan(
 //    GRID-SAME:  %[[DDA:[^ ,:]+]]: memref<1x2x4x4x1xf32, strided<[32, 16, 4, 1, 1]>
 //    GRID-SAME:  %[[FINAL_OUT:[^ ,:]+]]: memref<1x2x4x8xbf16, strided<[64, 32, 8, 1]>
 //         GRID: scf.forall (%{{.+}}) in (1) {
-//         GRID: %[[VIEW3:.*]] = memref.reinterpret_cast %[[DFINAL]] to offset: [0], sizes: [2, 4, 8], strides: [32, 8, 1]
-//         GRID:   %[[LOAD_DFINAL:.+]] = nv_tensor_ir.load %[[VIEW3]] tile_indices [0, 0, 0], alignment 2
-//         GRID:   %[[READ_DFINAL:.+]] = nv_tensor_ir.reshape %[[LOAD_DFINAL]] : tensor<2x4x8xbf16> -> tensor<1x2x4x8xbf16>
-//         GRID:   %[[INITIAL_CARRY:.+]] = nv_tensor_ir.convert %[[READ_DFINAL]] : tensor<1x2x4x8xbf16> -> tensor<1x2x4x8xf32>
+//         GRID:   %[[DFINAL_VIEW:.*]] = memref.reinterpret_cast %[[DFINAL]] to offset: [0], sizes: [2, 4, 8], strides: [32, 8, 1]
+//         GRID:   %[[READ_DFINAL:.+]] = nv_tensor_ir.load %[[DFINAL_VIEW]] tile_indices [0, 0, 0], alignment 2
+//         GRID:   %[[DFINAL_TILE:.+]] = nv_tensor_ir.reshape %[[READ_DFINAL]] : tensor<2x4x8xbf16> -> tensor<1x2x4x8xbf16>
+//         GRID:   %[[INITIAL_CARRY:.+]] = nv_tensor_ir.convert %[[DFINAL_TILE]] : tensor<1x2x4x8xbf16> -> tensor<1x2x4x8xf32>
 //     GRID-DAG:   %[[C0:.+]] = arith.constant 0 : index
 //     GRID-DAG:   %[[C4:.+]] = arith.constant 4 : index
 //     GRID-DAG:   %[[C1:.+]] = arith.constant 1 : index
@@ -296,34 +292,34 @@ nv_tensor_ir.graph @pointwise_carry_scan(
 //         GRID:     %[[MULI:.+]] = arith.muli %[[STEP]], %[[C64]] : index
 //         GRID:     %[[C0_2:.+]] = arith.constant 0 : index
 //         GRID:     %[[ADDI:.+]] = arith.addi %[[C0_2]], %[[MULI]] : index
-//         GRID: %[[PREVIOUS_VIEW:.*]] = memref.reinterpret_cast %[[PREVIOUS]] to offset: [%[[ADDI]]], sizes: [2, 4, 8], strides: [32, 8, 1]
-//         GRID: %[[LOAD_PREVIOUS:.+]] = nv_tensor_ir.load %[[PREVIOUS_VIEW]] tile_indices [0, 0, 0], alignment 2
-//         GRID: %[[READ_PREVIOUS:.+]] = nv_tensor_ir.reshape %[[LOAD_PREVIOUS]] : tensor<2x4x8xbf16> -> tensor<1x2x4x8xbf16>
+//         GRID: %[[DPREVIOUS_VIEW:.*]] = memref.reinterpret_cast %[[DPREVIOUS]] to offset: [%[[ADDI]]], sizes: [2, 4, 8], strides: [32, 8, 1]
+//         GRID: %[[READ_DPREVIOUS:.+]] = nv_tensor_ir.load %[[DPREVIOUS_VIEW]] tile_indices [0, 0, 0], alignment 2
+//         GRID:     %[[DPREVIOUS_TILE:.+]] = nv_tensor_ir.reshape %[[READ_DPREVIOUS]] : tensor<2x4x8xbf16> -> tensor<1x2x4x8xbf16>
+//         GRID:     %[[DPREV_F32:.+]] = nv_tensor_ir.convert %[[DPREVIOUS_TILE]] : tensor<1x2x4x8xbf16> -> tensor<1x2x4x8xf32>
 //         GRID:     %[[C1_2:.+]] = arith.constant 1 : index
 //         GRID:     %[[MULI_2:.+]] = arith.muli %[[STEP]], %[[C1_2]] : index
 //         GRID:     %[[C0_3:.+]] = arith.constant 0 : index
 //         GRID:     %[[ADDI_2:.+]] = arith.addi %[[C0_3]], %[[MULI_2]] : index
 //         GRID: %[[VIEW4:.*]] = memref.reinterpret_cast %[[DA]] to offset: [%[[ADDI_2]]], sizes: [2], strides: [4]
-//         GRID:     %[[LOAD_DA:.+]] = nv_tensor_ir.load %[[VIEW4]] tile_indices [0], alignment 4
-//         GRID:     %[[READ_DA:.+]] = nv_tensor_ir.reshape %[[LOAD_DA]] : tensor<2xf32> -> tensor<1x2xf32>
+//         GRID:     %[[READ_DA:.+]] = nv_tensor_ir.load %[[VIEW4]] tile_indices [0], alignment 4
+//         GRID:     %[[DA_TILE:.+]] = nv_tensor_ir.reshape %[[READ_DA]] : tensor<2xf32> -> tensor<1x2xf32>
+//         GRID:     %[[RESHAPE:.+]] = nv_tensor_ir.reshape %[[DA_TILE]] : tensor<1x2xf32> -> tensor<1x2x1x1xf32>
+//         GRID:     %[[BROADCAST:.+]] = nv_tensor_ir.broadcast %[[RESHAPE]] : tensor<1x2x1x1xf32> -> tensor<1x2x4x8xf32>
+//         GRID:     %[[DECAY:.+]] = nv_tensor_ir.exp %[[BROADCAST]] : tensor<1x2x4x8xf32>
+//         GRID:     %[[DECAYED_CARRY:.+]] = nv_tensor_ir.mul %[[CARRY]], %[[DECAY]] : tensor<1x2x4x8xf32>
+//         GRID:     %[[NEXT:.+]] = nv_tensor_ir.add %[[DPREV_F32]], %[[DECAYED_CARRY]] : tensor<1x2x4x8xf32>
+//         GRID:     %[[DCHUNK_STEP:.+]] = nv_tensor_ir.convert %[[CARRY]] : tensor<1x2x4x8xf32> -> tensor<1x2x4x8xbf16>
 //         GRID:     %[[C64_2:.+]] = arith.constant 64 : index
 //         GRID:     %[[MULI_3:.+]] = arith.muli %[[STEP]], %[[C64_2]] : index
 //         GRID:     %[[C0_4:.+]] = arith.constant 0 : index
 //         GRID:     %[[ADDI_3:.+]] = arith.addi %[[C0_4]], %[[MULI_3]] : index
-//         GRID: %[[DPREVIOUS_VIEW:.*]] = memref.reinterpret_cast %[[DPREVIOUS]] to offset: [%[[ADDI_3]]], sizes: [2, 4, 8], strides: [32, 8, 1]
-//         GRID: %[[LOAD_DPREVIOUS:.+]] = nv_tensor_ir.load %[[DPREVIOUS_VIEW]] tile_indices [0, 0, 0], alignment 2
-//         GRID: %[[READ_DPREVIOUS:.+]] = nv_tensor_ir.reshape %[[LOAD_DPREVIOUS]] : tensor<2x4x8xbf16> -> tensor<1x2x4x8xbf16>
-//         GRID:     %[[PREV_F32:.+]] = nv_tensor_ir.convert %[[READ_PREVIOUS]] : tensor<1x2x4x8xbf16> -> tensor<1x2x4x8xf32>
-//         GRID:     %[[DPREV_F32:.+]] = nv_tensor_ir.convert %[[READ_DPREVIOUS]] : tensor<1x2x4x8xbf16> -> tensor<1x2x4x8xf32>
-//         GRID:     %[[RESHAPE:.+]] = nv_tensor_ir.reshape %[[READ_DA]] : tensor<1x2xf32> -> tensor<1x2x1x1xf32>
-//         GRID:     %[[BROADCAST:.+]] = nv_tensor_ir.broadcast %[[RESHAPE]] : tensor<1x2x1x1xf32> -> tensor<1x2x4x8xf32>
-//         GRID:     %[[DECAY:.+]] = nv_tensor_ir.exp %[[BROADCAST]] : tensor<1x2x4x8xf32>
-//         GRID:     %[[DCHUNK_STEP:.+]] = nv_tensor_ir.convert %[[CARRY]] : tensor<1x2x4x8xf32> -> tensor<1x2x4x8xbf16>
+//         GRID: %[[PREVIOUS_VIEW:.*]] = memref.reinterpret_cast %[[PREVIOUS]] to offset: [%[[ADDI_3]]], sizes: [2, 4, 8], strides: [32, 8, 1]
+//         GRID: %[[READ_PREVIOUS:.+]] = nv_tensor_ir.load %[[PREVIOUS_VIEW]] tile_indices [0, 0, 0], alignment 2
+//         GRID:     %[[PREVIOUS_TILE:.+]] = nv_tensor_ir.reshape %[[READ_PREVIOUS]] : tensor<2x4x8xbf16> -> tensor<1x2x4x8xbf16>
+//         GRID:     %[[PREV_F32:.+]] = nv_tensor_ir.convert %[[PREVIOUS_TILE]] : tensor<1x2x4x8xbf16> -> tensor<1x2x4x8xf32>
 //         GRID:     %[[CARRY_PREV:.+]] = nv_tensor_ir.mul %[[CARRY]], %[[PREV_F32]] : tensor<1x2x4x8xf32>
 //         GRID:     %[[DDA_PRODUCT:.+]] = nv_tensor_ir.mul %[[CARRY_PREV]], %[[DECAY]] : tensor<1x2x4x8xf32>
 //         GRID:     %[[REDUCE__MUL_41_:.+]] = nv_tensor_ir.reduce(%[[DDA_PRODUCT]]) <dimensions = [3], reduction_mode = <add>> : tensor<1x2x4x8xf32> -> tensor<1x2x4x1xf32>
-//         GRID:     %[[DECAYED_CARRY:.+]] = nv_tensor_ir.mul %[[CARRY]], %[[DECAY]] : tensor<1x2x4x8xf32>
-//         GRID:     %[[NEXT:.+]] = nv_tensor_ir.add %[[DPREV_F32]], %[[DECAYED_CARRY]] : tensor<1x2x4x8xf32>
 //         GRID:     %[[C32:.+]] = arith.constant 32 : index
 //         GRID:     %[[MULI_4:.+]] = arith.muli %[[STEP]], %[[C32]] : index
 //         GRID:     %[[C0_5:.+]] = arith.constant 0 : index
@@ -341,8 +337,8 @@ nv_tensor_ir.graph @pointwise_carry_scan(
 //         GRID:     scf.yield %[[NEXT]] : tensor<1x2x4x8xf32>
 //         GRID:   %[[FINAL_BF16:.+]] = nv_tensor_ir.convert %[[FINAL_CARRY]] : tensor<1x2x4x8xf32> -> tensor<1x2x4x8xbf16>
 //         GRID:   %[[FINAL_TILE:.+]] = nv_tensor_ir.reshape %[[FINAL_BF16]] : tensor<1x2x4x8xbf16> -> tensor<2x4x8xbf16>
-//         GRID: %[[VIEW7:.*]] = memref.reinterpret_cast %[[FINAL_OUT]] to offset: [0], sizes: [2, 4, 8], strides: [32, 8, 1]
-//         GRID:   nv_tensor_ir.store %[[FINAL_TILE]], %[[VIEW7]] tile_indices [0, 0, 0], alignment 2
+//         GRID:   %[[FINAL_OUT_VIEW:.+]] = memref.reinterpret_cast %[[FINAL_OUT]] to offset: [0], sizes: [2, 4, 8], strides: [32, 8, 1]
+//         GRID:   nv_tensor_ir.store %[[FINAL_TILE]], %[[FINAL_OUT_VIEW]] tile_indices [0, 0, 0], alignment 2
 //         GRID: return
 
 nv_tensor_ir.graph @state_passing_scan_slice_reverse(

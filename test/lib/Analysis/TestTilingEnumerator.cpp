@@ -6,6 +6,7 @@
 #include "tensor_ir/Dialect/TensorIR.h"
 #include "tensor_ir/Utils/ComputeCapability.h"
 
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/Pass/Pass.h"
 
@@ -19,12 +20,15 @@ namespace {
 /// with FileCheck instead of C++ unit tests. Runs TilingEvaluator::create()
 /// plus enumerateTilings() with the max-results pass option and stashes the
 /// ordered list of candidate configs as a "tiling-candidates" array-of-strings
-/// attribute on the graph, one string per config.
+/// attribute on the program, one string per config. The program must contain
+/// one normalized computation.
 struct TestTilingEnumeratorPass
-    : public PassWrapper<TestTilingEnumeratorPass, OperationPass<GraphOp>> {
+    : public PassWrapper<TestTilingEnumeratorPass,
+                         OperationPass<func::FuncOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(TestTilingEnumeratorPass);
 
-  using Base = PassWrapper<TestTilingEnumeratorPass, OperationPass<GraphOp>>;
+  using Base =
+      PassWrapper<TestTilingEnumeratorPass, OperationPass<func::FuncOp>>;
 
   TestTilingEnumeratorPass() : Base() {}
   TestTilingEnumeratorPass(const TestTilingEnumeratorPass &other)
@@ -41,17 +45,23 @@ struct TestTilingEnumeratorPass
   }
 
   void runOnOperation() override {
-    GraphOp graphOp = getOperation();
+    func::FuncOp function = getOperation();
+    SmallVector<ComputeOp> computes(
+        function.getBody().front().getOps<ComputeOp>());
+    if (computes.size() != 1) {
+      function.emitError("expected one normalized computation");
+      return signalPassFailure();
+    }
 
     auto cc = symbolizeComputeCapability(computeCapability);
     if (!cc) {
-      graphOp.emitError("invalid compute capability: ")
+      function.emitError("invalid compute capability: ")
           << computeCapability.getValue();
       return signalPassFailure();
     }
 
     FailureOr<TilingEvaluator> evaluator =
-        TilingEvaluator::create(graphOp, getArchInfo(*cc, smCount));
+        TilingEvaluator::create(computes.front(), getArchInfo(*cc, smCount));
     if (failed(evaluator)) {
       // TilingEvaluator::create() already emits a diagnostic on failure.
       return signalPassFailure();
@@ -60,7 +70,7 @@ struct TestTilingEnumeratorPass
     SmallVector<TilingConfig> candidates =
         enumerateTilings(*evaluator, maxResults);
 
-    MLIRContext *ctx = graphOp.getContext();
+    MLIRContext *ctx = function.getContext();
     SmallVector<Attribute> candidateAttrs;
     candidateAttrs.reserve(candidates.size());
     for (const TilingConfig &config : candidates) {
@@ -68,7 +78,7 @@ struct TestTilingEnumeratorPass
       llvm::raw_string_ostream(str) << config;
       candidateAttrs.push_back(StringAttr::get(ctx, str));
     }
-    graphOp->setAttr("tiling-candidates", ArrayAttr::get(ctx, candidateAttrs));
+    function->setAttr("tiling-candidates", ArrayAttr::get(ctx, candidateAttrs));
   }
 
 private:

@@ -1,5 +1,5 @@
 // RUN: tensor_ir-opt %s \
-// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides,tile-selection{tile-size=4}),tir-bufferize,func.func(tir-form-grid))' \
+// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides),tir-bufferize,func.func(tir-normalize,tile-selection{tile-size=4},tir-form-grid))' \
 // RUN:   | FileCheck %s
 
 // A scan_slice step of four logical FP4 elements advances two bytes. All

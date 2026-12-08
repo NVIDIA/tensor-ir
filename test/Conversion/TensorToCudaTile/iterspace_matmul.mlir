@@ -38,10 +38,10 @@ nv_tensor_ir.graph @test_matmul_2d_simple(
 // CHECK: %[[LHS_VIEW:.*]] = make_tensor_view %[[IN0]], shape = [8, 32, 128], strides = [4096, 128, 1]
 // CHECK: %[[LHS_PVIEW:.*]] = make_partition_view %[[LHS_VIEW]]
 // CHECK: %[[LHS:.*]], %{{.*}} = load_view_tko weak %[[LHS_PVIEW]][%{{.*}}, %{{.*}}, %{{.*}}] : {{.*}} -> [[TILE_LHS:tile<1x32x128xf32>]]
+// CHECK: %[[LHS2:.*]] = reshape %[[LHS]] : [[TILE_LHS]] -> tile<32x128xf32>
 // CHECK: %[[RHS_VIEW:.*]] = make_tensor_view %[[IN1]], shape = [8, 128, 16], strides = [2048, 16, 1]
 // CHECK: %[[RHS_PVIEW:.*]] = make_partition_view %[[RHS_VIEW]]
 // CHECK: %[[RHS:.*]], %{{.*}} = load_view_tko weak %[[RHS_PVIEW]][%{{.*}}, %{{.*}}, %{{.*}}] : {{.*}} -> [[TILE_RHS:tile<1x128x16xf32>]]
-// CHECK: %[[LHS2:.*]] = reshape %[[LHS]] : [[TILE_LHS]] -> tile<32x128xf32>
 // CHECK: %[[RHS2:.*]] = reshape %[[RHS]] : [[TILE_RHS]] -> tile<128x16xf32>
 // CHECK: %[[MMA:.*]] = mmaf %[[LHS2]], %[[RHS2]], %[[ACCUM]]
 // CHECK: %[[RESULT:.*]] = reshape %[[MMA]] : tile<32x16xf32> -> tile<1x32x16xf32>
@@ -192,10 +192,10 @@ nv_tensor_ir.graph @test_matmul_large_one_loop(
 // CHECK:   %[[LHS_VIEW:.*]] = make_tensor_view %[[IN0]], shape = [64, 32, 32], strides = [1024, 1, 32]
 // CHECK:   %[[LHS_PVIEW:.*]] = make_partition_view %[[LHS_VIEW]]
 // CHECK:   %[[LHS:.*]], %{{.*}} = load_view_tko weak %[[LHS_PVIEW]][%[[IDX_M]], %[[IVAR1]], %[[IVAR2]]] : {{.*}} -> tile<32x16x8xf32>
+// CHECK:   %[[LHS2:.*]] = reshape %[[LHS]] : tile<32x16x8xf32> -> tile<32x128xf32>
 // CHECK:   %[[RHS_VIEW:.*]] = make_tensor_view %[[IN1]], shape = [32, 32, 48], strides = [1536, 48, 1]
 // CHECK:   %[[RHS_PVIEW:.*]] = make_partition_view %[[RHS_VIEW]]
 // CHECK:   %[[RHS:.*]], %{{.*}} = load_view_tko weak %[[RHS_PVIEW]][%[[IVAR1]], %[[IVAR2]], %[[IDX_N]]] : {{.*}} -> tile<16x8x16xf32>
-// CHECK:   %[[LHS2:.*]] = reshape %[[LHS]] : tile<32x16x8xf32> -> tile<32x128xf32>
 // CHECK:   %[[RHS2:.*]] = reshape %[[RHS]] : tile<16x8x16xf32> -> tile<128x16xf32>
 // CHECK:   %[[MMA:.*]] = mmaf %[[LHS2]], %[[RHS2]], %[[IARG2]]
 // CHECK:   continue %[[MMA]] : tile<32x16xf32>
@@ -225,18 +225,20 @@ nv_tensor_ir.graph @test_matmul_large_two_loops(
 // CHECK-LABEL: entry @test_matmul_broadcast
 // CHECK-SAME: (%[[IN0:.*]]: tile<ptr<f32>>, %[[IN1:.*]]: tile<ptr<f32>>, %[[OUT:.*]]: tile<ptr<f32>>)
 // CHECK: %[[ACCUM:.*]] = constant <f32: 0.000000e+00> : tile<32x16xf32>
+// CHECK: %[[ZERO:.*]] = constant <i32: 0> : tile<i32>
+// CHECK: %[[BLOCK:.*]], %{{.*}}, %{{.*}} = get_tile_block_id
 // CHECK: %[[LHS_VIEW:.*]] = make_tensor_view %[[IN0]], shape = [32, 128], strides = [128, 1]
 // CHECK: %[[LHS_PVIEW:.*]] = make_partition_view %[[LHS_VIEW]]
-// CHECK: %[[LHS:.*]], %{{.*}} = load_view_tko weak %[[LHS_PVIEW]][%{{.*}}, %{{.*}}] : {{.*}} -> tile<32x128xf32>
+// CHECK: %[[LHS:.*]], %{{.*}} = load_view_tko weak %[[LHS_PVIEW]][%[[ZERO]], %[[ZERO]]] : {{.*}} -> tile<32x128xf32>
 // CHECK: %[[RHS_VIEW:.*]] = make_tensor_view %[[IN1]], shape = [128, 16], strides = [16, 1]
 // CHECK: %[[RHS_PVIEW:.*]] = make_partition_view %[[RHS_VIEW]]
-// CHECK: %[[RHS:.*]], %{{.*}} = load_view_tko weak %[[RHS_PVIEW]][%{{.*}}, %{{.*}}] : {{.*}} -> tile<128x16xf32>
+// CHECK: %[[RHS:.*]], %{{.*}} = load_view_tko weak %[[RHS_PVIEW]][%[[ZERO]], %[[ZERO]]] : {{.*}} -> tile<128x16xf32>
 // CHECK: %[[MMA:.*]] = mmaf %[[LHS]], %[[RHS]], %[[ACCUM]]
 // CHECK: %[[RESHAPE:.*]] = reshape %[[MMA]] : tile<32x16xf32> -> tile<1x32x16xf32>
 // CHECK: %[[RESULT:.*]] = broadcast %[[RESHAPE]] : tile<1x32x16xf32> -> tile<2x32x16xf32>
 // CHECK: %[[OUT_VIEW:.*]] = make_tensor_view %[[OUT]], shape = [8, 32, 16], strides = [512, 16, 1]
 // CHECK: %[[OUT_PVIEW:.*]] = make_partition_view %[[OUT_VIEW]]
-// CHECK: store_view_tko weak %[[RESULT]], %[[OUT_PVIEW]][%{{.*}}, %{{.*}}, %{{.*}}]
+// CHECK: store_view_tko weak %[[RESULT]], %[[OUT_PVIEW]][%[[BLOCK]], %[[ZERO]], %[[ZERO]]]
 
 nv_tensor_ir.graph @test_matmul_broadcast(
     %arg0: tensor<32x128xf32>,
@@ -261,15 +263,14 @@ nv_tensor_ir.graph @test_matmul_broadcast(
 // CHECK: %[[LHS_VIEW:.*]] = make_tensor_view %[[IN0]], shape = [8, 8, 8, 128], strides = [8192, 1024, 128, 1]
 // CHECK: %[[LHS_PVIEW:.*]] = make_partition_view %[[LHS_VIEW]]
 // CHECK: %[[LHS:.*]], %{{.*}} = load_view_tko weak %[[LHS_PVIEW]][%{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}] : {{.*}} -> [[TILE_LHS:tile<2x8x8x128xf32>]]
+// CHECK: %[[LHS2:.*]] = reshape %[[LHS]] : [[TILE_LHS]] -> tile<2x64x128xf32>
 // CHECK: %[[RHS_VIEW:.*]] = make_tensor_view %[[IN1]], shape = [8, 128, 4, 4], strides = [2048, 16, 4, 1]
 // CHECK: %[[RHS_PVIEW:.*]] = make_partition_view %[[RHS_VIEW]]
 // CHECK: %[[RHS:.*]], %{{.*}} = load_view_tko weak %[[RHS_PVIEW]][%{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}] : {{.*}} -> [[TILE_RHS:tile<2x128x4x4xf32>]]
-// CHECK: %[[LHS2:.*]] = reshape %[[LHS]] : [[TILE_LHS]] -> tile<2x64x128xf32>
 // CHECK: %[[RHS2:.*]] = reshape %[[RHS]] : [[TILE_RHS]] -> tile<2x128x16xf32>
 // CHECK: %[[MMA:.*]] = mmaf %[[LHS2]], %[[RHS2]], %[[ACCUM]]
-// CHECK: %[[RESHAPE:.*]] = reshape %[[MMA]] : tile<2x64x16xf32> -> [[TILE_RS:tile<1x1x2x8x8x4x4xf32>]]
-// CHECK: %[[TRANS:.*]] = permute %[[RESHAPE]] [2, 3, 0, 4, 5, 1, 6] : [[TILE_RS]] -> [[TILE_TR:tile<2x8x1x8x4x1x4xf32>]]
-// CHECK: %[[RESULT:.*]] = broadcast %[[TRANS]] : [[TILE_TR]] -> tile<2x8x1x8x4x2x4xf32>
+// CHECK: %[[RESHAPE:.*]] = reshape %[[MMA]] : tile<2x64x16xf32> -> [[TILE_RS:tile<2x8x1x8x4x1x4xf32>]]
+// CHECK: %[[RESULT:.*]] = broadcast %[[RESHAPE]] : [[TILE_RS]] -> tile<2x8x1x8x4x2x4xf32>
 // CHECK: %[[OUT_VIEW:.*]] = make_tensor_view %[[OUT]], shape = [8, 8, 8, 8, 4, 8, 4], strides = [65536, 8192, 1024, 128, 32, 4, 1]
 // CHECK: %[[OUT_PVIEW:.*]] = make_partition_view %[[OUT_VIEW]]
 // CHECK: store_view_tko weak %[[RESULT]], %[[OUT_PVIEW]][%{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}]
@@ -337,10 +338,10 @@ nv_tensor_ir.graph @matmul_blockarg_lhs(
 // CHECK: %[[LHS_VIEW:.*]] = make_tensor_view %[[IN0]], shape = [32, 16, 48], strides = [1, 32, 1024]
 // CHECK: %[[LHS_PVIEW:.*]] = make_partition_view %[[LHS_VIEW]]
 // CHECK: %[[LHS:.*]], %{{.*}} = load_view_tko weak %[[LHS_PVIEW]][%[[ZERO]], %[[ZERO]], %[[IDX_K]]] : {{.*}} -> tile<32x16x8xf32>
+// CHECK: %[[LHS2:.*]] = reshape %[[LHS]] : tile<32x16x8xf32> -> tile<32x128xf32>
 // CHECK: %[[RHS_VIEW:.*]] = make_tensor_view %[[IN1]], shape = [16, 48, 16], strides = [16, 1024, 1]
 // CHECK: %[[RHS_PVIEW:.*]] = make_partition_view %[[RHS_VIEW]]
 // CHECK: %[[RHS:.*]], %{{.*}} = load_view_tko weak %[[RHS_PVIEW]][%[[ZERO]], %[[IDX_K]], %[[ZERO]]] : {{.*}} -> tile<16x8x16xf32>
-// CHECK: %[[LHS2:.*]] = reshape %[[LHS]] : tile<32x16x8xf32> -> tile<32x128xf32>
 // CHECK: %[[RHS2:.*]] = reshape %[[RHS]] : tile<16x8x16xf32> -> tile<128x16xf32>
 // CHECK: %[[MMA:.*]] = mmaf %[[LHS2]], %[[RHS2]], %[[ACCUM]]
 // CHECK: continue %[[MMA]] : tile<32x16xf32>

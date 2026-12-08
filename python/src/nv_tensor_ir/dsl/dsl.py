@@ -21,7 +21,6 @@ from nv_tensor_ir._mlir.dialects import nv_tensor_ir
 
 
 CompileOptions = nv_tensor_ir.CompileOptions
-CodegenStrategy = nv_tensor_ir.CodegenStrategy
 BytecodeVersion = nv_tensor_ir.BytecodeVersion
 CudaTileArtifactKind = nv_tensor_ir.CudaTileArtifactKind
 

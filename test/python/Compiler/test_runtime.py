@@ -69,7 +69,6 @@ def test_runtime_all_exports_only_public_api() -> None:
         "ArchPortability",
         "AutoGdcInsertion",
         "BytecodeVersion",
-        "CodegenStrategy",
         "CompileOptions",
         "Artifact",
         "RuntimeKernel",
@@ -150,7 +149,6 @@ def test_make_compile_options_from_kwargs(monkeypatch) -> None:
     options = tensor_ir_runtime._make_compile_options(
         compute_capability=None,
         arch_portability=tensor_ir_runtime.ArchPortability.arch_conditional,
-        codegen_strategy=tensor_ir_runtime.CodegenStrategy.LayoutPropagation,
         bytecode_version=tensor_ir_runtime.BytecodeVersion.compatibility(),
         tile_sizes=(2, 4, 8),
         reduction_tile_size=32,
@@ -166,9 +164,6 @@ def test_make_compile_options_from_kwargs(monkeypatch) -> None:
     assert options.compute_capability == 120
     assert (
         options.arch_portability == tensor_ir_runtime.ArchPortability.arch_conditional
-    )
-    assert (
-        options.codegen_strategy == tensor_ir_runtime.CodegenStrategy.LayoutPropagation
     )
     assert options.bytecode_version == tensor_ir_runtime.BytecodeVersion.compatibility()
     assert options.tile_sizes == [2, 4, 8]
@@ -193,14 +188,10 @@ def test_make_compile_options_from_kwargs(monkeypatch) -> None:
 def test_make_compile_options_accepts_int_enum_values() -> None:
     options = tensor_ir_runtime._make_compile_options(
         arch_portability=0,
-        codegen_strategy=1,
         artifact_kind=1,
     )
 
     assert options.arch_portability == tensor_ir_runtime.ArchPortability.portable
-    assert (
-        options.codegen_strategy == tensor_ir_runtime.CodegenStrategy.LayoutPropagation
-    )
     assert options.artifact_kind == tensor_ir_runtime.CudaTileArtifactKind.Cubin
 
 
@@ -218,9 +209,6 @@ def test_compile_options_enum_properties() -> None:
     default_bytecode_version = tensor_ir_runtime.BytecodeVersion.default()
 
     assert options.arch_portability == tensor_ir_runtime.ArchPortability.family_portable
-    assert (
-        options.codegen_strategy == tensor_ir_runtime.CodegenStrategy.LayoutPropagation
-    )
     assert options.bytecode_version == default_bytecode_version
     assert options.artifact_kind == tensor_ir_runtime.CudaTileArtifactKind.TileIR
     assert "." in str(compatibility_bytecode_version)
@@ -229,13 +217,9 @@ def test_compile_options_enum_properties() -> None:
     }
 
     options.arch_portability = tensor_ir_runtime.ArchPortability.arch_conditional
-    options.codegen_strategy = tensor_ir_runtime.CodegenStrategy.LayoutPropagation
     options.bytecode_version = tensor_ir_runtime.BytecodeVersion.current()
     assert (
         options.arch_portability == tensor_ir_runtime.ArchPortability.arch_conditional
-    )
-    assert (
-        options.codegen_strategy == tensor_ir_runtime.CodegenStrategy.LayoutPropagation
     )
     assert options.bytecode_version == tensor_ir_runtime.BytecodeVersion.current()
     assert current_bytecode_version == tensor_ir_runtime.BytecodeVersion.current()
@@ -516,21 +500,17 @@ def test_host_compile_options():
     assert options.host_os == tensor_ir_runtime.HostOS.Windows
 
 
-@pytest.mark.parametrize(
-    "codegen_strategy",
-    [
-        tensor_ir_runtime.CodegenStrategy.LayoutPropagation,
-        tensor_ir_runtime.CodegenStrategy.AffineMap,
-    ],
-)
-def test_native_host_artifact_round_trip(codegen_strategy):
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_native_host_artifact_round_trip(dynamic):
+    source = ARTIFACT_TEST_MODULE
+    if dynamic:
+        source = source.replace("tensor<8xf32>", "tensor<?xf32>")
     with ir.Context(), ir.Location.unknown():
-        module = ir.Module.parse(ARTIFACT_TEST_MODULE)
+        module = ir.Module.parse(source)
         with tensor_ir_runtime.compile(
             module,
             compute_capability=100,
             tile_sizes=[4],
-            codegen_strategy=codegen_strategy,
         ) as program:
             encoded = program.serialize()
             symbol = b"tensor_ir_host_entry_artifact_test_v1"
@@ -538,12 +518,6 @@ def test_native_host_artifact_round_trip(codegen_strategy):
             assert (b"\x7fELF" in encoded) is True
             with tensor_ir_runtime.Artifact.deserialize(encoded) as restored:
                 assert restored.serialize() == encoded
-
-
-_STRATEGIES = [
-    tensor_ir_runtime.CodegenStrategy.AffineMap,
-    tensor_ir_runtime.CodegenStrategy.LayoutPropagation,
-]
 
 
 def _round_trip(source, **options):
@@ -565,8 +539,7 @@ def _round_trip(source, **options):
     return encoded, bytecode
 
 
-@pytest.mark.parametrize("strategy", _STRATEGIES)
-def test_multiple_graphs_preserve_symbols_and_device_image(strategy):
+def test_multiple_graphs_preserve_symbols_and_device_image():
     source = """
     module @two_graphs {
       nv_tensor_ir.graph @first(%arg: tensor<16xf32>) -> tensor<16xf32> {
@@ -584,7 +557,6 @@ def test_multiple_graphs_preserve_symbols_and_device_image(strategy):
         source,
         compute_capability=100,
         tile_sizes=[8],
-        codegen_strategy=strategy,
     )
     assert b"two_graphs" in encoded
     for name in [b"first", b"second"]:
@@ -595,9 +567,8 @@ def test_multiple_graphs_preserve_symbols_and_device_image(strategy):
     assert (b"\x7fELF" in encoded) is True
 
 
-@pytest.mark.parametrize("strategy", _STRATEGIES)
 @pytest.mark.parametrize("dtype", ["i1", "ui16", "si64", "bf16", "f8E5M2"])
-def test_scalar_tensor_and_result_dtypes_round_trip(dtype, strategy):
+def test_scalar_tensor_and_result_dtypes_round_trip(dtype):
     source = f"""
     module @dtypes {{
       nv_tensor_ir.graph @copy(%scalar: {dtype}, %input: tensor<8x{dtype}>)
@@ -610,12 +581,10 @@ def test_scalar_tensor_and_result_dtypes_round_trip(dtype, strategy):
         source,
         compute_capability=100,
         tile_sizes=[8],
-        codegen_strategy=strategy,
     )
 
 
-@pytest.mark.parametrize("strategy", _STRATEGIES)
-def test_static_persistence_round_trip(strategy):
+def test_static_persistence_round_trip():
     source = """
     module @persistent {
       nv_tensor_ir.graph @copy(%input: tensor<4096xf32>) -> tensor<4096xf32> {
@@ -628,12 +597,10 @@ def test_static_persistence_round_trip(strategy):
     )
     options.compute_capability = 100
     options.tile_sizes = [32]
-    options.codegen_strategy = strategy
     _round_trip(source, options=options)
 
 
-@pytest.mark.parametrize("strategy", _STRATEGIES)
-def test_automatic_tile_selection_round_trip(strategy):
+def test_automatic_tile_selection_round_trip():
     source = """
     module @automatic {
       nv_tensor_ir.graph @copy(%input: tensor<128x128xf32>) -> tensor<128x128xf32> {
@@ -645,13 +612,11 @@ def test_automatic_tile_selection_round_trip(strategy):
         source,
         compute_capability=100,
         tile_sizes=[],
-        codegen_strategy=strategy,
     )
 
 
 @pytest.mark.parametrize("dtype", ["tf32", "si1", "f4E2M1FN"])
-@pytest.mark.parametrize("strategy", _STRATEGIES)
-def test_unsupported_runtime_argument_dtype_is_rejected(dtype, strategy):
+def test_unsupported_runtime_argument_dtype_is_rejected(dtype):
     source = f"""
     module {{
       nv_tensor_ir.graph @copy(%unused: {dtype}, %input: tensor<8xf32>)
@@ -660,7 +625,7 @@ def test_unsupported_runtime_argument_dtype_is_rejected(dtype, strategy):
       }}
     }}
     """
-    options = dict(compute_capability=100, tile_sizes=[8], codegen_strategy=strategy)
+    options = dict(compute_capability=100, tile_sizes=[8])
     with ir.Context(), ir.Location.unknown():
         module = ir.Module.parse(source)
         assert not tensor_ir_runtime.can_compile(module, **options)
@@ -668,7 +633,6 @@ def test_unsupported_runtime_argument_dtype_is_rejected(dtype, strategy):
             tensor_ir_runtime.compile(module, **options)
 
 
-@pytest.mark.parametrize("strategy", ["affine-map", "layout-propagation"])
 @pytest.mark.parametrize(
     "operation",
     [
@@ -678,7 +642,7 @@ def test_unsupported_runtime_argument_dtype_is_rejected(dtype, strategy):
         "iota dimension = 0 : tensor<?xf32>",
     ],
 )
-def test_cuda_tile_requires_dynamic_dims(operation, strategy, capfd):
+def test_cuda_tile_requires_dynamic_dims(operation, capfd):
     with ir.Context(), ir.Location.unknown():
         module = ir.Module.parse(
             f"""
@@ -690,9 +654,80 @@ def test_cuda_tile_requires_dynamic_dims(operation, strategy, capfd):
             """
         )
         assert module.operation.verify()
-        options = tensor_ir_runtime.CompileOptions.parse(f"codegen-strategy={strategy}")
+        options = tensor_ir_runtime.CompileOptions()
         options.compute_capability = 100
         assert not tensor_ir_runtime.can_compile(module, options=options)
         with pytest.raises(RuntimeError, match="Expected supported TensorIR graphs"):
             tensor_ir_runtime.compile(module, options=options)
         assert "requires one dynamic_dims operand" in capfd.readouterr().err
+
+
+def test_analyze_module_independent_output_configurations():
+    source = """
+    nv_tensor_ir.graph @independent(%a: tensor<1024xf32>, %b: tensor<2048xf32>)
+        -> (tensor<1024xf32>, tensor<2048xf32>) {
+      %x = neg %a : tensor<1024xf32>
+      %y = abs %b : tensor<2048xf32>
+      results %x, %y : tensor<1024xf32>, tensor<2048xf32>
+    }
+    """
+    with ir.Context(), ir.Location.unknown():
+        module = ir.Module.parse(source)
+        candidates = nv_tensor_ir.analyze_module(
+            module, compute_capability=100, max_tile_candidates=3
+        )
+        assert 0 < len(candidates) <= 3
+        assert all(len(config) == 2 for config in candidates)
+        for config in candidates:
+            with nv_tensor_ir.compile(
+                module,
+                compute_capability=100,
+                tile_sizes=config,
+            ) as artifact:
+                assert artifact.get_bytecode()
+
+
+@pytest.mark.parametrize(
+    "source,tile_sizes",
+    [
+        (
+            """
+            nv_tensor_ir.graph @independent(%a: tensor<32xf32>, %b: tensor<64xf32>)
+                -> (tensor<32xf32>, tensor<64xf32>) {
+              %x = abs %a : tensor<32xf32>
+              %y = neg %b : tensor<64xf32>
+              results %x, %y : tensor<32xf32>, tensor<64xf32>
+            }
+            """,
+            [16, 16],
+        ),
+        (
+            """
+            nv_tensor_ir.graph @scaled(%a: tensor<?x128xf32>)
+                -> tensor<?x128xf32> {
+              %x = abs %a : tensor<?x128xf32>
+              results %x : tensor<?x128xf32>
+            }
+            """,
+            [16],
+        ),
+        (
+            """
+            nv_tensor_ir.graph @product(%a: tensor<?x?xf32>)
+                -> tensor<?x?xf32> {
+              %x = abs %a : tensor<?x?xf32>
+              results %x : tensor<?x?xf32>
+            }
+            """,
+            [16],
+        ),
+    ],
+    ids=["independent-grids", "scaled-dynamic-extent", "dynamic-extent-product"],
+)
+def test_complex_launch_grids(source, tile_sizes):
+    with ir.Context(), ir.Location.unknown():
+        module = ir.Module.parse(source)
+        with tensor_ir_runtime.compile(
+            module, compute_capability=100, tile_sizes=tile_sizes
+        ) as artifact:
+            assert artifact.get_bytecode()

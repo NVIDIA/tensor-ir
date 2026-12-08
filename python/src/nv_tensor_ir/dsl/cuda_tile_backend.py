@@ -11,7 +11,6 @@ from nv_tensor_ir._mlir.dialects import nv_tensor_ir
 
 from .dsl import (
     BackendImpl,
-    CodegenStrategy,
     CompileOptions,
     CompiledKernel,
     ArtifactCache,
@@ -135,7 +134,7 @@ def prepare_tensor_infos(
     """Reject unsupported divisibility; prepare alignment for MLIR emission.
 
     Traced DLPack tensors use observed pointers in static mode and layout rules
-    in dynamic mode. AffineMap skips inference; explicit alignment is preserved.
+    in dynamic mode. Explicit alignment is preserved.
     """
     if any("dynamic_dimensions" in node.kwargs for node in graph.nodes):
         raise TypeError(
@@ -151,9 +150,6 @@ def prepare_tensor_infos(
     if dynamic_shape:
         _check_dynamic_shape_supported(graph)
         overrides = _dynamic_ir_metadata_overrides(graph)
-    options = options if options is not None else CompileOptions()
-    if options.codegen_strategy == CodegenStrategy.AffineMap:
-        return overrides
     for node_id in graph.input_ids + graph.output_ref_ids:
         info = overrides.get(node_id, graph.nodes[node_id].value_info)
         if isinstance(info, ScalarInfo):
@@ -277,14 +273,6 @@ def compile_cuda_tile(
 ) -> CudaTileCompiledKernel:
     """Compile a traced kernel with the CUDA Tile backend."""
     options = _resolve_compile_options(options, tile_sizes)
-    if dynamic_shape and any(node.kind == NodeKind.MATMUL for node in graph.nodes):
-        codegen_strategy = options.codegen_strategy
-        if codegen_strategy != CodegenStrategy.AffineMap:
-            raise ValueError(
-                "Dynamic matmul requires CodegenStrategy.AffineMap; "
-                "layout propagation does not support dynamic matmul"
-            )
-
     if artifact_cache is None or options.has_remarks():
         program = nv_tensor_ir.compile(module, options=options)
     else:

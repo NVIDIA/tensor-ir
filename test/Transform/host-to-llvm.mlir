@@ -143,9 +143,10 @@ module attributes {gpu.container_module} {
 //  CHECK-SAME: %{{[^:]+}}: !llvm.ptr {nv_tensor_ir.runtime_context}, %{{[^:]+}}: !llvm.ptr, %[[BASE:[^:]+]]: !llvm.ptr, %[[OFFSET:[^:]+]]: i64, %[[SIZE:[^:]+]]: i64, %[[STRIDE:[^:]+]]: i64)
 //       CHECK: llvm.getelementptr %{{.*}}[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(struct<(array<3 x i32>, array<3 x i32>, i32)>, struct<(array<4 x ptr>, array<4 x i64>)>)>
 //   ABI-LABEL: llvm.func @offset_params(
-//    ABI-SAME: %{{[^:]+}}: !llvm.ptr {nv_tensor_ir.runtime_context}, %{{[^:]+}}: !llvm.ptr, %[[BASE:[^:]+]]: !llvm.ptr, %[[OFFSET:[^:]+]]: i64,
+//    ABI-SAME: %{{[^:]+}}: !llvm.ptr {nv_tensor_ir.runtime_context}, %{{[^:]+}}: !llvm.ptr, %[[BASE:[^:]+]]: !llvm.ptr, %[[OFFSET:[^:]+]]: i64, %[[SIZE:[^:]+]]: i64, %[[STRIDE:[^:]+]]: i64)
 //     ABI-DAG: %[[MIN:.*]] = llvm.mlir.constant(-2147483648 : i64)
 //     ABI-DAG: %[[MAX:.*]] = llvm.mlir.constant(2147483647 : i64)
+//     ABI-DAG: %[[ZERO:.*]] = llvm.mlir.constant(0 : i64)
 //         ABI: llvm.store %[[BASE]],
 //         ABI: %[[GE:.*]] = llvm.icmp "sge" %[[OFFSET]], %[[MIN]]
 //         ABI: %[[LE:.*]] = llvm.icmp "sle" %[[OFFSET]], %[[MAX]]
@@ -155,7 +156,18 @@ module attributes {gpu.container_module} {
 //    ABI-NEXT: %[[NARROW:.*]] = llvm.trunc %[[OFFSET]] : i64 to i32
 //         ABI: %[[SLOT:.*]] = llvm.getelementptr {{.*}}[0, 1, 1]
 //         ABI: llvm.store %[[NARROW]], %[[SLOT]] : i32, !llvm.ptr
-//         ABI: llvm.getelementptr {{.*}}[0, 1, 2]
+//         ABI: %[[SIZE_GE0:.*]] = llvm.icmp "sge" %[[SIZE]], %[[ZERO]]
+//         ABI: %[[SIZE_LE_MAX:.*]] = llvm.icmp "sle" %[[SIZE]], %[[MAX]]
+//         ABI: %[[SIZE_OK:.*]] = llvm.and %[[SIZE_GE0]], %[[SIZE_LE_MAX]] : i1
+//         ABI: llvm.cond_br %[[SIZE_OK]], ^[[SIZE_BB:[^,]+]], ^[[SIZE_ERR:[^ ]*]]
+//         ABI: ^[[SIZE_BB]]:
+//    ABI-NEXT: %[[NARROW_SIZE:.*]] = llvm.trunc %[[SIZE]] : i64 to i32
+//         ABI: %[[SIZE_SLOT:.*]] = llvm.getelementptr {{.*}}[0, 1, 2]
+//         ABI: llvm.store %[[NARROW_SIZE]], %[[SIZE_SLOT]] : i32, !llvm.ptr
+//         ABI: %[[STRIDE_GE0:.*]] = llvm.icmp "sge" %[[STRIDE]], %[[ZERO]]
+//         ABI: %[[STRIDE_LE_MAX:.*]] = llvm.icmp "sle" %[[STRIDE]], %[[MAX]]
+//         ABI: %[[STRIDE_OK:.*]] = llvm.and %[[STRIDE_GE0]], %[[STRIDE_LE_MAX]] : i1
+//         ABI: llvm.cond_br %[[STRIDE_OK]],
 //         ABI: llvm.getelementptr {{.*}}[0, 1, 3]
 //         ABI: llvm.call
 //         ABI: ^[[OFFSET_ERR]]:

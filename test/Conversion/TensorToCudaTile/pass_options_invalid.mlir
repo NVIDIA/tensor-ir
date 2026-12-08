@@ -10,9 +10,11 @@
 // RUN: tensor_ir-opt %t/num-warps.mlir \
 // RUN:   -convert-tensor-to-cuda-tile="num-warps=0" -verify-diagnostics
 // RUN: tensor_ir-opt %t/static-persistence-cga.mlir \
-// RUN:   -convert-tensor-to-cuda-tile="persistence=static num-ctas=2 sm-count=80" -verify-diagnostics
+// RUN:   -layout-propagation-pipeline="\
+// RUN:     persistence-mode=static cta-count=2 sm-count=80" -verify-diagnostics
 // RUN: tensor_ir-opt %t/static-persistence-sm-count.mlir \
-// RUN:   -convert-tensor-to-cuda-tile="persistence=static sm-count=0" -verify-diagnostics
+// RUN:   -layout-propagation-pipeline="\
+// RUN:     persistence-mode=static sm-count=0" -verify-diagnostics
 // RUN: tensor_ir-opt %t/outlined-static-persistence-cga.mlir \
 // RUN:   -convert-tensor-to-cuda-tile="num-ctas=2" -verify-diagnostics
 // RUN: tensor_ir-opt %t/target-bytecode-version.mlir \
@@ -20,14 +22,15 @@
 // RUN:   -verify-diagnostics
 // RUN: tensor_ir-opt %t/already-converted.mlir \
 // RUN:   -convert-tensor-to-cuda-tile -verify-diagnostics
-// RUN: tensor_ir-opt %t/outlined-affine-input.mlir \
-// RUN:   -convert-tensor-to-cuda-tile \
-// RUN:   -verify-diagnostics
 // RUN: tensor_ir-opt %t/valid-boundaries.mlir \
 // RUN:   -convert-tensor-to-cuda-tile="num-ctas=8 occupancy=1 num-warps=1" \
 // RUN:   -verify-diagnostics
 // RUN: tensor_ir-opt %t/valid-static-persistence.mlir \
-// RUN:   -convert-tensor-to-cuda-tile="persistence=static num-ctas=1 sm-count=1" -verify-diagnostics
+// RUN:   -layout-propagation-pipeline="\
+// RUN:     persistence-mode=static cta-count=1 sm-count=1" -verify-diagnostics
+
+// RUN: tensor_ir-opt %t/pipeline-num-warps.mlir \
+// RUN:   -layout-propagation-pipeline="warp-count=0" -verify-diagnostics
 
 // Verify each pass-level guard through its public option or input surface.
 // split-file keeps every failure isolated so -verify-diagnostics proves the
@@ -61,20 +64,14 @@ module {}
 //--- static-persistence-cga.mlir
 
 // expected-error @unknown {{Static persistent kernels are incompatible}}
-module {
-  nv_tensor_ir.graph @copy(%a: tensor<4xf32>) -> tensor<4xf32> {
-    results %a : tensor<4xf32>
-  }
-}
+// expected-error @unknown {{failed to add `layout-propagation-pipeline`}}
+module {}
 
 //--- static-persistence-sm-count.mlir
 
-// expected-error @unknown {{Static persistent kernels require sm_count >= 1}}
-module {
-  nv_tensor_ir.graph @copy(%a: tensor<4xf32>) -> tensor<4xf32> {
-    results %a : tensor<4xf32>
-  }
-}
+// expected-error @unknown {{Static persistent kernels require smCount > 0, but got 0}}
+// expected-error @unknown {{failed to add `layout-propagation-pipeline`}}
+module {}
 
 //--- outlined-static-persistence-cga.mlir
 
@@ -105,20 +102,6 @@ module {
   }
 }
 
-//--- outlined-affine-input.mlir
-
-// expected-error @+1 {{affine-map conversion does not accept outlined}}
-module {
-  nv_tensor_ir.graph @copy(%a: tensor<4xf32>) -> tensor<4xf32> {
-    results %a : tensor<4xf32>
-  }
-  gpu.module @kernels {
-    func.func @outlined() attributes {gpu.kernel} {
-      return
-    }
-  }
-}
-
 //--- valid-boundaries.mlir
 
 // No expected diagnostics: maximum supported cluster/residency values and the
@@ -129,4 +112,10 @@ module {}
 
 // No expected diagnostics: static persistence is valid with one CTA per
 // cluster and a positive SM count.
+module {}
+
+//--- pipeline-num-warps.mlir
+
+// expected-error @unknown {{warp-count: must be > 0}}
+// expected-error @unknown {{failed to add `layout-propagation-pipeline`}}
 module {}

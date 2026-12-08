@@ -123,20 +123,6 @@ nv_tensor_ir.graph @graphOpVerifyGraph(
 }
 
 // -----
-// expected-error@below{{expects iter_space_map attribute to be applied to tensor type, but got 'f32'}}
-nv_tensor_ir.graph @graphOpVerifyIterSpaceMapOnNonTensor(%arg0: f32 {nv_tensor_ir.iter_space_map = affine_map<(d0) -> (d0)>}) {
-  results
-}
-
-// -----
-// expected-error @below {{'nv_tensor_ir.graph' op expects iter_space_map is `AffineMapAttr`, but got "not_an_affine_map"}}
-nv_tensor_ir.graph @graphOpVerifyIterSpaceMapNotAffineMap(
-  %arg0: tensor<1x4xf32> {nv_tensor_ir.iter_space_map = "not_an_affine_map"}
-) {
-  results
-}
-
-// -----
 // expected-error @below {{'nv_tensor_ir.graph' op does not support TensorIR signature attribute `nv_tensor_ir.alignment`}}
 nv_tensor_ir.graph @graphOpVerifyGraph(
   %lhs: tensor<?x?x?xf32> {nv_tensor_ir.alignment = 16},
@@ -193,7 +179,7 @@ nv_tensor_ir.graph @graphOpVerifyStrideZeroRejected(
 }
 
 // -----
-// expected-error @below {{expects mem_layout on a memref to carry no strides, but got #nv_tensor_ir.mem_layout<strides = [4, 1], alignment = 16>}}
+// expected-error @below {{expects mem_layout strides to match the strided layout of 'memref<4x4xf32>', but got #nv_tensor_ir.mem_layout<strides = [4, 1], alignment = 16>}}
 func.func @memrefMemLayoutStrides(%arg0: memref<4x4xf32> {nv_tensor_ir.mem_layout = #nv_tensor_ir.mem_layout<strides = [4, 1], alignment = 16>}) {
   return
 }
@@ -872,19 +858,6 @@ nv_tensor_ir.graph @concatenateMaximumStaticSubtotalWithDynamicExtent(
       : (tensor<?xf32>, tensor<9223372036854775806xf32>, tensor<1xf32>) -> tensor<?xf32>
   results %result : tensor<?xf32>
 }
-// -----
-
-// expected-error @below {{Invalid layout: (4..1):(1..3)}}
-#invalid_layout = #nv_tensor_ir.tensor_source<0, 0, "(4..1):(1..3)">
-
-nv_tensor_ir.graph @TensorSourceAttrWithInvalidLayout(
-      %arg0: tensor<4x4xf32> {nv_tensor_ir.layout = #nv_tensor_ir.tensor_source<0, 0, "(4,1)">},
-      %arg1: tensor<4x4xf32> {nv_tensor_ir.layout = #nv_tensor_ir.tensor_source<0, 0, "(4,1)">})
-      -> (tensor<4x4xf32> {nv_tensor_ir.layout = #nv_tensor_ir.tensor_source<0, 0, "(4,1)">}) {
-  %add = add %arg0, %arg1 {nv_tensor_ir.layout = #invalid_layout} : tensor<4x4xf32>
-  results %add : tensor<4x4xf32>
-}
-
 // -----
 
 nv_tensor_ir.graph @dimOutOfBounds(%input: tensor<?x4xf32>)

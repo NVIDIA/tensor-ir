@@ -1,4 +1,6 @@
-// RUN: tensor_ir-opt %s --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides,tile-selection),tir-bufferize,func.func(tir-form-grid))' --split-input-file | FileCheck %s
+// RUN: tensor_ir-opt %s \
+// RUN:   --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides),tir-bufferize,func.func(tir-normalize,tile-selection,tir-form-grid))' \
+// RUN:   --split-input-file | FileCheck %s
 
 // FormGrid decodes the linear CTA index back to front, so the last output
 // dimension varies fastest. Operand layouts, broadcasts, dynamic strides, the

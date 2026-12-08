@@ -41,8 +41,7 @@ defvar TensorIR_SymbolTraits = !if(!exists<Trait>("SymbolName"),
 class TensorIR_PureTensorOpBase<string mnemonic, list<Trait> traits = []>
     : TensorIR_Op<
           mnemonic,
-          !listconcat([IterationSpaceInfoInterface, Pure, OpAsmOpInterface,
-                       LayoutPropInterface], traits)> {
+          !listconcat([Pure, OpAsmOpInterface], traits)> {
   let results = (outs TensorIR_TensorType:$output);
   let extraClassDeclaration = [{
     /// Uses operation name as the base for SSA result value names in the
@@ -63,7 +62,8 @@ def TensorIR_PointwiseIterationDomain : NativeOpTrait<"PointwiseIterationDomain"
 class TensorIR_PointWiseOpBase<string mnemonic, list<Trait> traits = []>
     : TensorIR_PureTensorOpBase<
           mnemonic,
-          !listconcat([Elementwise, IterationDomainOpInterface], traits,
+          !listconcat([Elementwise, IterationDomainOpInterface,
+                       TileableOpInterface], traits,
                       [TensorIR_PointwiseIterationDomain])>;
 
 class TensorIR_PointWiseOpUnary<string mnemonic, list<Trait> traits = [],

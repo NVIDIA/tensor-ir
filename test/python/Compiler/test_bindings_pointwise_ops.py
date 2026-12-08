@@ -97,7 +97,7 @@ module {{
 """
 
 
-def _run_program(text, inputs, strategy=runtime.CodegenStrategy.LayoutPropagation):
+def _run_program(text, inputs):
     with ir.Context() as context, ir.Location.unknown():
         nv_tensor_ir.register_dialect(context, load=True)
         module = ir.Module.parse(text)
@@ -105,7 +105,6 @@ def _run_program(text, inputs, strategy=runtime.CodegenStrategy.LayoutPropagatio
         with runtime.compile(
             module,
             compute_capability=major * 10 + minor,
-            codegen_strategy=strategy,
             tile_sizes=[128],
             bytecode_version=runtime.BytecodeVersion.current(),
         ) as program:
@@ -121,7 +120,7 @@ def _run_program(text, inputs, strategy=runtime.CodegenStrategy.LayoutPropagatio
     return output.cpu()
 
 
-def _run_binary(operation, element_type, dtype, lhs, rhs, expected, strategy, attrs=""):
+def _run_binary(operation, element_type, dtype, lhs, rhs, expected, attrs=""):
     lhs, rhs, expected = [(values * 128)[:128] for values in (lhs, rhs, expected)]
     tensor_type = f"tensor<128x{element_type}>"
     text = f"""
@@ -132,15 +131,11 @@ def _run_binary(operation, element_type, dtype, lhs, rhs, expected, strategy, at
     }}
     """
     inputs = [torch.tensor(values, dtype=dtype, device="cuda") for values in (lhs, rhs)]
-    actual = _run_program(text, inputs, strategy)
+    actual = _run_program(text, inputs)
     assert torch.equal(actual, torch.tensor(expected, dtype=dtype))
 
 
 @_requires_cuda_tile
-@pytest.mark.parametrize(
-    "strategy",
-    [runtime.CodegenStrategy.AffineMap, runtime.CodegenStrategy.LayoutPropagation],
-)
 @pytest.mark.parametrize(
     "element_type,dtype,width,signed",
     [
@@ -152,7 +147,7 @@ def _run_binary(operation, element_type, dtype, lhs, rhs, expected, strategy, at
     ],
 )
 @pytest.mark.parametrize("operation", ["and", "or", "xor"])
-def test_native_bitwise_gpu(strategy, element_type, dtype, width, signed, operation):
+def test_native_bitwise_gpu(element_type, dtype, width, signed, operation):
     if width == 1:
         lhs, rhs = [False, False, True, True], [False, True, False, True]
     elif signed:
@@ -165,18 +160,14 @@ def test_native_bitwise_gpu(strategy, element_type, dtype, width, signed, operat
         operation
     ]
     expected = [function(a, b) for a, b in zip(lhs, rhs)]
-    _run_binary(operation, element_type, dtype, lhs, rhs, expected, strategy)
+    _run_binary(operation, element_type, dtype, lhs, rhs, expected)
 
 
 @_requires_cuda_tile
 @pytest.mark.parametrize(
-    "strategy",
-    [runtime.CodegenStrategy.AffineMap, runtime.CodegenStrategy.LayoutPropagation],
-)
-@pytest.mark.parametrize(
     "overflow", ["none", "no_signed_wrap", "no_unsigned_wrap", "no_wrap"]
 )
-def test_native_shift_left_overflow_gpu(strategy, overflow):
+def test_native_shift_left_overflow_gpu(overflow):
     _run_binary(
         "shift_left",
         "si32",
@@ -184,16 +175,11 @@ def test_native_shift_left_overflow_gpu(strategy, overflow):
         [1, 3, 7, 15],
         [0, 1, 2, 3],
         [1, 6, 28, 120],
-        strategy,
         attrs=f"overflow <{overflow}>",
     )
 
 
 @_requires_cuda_tile
-@pytest.mark.parametrize(
-    "strategy",
-    [runtime.CodegenStrategy.AffineMap, runtime.CodegenStrategy.LayoutPropagation],
-)
 @pytest.mark.parametrize(
     "element_type,dtype,width,signed",
     [
@@ -204,9 +190,7 @@ def test_native_shift_left_overflow_gpu(strategy, overflow):
     ],
 )
 @pytest.mark.parametrize("operation", ["shift_left", "shift_right"])
-def test_native_shift_boundaries_gpu(
-    strategy, element_type, dtype, width, signed, operation
-):
+def test_native_shift_boundaries_gpu(element_type, dtype, width, signed, operation):
     mask = (1 << width) - 1
     lhs = [
         -(1 << (width - 1)) if signed else mask,
@@ -238,16 +222,12 @@ def test_native_shift_boundaries_gpu(
             if signed and result >= (1 << (width - 1)):
                 result -= 1 << width
         expected.append(result)
-    _run_binary(operation, element_type, dtype, lhs, rhs, expected, strategy)
+    _run_binary(operation, element_type, dtype, lhs, rhs, expected)
 
 
 @_requires_cuda_tile
-@pytest.mark.parametrize(
-    "strategy",
-    [runtime.CodegenStrategy.AffineMap, runtime.CodegenStrategy.LayoutPropagation],
-)
 @pytest.mark.parametrize("operation", ["shift_left", "shift_right"])
-def test_native_boolean_shifts_gpu(strategy, operation):
+def test_native_boolean_shifts_gpu(operation):
     _run_binary(
         operation,
         "i1",
@@ -255,15 +235,10 @@ def test_native_boolean_shifts_gpu(strategy, operation):
         [False, False, True, True],
         [False, True, False, True],
         [False, False, True, False],
-        strategy,
     )
 
 
 @_requires_cuda_tile
-@pytest.mark.parametrize(
-    "strategy",
-    [runtime.CodegenStrategy.AffineMap, runtime.CodegenStrategy.LayoutPropagation],
-)
 @pytest.mark.parametrize(
     "element_type,dtype,width",
     [
@@ -274,14 +249,14 @@ def test_native_boolean_shifts_gpu(strategy, operation):
         ("ui64", torch.uint64, 64),
     ],
 )
-def test_native_mul_high_gpu(strategy, element_type, dtype, width):
+def test_native_mul_high_gpu(element_type, dtype, width):
     if width == 1:
         lhs, rhs = [False, False, True, True], [False, True, False, True]
     else:
         mask = (1 << width) - 1
         lhs, rhs = [0, 1, mask, mask, 1 << (width - 1)], [mask, mask, mask, 2, 2]
     expected = [(a * b) >> width for a, b in zip(lhs, rhs)]
-    _run_binary("mul_high", element_type, dtype, lhs, rhs, expected, strategy)
+    _run_binary("mul_high", element_type, dtype, lhs, rhs, expected)
 
 
 @_requires_cuda_tile
@@ -412,10 +387,6 @@ def test_native_exp2_ftz_gpu():
 
 @_requires_cuda_tile
 @pytest.mark.parametrize(
-    "strategy",
-    [runtime.CodegenStrategy.AffineMap, runtime.CodegenStrategy.LayoutPropagation],
-)
-@pytest.mark.parametrize(
     "element_type,dtype,overflow,values,expected",
     [
         ("si8", torch.int8, "none", [-128, -1, 0, 1], [-128, 1, 0, -1]),
@@ -427,7 +398,7 @@ def test_native_exp2_ftz_gpu():
         ("i1", torch.bool, "no_wrap", [False], [False]),
     ],
 )
-def test_native_negi_gpu(strategy, element_type, dtype, overflow, values, expected):
+def test_native_negi_gpu(element_type, dtype, overflow, values, expected):
     values = (values * 128)[:128]
     expected = (expected * 128)[:128]
     tensor_type = f"tensor<128x{element_type}>"
@@ -438,7 +409,7 @@ def test_native_negi_gpu(strategy, element_type, dtype, overflow, values, expect
     }}
     """
     inputs = torch.tensor(values, dtype=dtype, device="cuda")
-    actual = _run_program(text, [inputs], strategy)
+    actual = _run_program(text, [inputs])
     assert torch.equal(actual, torch.tensor(expected, dtype=dtype))
 
 

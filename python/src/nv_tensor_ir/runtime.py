@@ -12,7 +12,6 @@ from nv_tensor_ir._mlir._mlir_libs import _tensor_ir as _tensor_ir_module
 CompileOptions = _tensor_ir_module.CompileOptions
 ArchPortability = _tensor_ir_module.ArchPortability
 AutoGdcInsertion = _tensor_ir_module.AutoGdcInsertion
-CodegenStrategy = _tensor_ir_module.CodegenStrategy
 BytecodeVersion = _tensor_ir_module.BytecodeVersion
 CudaTileArtifactKind = _tensor_ir_module.CudaTileArtifactKind
 RemarkCategory = _tensor_ir_module.RemarkCategory
@@ -24,7 +23,6 @@ __all__ = [
     "ArchPortability",
     "AutoGdcInsertion",
     "BytecodeVersion",
-    "CodegenStrategy",
     "CompileOptions",
     "Artifact",
     "RuntimeKernel",
@@ -229,8 +227,6 @@ _ENUM_OPTIONS_BY_NAME = {
 
 _ARCH_PORTABILITY_BY_VALUE = {value.value: value for value in ArchPortability}
 
-_CODEGEN_STRATEGY_BY_VALUE = {value.value: value for value in CodegenStrategy}
-
 _CUDA_TILE_ARTIFACT_KIND_BY_VALUE = {
     value.value: value for value in CudaTileArtifactKind
 }
@@ -263,8 +259,6 @@ def _make_compile_options(options=None, **kwargs) -> CompileOptions:
             value = value or _detect_compute_capability()
         elif name == "arch_portability" and isinstance(value, int):
             value = _enum_option(name, _ARCH_PORTABILITY_BY_VALUE, value)
-        elif name == "codegen_strategy" and isinstance(value, int):
-            value = _enum_option(name, _CODEGEN_STRATEGY_BY_VALUE, value)
         elif name == "artifact_kind" and isinstance(value, int):
             value = _enum_option(name, _CUDA_TILE_ARTIFACT_KIND_BY_VALUE, value)
         elif name in _ENUM_OPTIONS_BY_NAME and isinstance(value, str):
@@ -281,10 +275,16 @@ def parse_compile_options(text: str) -> CompileOptions:
 
 
 def analyze_module(module, *, options=None, **kwargs) -> list[list[int]]:
-    """Analyze one graph in place and return tile shapes in best-first order.
+    """Analyze one graph and return complete tile configurations.
+
+    Each configuration concatenates tile extents for normalized computation
+    regions in IR order and can be passed directly as ``tile_sizes``. Candidates
+    are ordered by the sum of their per-region candidate ranks. Generated
+    configurations are recorded as the graph's ``tile_candidates``; the graph
+    is otherwise unchanged.
 
     Requires a positive ``max_tile_candidates`` or a tile hint. Explicit
-    ``tile_sizes`` yield an empty list. The module may change even on failure.
+    ``tile_sizes`` yield an empty list.
     Pass either a ``CompileOptions`` object or individual option keywords,
     as for :func:`compile`.
     """

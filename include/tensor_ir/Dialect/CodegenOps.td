@@ -80,6 +80,19 @@ def TensorIR_ComputeOp : TensorIR_Op<"compute", [
     static StringRef getDefaultDialect() {
       return TensorIRDialect::getDialectNamespace();
     }
+
+    /// Iteration-space extents. Non-streaming results share them, except that
+    /// a result may project a dimension to a unit extent.
+    SmallVector<int64_t> getIterationShape();
+
+    /// The tile extent that the computation fixes along each iteration-space
+    /// dimension, or zero where it is free. Fails if a result projects a
+    /// dynamic dimension.
+    FailureOr<SmallVector<int64_t>> getFixedTileSizes();
+
+    /// Verifies that `tileShape` tiles the iteration space: one positive extent
+    /// per dimension, equal to the fixed extents.
+    LogicalResult verifyTileShape(ArrayRef<int64_t> tileShape);
   }];
 }
 

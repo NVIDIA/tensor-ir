@@ -1,8 +1,14 @@
 // RUN: tensor_ir-opt %s --split-input-file \
 // RUN:   --tir-static-persistence='sm-count=2 occupancy=3' | FileCheck %s
+// RUN: tensor_ir-opt %s --split-input-file \
+// RUN:   --pass-pipeline='builtin.module(func.func(tir-form-grid))' | FileCheck %s --check-prefix=FORMED
 
 // Occupancy scales the physical grid. All body operations move into the loop,
 // including uses of the tile ID nested in other regions.
+// FORMED-LABEL: func.func @static_grid(
+// FORMED: scf.forall (%[[TILE:.*]]) in (20) {
+// FORMED-NEXT: %{{.*}} = arith.constant true
+// FORMED: memref.store %[[TILE]], %{{.*}}[%[[TILE]]]
 // CHECK-LABEL: func.func @static_grid(
 // CHECK-SAME: %[[OUT:[^:]+]]: memref<20xindex>
 func.func @static_grid(%out: memref<20xindex>) {

@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt %s --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides,tile-selection),tir-bufferize,func.func(tir-form-grid{reduction-tile-size=128}))' --split-input-file | FileCheck %s
+// RUN: tensor_ir-opt %s --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides),tir-bufferize,func.func(tir-normalize,tile-selection,tir-form-grid{reduction-tile-size=128}))' --split-input-file | FileCheck %s
 // RUN: tensor_ir-opt %s --layout-propagation-pipeline --split-input-file | FileCheck %s --check-prefix=LOWERED
 
 // Right upper means B[k,n] is zero when k > n: restrict the upper bound.
@@ -7,14 +7,12 @@
 // CHECK: %[[N:.*]] = arith.remui
 // CHECK: nv_tensor_ir.constant dense<0.000000e+00>
 // CHECK: %[[SCALE:.*]] = arith.constant 16 : index
-// CHECK: %[[ROW:.*]] = arith.muli %[[N]], %[[SCALE]]
-// CHECK: %[[OFFSET:.*]] = arith.addi %{{.*}}, %[[ROW]]
-// CHECK: %[[END:.*]] = arith.addi %[[OFFSET]],
+// CHECK: arith.muli %[[N]], %[[SCALE]]
+// CHECK: %[[END:.*]] = arith.addi
 // CHECK: %[[LAST:.*]] = arith.ceildivui %[[END]],
 // CHECK: %[[UB:.*]] = arith.minui %[[LAST]],
 // CHECK: scf.for {{.*}} to %[[UB]]
 // CHECK: nv_tensor_ir.matmul
-// CHECK-NOT: trmm_tile_info
 // LOWERED-LABEL: entry @right_upper
 // LOWERED: mmaf
 nv_tensor_ir.graph @right_upper(%a: tensor<96x513xf32>, %b: tensor<513x513xf32>)
@@ -30,7 +28,6 @@ nv_tensor_ir.graph @right_upper(%a: tensor<96x513xf32>, %b: tensor<513x513xf32>)
 // CHECK-LABEL: func.func @right_lower_single_k_dispatch
 // CHECK: scf.forall
 // CHECK-NOT: scf.for %
-// CHECK-NOT: trmm_tile_info
 // CHECK: nv_tensor_ir.matmul
 // CHECK-NOT: right_triangle
 // CHECK-NOT: scf.for %

@@ -161,12 +161,20 @@ struct ShapeOracle::Impl : public nv_tensor_ir::detail::ShapeRelationBuilder {
   bool hasOutOfRangeDim(Value value) override;
 
   // Symbols and columns.
-  PolyExpr createSymbol(Value value, std::optional<int64_t> dim = std::nullopt);
+  PolyExpr createSymbol(Value value, std::optional<int64_t> dim = std::nullopt,
+                        bool isStride = false,
+                        std::optional<unsigned> output = std::nullopt);
   /// Expression of the column for `value` and `dim`, created on first use.
   PolyExpr getColumnExpr(Value value, std::optional<int64_t> dim);
   /// Creates the columns of an index value or of every dimension of a ranked
   /// shaped value.
   void createColumns(Value value);
+  /// Creates the stride expressions of memref argument `argument`, if it has
+  /// a strided layout.
+  void createStrides(BlockArgument argument);
+  /// Creates the stride expressions of the ranked tensor outputs that the
+  /// terminator of the entry block returns.
+  void createOutputStrides();
   /// Expression of the extent that a dimension query with a constant,
   /// in-range index returns, or null for other values.
   PolyExpr getQueriedExtent(Value value);
@@ -175,6 +183,9 @@ struct ShapeOracle::Impl : public nv_tensor_ir::detail::ShapeRelationBuilder {
   }
   /// Whether every symbol of `expression` stands for an entry-block argument.
   bool isOverArguments(PolyExpr expression) const;
+  /// The dimension of `preferred` whose extent is symbol `variable`.
+  std::optional<int64_t> getPreferredDim(VariableId variable,
+                                         Value preferred) const;
 
   // Construction.
   void addConstraint(Constraint constraint);
@@ -208,6 +219,10 @@ struct ShapeOracle::Impl : public nv_tensor_ir::detail::ShapeRelationBuilder {
   /// Symbols below this bound stand for entry-block arguments.
   unsigned numArgumentSymbols = 0;
   DenseMap<ValueDim, PolyExpr> columns;
+  /// Strides of the strided memref arguments.
+  DenseMap<Value, SmallVector<PolyExpr>> strides;
+  /// Strides of the outputs, by terminator operand number.
+  DenseMap<unsigned, SmallVector<PolyExpr>> outputStrides;
   ValueDimList argumentDependencies;
   /// Operations whose backward slices contain no out-of-range dimension.
   DenseSet<Operation *> validOps;
@@ -230,10 +245,12 @@ struct ShapeOracle::Impl : public nv_tensor_ir::detail::ShapeRelationBuilder {
 //===----------------------------------------------------------------------===//
 
 PolyExpr ShapeOracle::Impl::createSymbol(Value value,
-                                         std::optional<int64_t> dim) {
+                                         std::optional<int64_t> dim,
+                                         bool isStride,
+                                         std::optional<unsigned> output) {
   assert(value && "every symbol must identify a value");
   VariableId id = symbols.size();
-  symbols.push_back(Symbol{value, dim});
+  symbols.push_back(Symbol{value, dim, isStride, output});
   classes.grow(symbols.size());
   return PolyExpr::getSymbol(context, id);
 }
@@ -275,6 +292,83 @@ void ShapeOracle::Impl::createColumns(Value value) {
       type && type.hasRank()) {
     for (int64_t dim = 0; dim < type.getRank(); ++dim) {
       (void)getColumnExpr(value, dim);
+    }
+  }
+}
+
+void ShapeOracle::Impl::createStrides(BlockArgument argument) {
+  // A ranked tensor argument has the strides of its `mem_layout`, and is
+  // row-major without them.
+  SmallVector<int64_t> staticStrides;
+  if (auto tensorType = dyn_cast<RankedTensorType>(argument.getType())) {
+    if (auto layout = scope.getArgAttrOfType<MemLayoutAttr>(
+            argument.getArgNumber(), TensorIRDialect::getMemLayoutAttrName());
+        layout && layout.hasStrides()) {
+      staticStrides.assign(layout.getStrides().begin(),
+                           layout.getStrides().end());
+    }
+  } else if (!isa<MemRefType>(argument.getType())) {
+    return;
+  }
+  auto type = cast<ShapedType>(argument.getType());
+  SmallVector<PolyExpr> &result = strides[argument];
+  auto memrefType = dyn_cast<MemRefType>(type);
+  if ((memrefType && memrefType.getLayout().isIdentity()) ||
+      (!memrefType && staticStrides.empty())) {
+    PolyExpr stride = getConstant(1);
+    result.resize(type.getRank());
+    for (int64_t dim = type.getRank() - 1; dim >= 0; --dim) {
+      result[dim] = stride;
+      stride = stride * getColumnExpr(argument, dim);
+    }
+    return;
+  }
+  int64_t offset;
+  if (memrefType &&
+      failed(memrefType.getStridesAndOffset(staticStrides, offset))) {
+    strides.erase(argument);
+    return;
+  }
+  for (auto [dim, stride] : llvm::enumerate(staticStrides)) {
+    result.push_back(ShapedType::isDynamic(stride)
+                         ? createSymbol(argument, dim, /*isStride=*/true)
+                         : getConstant(stride));
+  }
+}
+
+void ShapeOracle::Impl::createOutputStrides() {
+  Block &entry = scope.getFunctionBody().front();
+  if (!entry.mightHaveTerminator()) {
+    return;
+  }
+  // An output has the strides of the `mem_layout` of its function result,
+  // and is row-major without them.
+  for (OpOperand &operand : entry.getTerminator()->getOpOperands()) {
+    auto type = dyn_cast<RankedTensorType>(operand.get().getType());
+    if (!type) {
+      continue;
+    }
+    unsigned index = operand.getOperandNumber();
+    MemLayoutAttr layout;
+    if (index < scope.getNumResults()) {
+      layout = scope.getResultAttrOfType<MemLayoutAttr>(
+          index, TensorIRDialect::getMemLayoutAttrName());
+    }
+    SmallVector<PolyExpr> &result = outputStrides[index];
+    if (!layout || !layout.hasStrides()) {
+      PolyExpr stride = getConstant(1);
+      result.resize(type.getRank());
+      for (int64_t dim = type.getRank() - 1; dim >= 0; --dim) {
+        result[dim] = stride;
+        stride = stride * getColumnExpr(operand.get(), dim);
+      }
+      continue;
+    }
+    for (auto [dim, stride] : llvm::enumerate(layout.getStrides())) {
+      result.push_back(ShapedType::isDynamic(stride)
+                           ? createSymbol(operand.get(), dim,
+                                          /*isStride=*/true, index)
+                           : getConstant(stride));
     }
   }
 }
@@ -351,6 +445,7 @@ ShapeOracle::Impl::Impl(FunctionOpInterface scope) : scope(scope) {
   // form the basis that elimination preserves.
   for (BlockArgument argument : scope.getArguments()) {
     createColumns(argument);
+    createStrides(argument);
     if (argument.getType().isIndex()) {
       argumentDependencies.emplace_back(argument, std::nullopt);
     } else if (auto type = dyn_cast<ShapedType>(argument.getType());
@@ -374,6 +469,7 @@ ShapeOracle::Impl::Impl(FunctionOpInterface scope) : scope(scope) {
           [&](Operation *nested) { populate(nested); });
     }
   }
+  createOutputStrides();
   classes.compress();
   solve();
   addImpliedZeros();
@@ -685,6 +781,39 @@ FailureOr<SmallVector<PolyExpr>> ShapeOracle::getShape(Value shaped) const {
   return shape;
 }
 
+FailureOr<SmallVector<PolyExpr>> ShapeOracle::getStrides(Value memref) const {
+  auto it = impl->strides.find(memref);
+  if (it == impl->strides.end()) {
+    return failure();
+  }
+  SmallVector<PolyExpr> result;
+  for (PolyExpr stride : it->second) {
+    FailureOr<PolyExpr> normalized = impl->normalize(stride);
+    if (failed(normalized)) {
+      return failure();
+    }
+    result.push_back(*normalized);
+  }
+  return result;
+}
+
+FailureOr<SmallVector<PolyExpr>>
+ShapeOracle::getOutputStrides(unsigned output) const {
+  auto it = impl->outputStrides.find(output);
+  if (it == impl->outputStrides.end()) {
+    return failure();
+  }
+  SmallVector<PolyExpr> result;
+  for (PolyExpr stride : it->second) {
+    FailureOr<PolyExpr> normalized = impl->normalize(stride);
+    if (failed(normalized)) {
+      return failure();
+    }
+    result.push_back(*normalized);
+  }
+  return result;
+}
+
 FailureOr<PolyExpr> ShapeOracle::getIndex(Value index) const {
   return impl->getNormalizedColumn(Impl::ValueDim(index, std::nullopt));
 }
@@ -741,6 +870,27 @@ ShapeOracle::getConstantUpperBound(PolyExpr expression) const {
   return static_cast<int64_t>(bound);
 }
 
+bool ShapeOracle::isNonNegative(PolyExpr expression) const {
+  FailureOr<PolyExpr> normalized = impl->normalize(expression);
+  return succeeded(normalized) &&
+         llvm::all_of(*normalized, [](const PolyExpr::Term &term) {
+           return term.coefficient >= 0;
+         });
+}
+
+std::optional<int> ShapeOracle::compare(PolyExpr lhs, PolyExpr rhs) const {
+  if (areEqual(lhs, rhs) == true) {
+    return 0;
+  }
+  if (isNonNegative(rhs - lhs)) {
+    return -1;
+  }
+  if (isNonNegative(lhs - rhs)) {
+    return 1;
+  }
+  return std::nullopt;
+}
+
 LogicalResult ShapeOracle::verify() const {
   // Report in constraint order, which follows the IR.
   SmallVector<const Impl::Failure *> reports;
@@ -768,6 +918,23 @@ bool ShapeOracle::isInvalidated(
 // Materialization
 //===----------------------------------------------------------------------===//
 
+std::optional<int64_t>
+ShapeOracle::Impl::getPreferredDim(VariableId variable, Value preferred) const {
+  auto type =
+      preferred ? dyn_cast<ShapedType>(preferred.getType()) : ShapedType();
+  if (!type || !type.hasRank()) {
+    return std::nullopt;
+  }
+  PolyExpr symbol = PolyExpr::getSymbol(context, variable);
+  for (int64_t dim = 0; dim < type.getRank(); ++dim) {
+    FailureOr<PolyExpr> extent = getNormalizedColumn(ValueDim(preferred, dim));
+    if (succeeded(extent) && context.areEqual(*extent, symbol) == true) {
+      return dim;
+    }
+  }
+  return std::nullopt;
+}
+
 FailureOr<OpFoldResult>
 ShapeOracle::materialize(OpBuilder &builder, Location loc, PolyExpr extent,
                          MaterializationCache &cache) const {
@@ -785,6 +952,75 @@ ShapeOracle::materialize(OpBuilder &builder, Location loc, PolyExpr extent,
   if (std::optional<int64_t> constant = expression.getConstantInt64()) {
     return OpFoldResult(builder.getIndexAttr(*constant));
   }
+  // Only the strides of memrefs have a runtime value.
+  for (PolyExpr::Term term : expression) {
+    for (Power power : term.powers) {
+      const Symbol &symbol = impl->symbols[power.variable];
+      if (!cache.symbols.lookup(power.variable) && symbol.isStride &&
+          (symbol.output || !isa<MemRefType>(symbol.value.getType()))) {
+        return failure();
+      }
+    }
+  }
+  // An extent that names other values than `preferred` is read from the
+  // extents of `preferred` when it is a constant multiple of their product.
+  if (auto type = cache.preferred
+                      ? dyn_cast<ShapedType>(cache.preferred.getType())
+                      : ShapedType();
+      type && type.hasRank() && type.getRank() < 16 &&
+      llvm::any_of(expression, [&](PolyExpr::Term term) {
+        return llvm::any_of(term.powers, [&](Power power) {
+          return !cache.symbols.lookup(power.variable) &&
+                 !impl->getPreferredDim(power.variable, cache.preferred);
+        });
+      })) {
+    for (unsigned mask = 1; mask < (1u << type.getRank()); ++mask) {
+      PolyExpr product = PolyExpr::getConstant(impl->context, 1);
+      for (int64_t dim = 0; dim < type.getRank(); ++dim) {
+        if (mask & (1u << dim)) {
+          FailureOr<PolyExpr> column =
+              impl->getNormalizedColumn(Impl::ValueDim(cache.preferred, dim));
+          if (failed(column)) {
+            product = PolyExpr();
+            break;
+          }
+          product = product * *column;
+        }
+      }
+      FailureOr<PolyExpr> normalizedProduct =
+          product ? impl->normalize(product) : FailureOr<PolyExpr>(failure());
+      PolyExpr quotient = succeeded(normalizedProduct)
+                              ? expression / *normalizedProduct
+                              : PolyExpr();
+      std::optional<int64_t> factor =
+          quotient ? quotient.normalize().getConstantInt64() : std::nullopt;
+      if (!factor) {
+        continue;
+      }
+      Value result;
+      for (int64_t dim = 0; dim < type.getRank(); ++dim) {
+        if (!(mask & (1u << dim))) {
+          continue;
+        }
+        Value size =
+            isa<MemRefType>(type)
+                ? memref::DimOp::create(builder, loc, cache.preferred, dim)
+                      .getResult()
+                : DimOp::create(builder, loc, cache.preferred,
+                                builder.getI64IntegerAttr(dim))
+                      .getResult();
+        result =
+            result
+                ? arith::MulIOp::create(builder, loc, result, size).getResult()
+                : size;
+      }
+      if (*factor != 1) {
+        Value constant = arith::ConstantIndexOp::create(builder, loc, *factor);
+        result = arith::MulIOp::create(builder, loc, result, constant);
+      }
+      return OpFoldResult(result);
+    }
+  }
   // Emit the polynomial as a sum of scaled monomials.
   Value total;
   for (PolyExpr::Term term : expression) {
@@ -792,9 +1028,18 @@ ShapeOracle::materialize(OpBuilder &builder, Location loc, PolyExpr extent,
     for (Power power : term.powers) {
       Value size = cache.symbols.lookup(power.variable);
       if (!size) {
-        auto [value, dim] = impl->symbols[power.variable];
+        auto [value, dim, isStride, output] = impl->symbols[power.variable];
+        if (std::optional<int64_t> preferredDim =
+                impl->getPreferredDim(power.variable, cache.preferred)) {
+          value = cache.preferred;
+          dim = preferredDim;
+          isStride = false;
+        }
         if (!dim) {
           size = value;
+        } else if (isStride) {
+          size = memref::ExtractStridedMetadataOp::create(builder, loc, value)
+                     .getStrides()[*dim];
         } else if (isa<MemRefType>(value.getType())) {
           size = memref::DimOp::create(builder, loc, value, *dim);
         } else {

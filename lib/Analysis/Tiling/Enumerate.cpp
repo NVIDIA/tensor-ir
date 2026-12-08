@@ -3,6 +3,8 @@
 
 #include "tensor_ir/Analysis/Tiling/Enumerate.h"
 
+#include "tensor_ir/Analysis/ComputeBoundary.h"
+
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/MathExtras.h"
@@ -52,17 +54,15 @@ constexpr int kMaxContractionTileSizeBits = 8;
 /// ----- Dimension analysis ---------------------------------------------------
 ///
 /// Before generating tile shapes, the enumerator collects the properties of
-/// each dimension of the main iteration space, by walking the input and output
-/// layout trees attached to the graph:
+/// each dimension of the main iteration space by traversing normalized SSA
+/// operations and their boundary views:
 ///
 /// - Tensor sources count the tensors where the dimension is contiguous
 ///   (stride 1, the loads and stores can be vectorized), and where it is
 ///   broadcast (stride 0, the loaded values are reused across the tile).
-/// - Concat sources fix the tile size of their concatenation dimension to one,
-///   as the evaluator requires a unit tile size for it.
 /// - The dimensions projected out by a graph result are fixed to the size
 ///   covering them (see `TilingEvaluator::getFixedTileSizes`).
-/// - Matmul sources mark the dimensions that map to the M and N dimensions of
+/// - Contractions mark the dimensions that map to the M and N dimensions of
 ///   the matmul result, based on their position in the (batch, M, N, K)
 ///   iteration space. The matmul generator tiles these groups separately.
 ///
@@ -89,8 +89,8 @@ struct DimensionInfo {
   int broadcastedCount = 0;
 
   /// The tile size of a dimension that cannot be tiled (zero if unrestricted):
-  /// a unit size for concatenation dims, or the size covering the whole
-  /// dimension for dims fixed by the multi-output graph results.
+  /// the size covering the whole dimension for dims fixed by the multi-output
+  /// graph results.
   int64_t fixedSize = 0;
 
   /// Marks dimensions that propagate to a matmul result.
@@ -101,141 +101,103 @@ struct DimensionInfo {
                                        const DimensionInfo &info);
 };
 
-class DimensionLayoutIterator : public LayoutIterator {
+class DimensionProgramIterator : public ProgramIterator {
 public:
-  explicit DimensionLayoutIterator(size_t rank);
-
-  LogicalResult start(LayoutSourceAttrInterface layout, bool writes) {
-    this->writes = writes;
-    return dispatch(layout);
+  DimensionProgramIterator(ComputeOp compute, ArrayRef<int64_t> shape)
+      : ProgramIterator(compute,
+                        llvm::to_vector(llvm::seq<int64_t>(0, shape.size()))),
+        shape(shape) {
+    for (size_t i = 0; i < shape.size(); ++i) {
+      infos.push_back({static_cast<int>(i)});
+    }
   }
 
-  LogicalResult processTensor(TensorSourceAttr tensor) override;
-  LogicalResult processConcat(ConcatSourceAttr concat) override;
-  LogicalResult processReduction(ReductionSourceAttr reduction) override;
-  LogicalResult processMatmul(MatmulSourceAttr matmul) override;
+  LogicalResult dispatch(Value value) override {
+    if (auto reduce = value.getDefiningOp<ReduceUDOp>()) {
+      value = reduce.getResult(0);
+    }
+    auto &frames = visited[value];
+    if (llvm::is_contained(frames, dimensions)) {
+      return success();
+    }
+    frames.push_back(dimensions);
+    // A boundary tensor broadcast along a root dimension is reused by every
+    // tile along it.
+    if (auto broadcast = value.getDefiningOp<BroadcastOp>();
+        broadcast && getInputBuffer(broadcast.getInput())) {
+      for (auto [axis, extent] :
+           llvm::enumerate(broadcast.getInput().getType().getShape())) {
+        countBroadcast(axis, extent);
+      }
+    }
+    return ProgramIterator::dispatch(value);
+  }
+
+  LogicalResult processTensor(TypedValue<MemRefType> buffer) override {
+    if (!buffer) {
+      return success();
+    }
+    MemRefType type = buffer.getType();
+    auto [strides, offset] = type.getStridesAndOffset();
+    for (auto [axis, extent, stride] :
+         llvm::enumerate(type.getShape(), strides)) {
+      int64_t root = dimensions[axis];
+      if (root < 0 || countBroadcast(axis, extent)) {
+        continue;
+      }
+      if (stride == 1) {
+        infos[root].vectorizableCount += writes ? 2 : 1;
+      }
+    }
+    return success();
+  }
+
+  LogicalResult processMatmul(ContractionOp op) override {
+    for (auto [axis, root] : llvm::enumerate(dimensions)) {
+      if (root < 0 || axis < op.getNumBatchDims()) {
+        continue;
+      }
+      if (axis < op.getNumBatchDims() + op.getNumLhsProductDims()) {
+        infos[root].usedInMatmulM = true;
+      } else {
+        infos[root].usedInMatmulN = true;
+      }
+    }
+    return processOperands(op);
+  }
 
   /// Fixes the tile size of a dimension of the main iteration space.
-  void setFixedSize(size_t dim, int64_t size) {
-    dimensions[dim].fixedSize = size;
-  }
+  void setFixedSize(size_t dim, int64_t size) { infos[dim].fixedSize = size; }
 
   /// Returns the ordered dimensions (important first).
   SmallVector<DimensionInfo> getOrderedDimensions() const;
+  bool writes = false;
 
 private:
-  SmallVector<DimensionInfo> dimensions;
-  SmallVector<DimensionInfo *> pointers;
-  bool writes = false;
+  /// Counts a unit `extent` along axis `axis` that spans a non-unit root
+  /// dimension as a broadcast, returning whether it was counted.
+  bool countBroadcast(size_t axis, int64_t extent) {
+    int64_t root = dimensions[axis];
+    if (root < 0 || extent != 1 || shape[root] == 1) {
+      return false;
+    }
+    infos[root].broadcastedCount++;
+    return true;
+  }
+
+  SmallVector<int64_t> shape;
+  SmallVector<DimensionInfo> infos;
+  DenseMap<Value, SmallVector<SmallVector<int64_t>>> visited;
 };
 
-DimensionLayoutIterator::DimensionLayoutIterator(size_t rank) {
-  dimensions.reserve(rank);
-  for (size_t i = 0; i < rank; ++i) {
-    dimensions.push_back({static_cast<int>(i)});
-    pointers.push_back(&dimensions.back());
-  }
-}
-
-LogicalResult DimensionLayoutIterator::processTensor(TensorSourceAttr tensor) {
-  // Mark vectorizable and broadcasted tensor dimensions.
-  auto cuteLayout = tensor.getCuteLayout();
-  for (auto [idx, stride] : llvm::enumerate(cuteLayout.stride().getValues())) {
-    if (stride.isLeaf() && stride.isStatic()) {
-      if (stride.as_int() == 1) {
-        // Increased weights for write operations (read-modify-write).
-        pointers[idx]->vectorizableCount += writes ? 2 : 1;
-      } else if (stride.as_int() == 0) {
-        pointers[idx]->broadcastedCount++;
-      }
-    }
-  }
-  return success();
-}
-
-LogicalResult DimensionLayoutIterator::processConcat(ConcatSourceAttr concat) {
-  // Fix the tile size of the concatenation dimension to one.
-  pointers[concat.getDimension()]->fixedSize = 1;
-  return LayoutIterator::processConcat(concat);
-}
-
-LogicalResult
-DimensionLayoutIterator::processReduction(ReductionSourceAttr reduction) {
-  // Build the new pointers for the inner iteration space.
-  SmallVector<DimensionInfo *> newPointers;
-  auto cuteLayout = reduction.getCuteLayout();
-  auto strideValues = cuteLayout.stride().getValues().drop_back();
-  for (auto [idx, stride] : llvm::enumerate(strideValues)) {
-    if (stride.as_int() > 0) {
-      newPointers.push_back(pointers[idx]);
-    }
-  }
-  DimensionInfo reductionDim{-1};
-  newPointers.resize(newPointers.size() + reduction.getReductionShape().size(),
-                     &reductionDim);
-
-  // Add reduction dimensions (temporary) to the iteration space.
-  std::swap(pointers, newPointers);
-  LogicalResult result = LayoutIterator::processReduction(reduction);
-  std::swap(pointers, newPointers);
-  return result;
-}
-
-LogicalResult DimensionLayoutIterator::processMatmul(MatmulSourceAttr matmul) {
-  size_t rank = pointers.size();
-  DimensionInfo reductionDim{-1};
-  SmallVector<DimensionInfo *> iterSpace = pointers;
-
-  // Process LHS input.
-  if (auto lhsDimensionMap = matmul.getLhsDimensionMap();
-      succeeded(lhsDimensionMap)) {
-    pointers.clear();
-    for (size_t idx : *lhsDimensionMap) {
-      pointers.push_back(idx < rank ? iterSpace[idx] : &reductionDim);
-    }
-    auto lhsResult = dispatch(matmul.getLhs());
-    (void)lhsResult;
-  }
-
-  // Process RHS input.
-  if (auto rhsDimensionMap = matmul.getRhsDimensionMap();
-      succeeded(rhsDimensionMap)) {
-    pointers.clear();
-    for (size_t idx : *rhsDimensionMap) {
-      pointers.push_back(idx < rank ? iterSpace[idx] : &reductionDim);
-    }
-    auto rhsResult = dispatch(matmul.getRhs());
-    (void)rhsResult;
-  }
-
-  // Mark the dimensions used in the matmul.
-  pointers = std::move(iterSpace);
-  auto cuteLayout = matmul.getCuteLayout();
-  auto strideValues = cuteLayout.stride().getValues().drop_back();
-  for (auto [idx, stride] : llvm::enumerate(strideValues)) {
-    if (stride.isStatic()) {
-      int64_t pos = stride.as_int();
-      if (pos >= matmul.getM() * matmul.getN() * matmul.getK()) {
-        continue; // Skip batch dimension.
-      }
-      if (pos >= matmul.getN() * matmul.getK()) {
-        pointers[idx]->usedInMatmulM = true;
-      } else if (pos >= matmul.getK()) {
-        pointers[idx]->usedInMatmulN = true;
-      }
-    }
-  }
-  return success();
-}
-
 SmallVector<DimensionInfo>
-DimensionLayoutIterator::getOrderedDimensions() const {
+DimensionProgramIterator::getOrderedDimensions() const {
   // Sort the dimensions in order of importance:
   // - Fixed-size dimensions go to the end.
   // - Vectorizable dimensions first.
   // - Broadcasted dimensions next.
   // - Otherwise, in the iteration space order.
-  SmallVector<DimensionInfo> result = dimensions;
+  SmallVector<DimensionInfo> result = infos;
   llvm::sort(result, [](const DimensionInfo &a, const DimensionInfo &b) {
     if ((a.fixedSize != 0) != (b.fixedSize != 0)) {
       return b.fixedSize != 0;
@@ -527,15 +489,16 @@ SmallVector<SmallVector<int>> generateCombinationsBalanced(
 /// tile shapes are generated by the balanced combination generator, starting
 /// from the largest tiles.
 
-/// Calculates the maximum reduction size in the iteration space.
-class ReductionSizeEstimator : public LayoutIterator {
-public:
-  LogicalResult processReduction(ReductionSourceAttr reduction) override {
-    maxReductionSize = std::max(maxReductionSize, reduction.getReductionSize());
-    return dispatch(reduction.getSource());
+static int64_t getMaxReductionSize(ComputeOp compute, bool contractions) {
+  int64_t size = 1;
+  for (Operation &op : compute.getBody().front().without_terminator()) {
+    if ((contractions && isa<ContractionOp>(&op)) ||
+        (!contractions && isa<ReduceOp, ReduceUDOp>(&op))) {
+      size = std::max(size, llvm::product_of(getReductionShape(&op)));
+    }
   }
-  int64_t maxReductionSize = 1;
-};
+  return size;
+}
 
 /// Returns the tile shape of the dimensions with a fixed size, and one for the
 /// others.
@@ -588,6 +551,8 @@ SmallVector<SizeRange> getSizeRangeBits(ArrayRef<DimensionInfo> dimensions,
         int newLimit = kMaxTileSizeBits - llvm::Log2_64_Ceil(ratio);
         result.push_back(
             SizeRange(0, std::clamp(newLimit, 0, upperBounds[idx])));
+      } else {
+        result.push_back(SizeRange(0, upperBounds[idx]));
       }
     } else {
       int bits = llvm::Log2_64(dim.fixedSize);
@@ -615,21 +580,19 @@ generateReductionConfigs(TilingEvaluator &evaluator,
   }
 
   // Calculate the maximum number of tile size bits in each dimension.
-  auto shape = evaluator.getInputLayout().getShape();
+  auto shape = evaluator.getIterationShape();
   SmallVector<int> maxSizeBits = getMaxSizeBits(dimensions, shape);
 
   // Set the lower and upper bounds for the reduction tile size.
-  ReductionSizeEstimator iter;
-  auto iterResult = iter.dispatch(evaluator.getInputLayout());
-  (void)iterResult;
+  int64_t maxReductionSize = getMaxReductionSize(evaluator.getCompute(), false);
 
   int maxReductionTileSizeBits = std::min<int>(
-      llvm::Log2_64_Ceil(iter.maxReductionSize), kMaxTileSizeBits - fixedBits);
+      llvm::Log2_64_Ceil(maxReductionSize), kMaxTileSizeBits - fixedBits);
   int minReductionTileSizeBits =
       std::min(maxReductionTileSizeBits, kMinReductionTileSizeBits);
 
-  if (iter.maxReductionSize > 1) {
-    LLVM_DEBUG(llvm::dbgs() << "Max reduction size: " << iter.maxReductionSize
+  if (maxReductionSize > 1) {
+    LLVM_DEBUG(llvm::dbgs() << "Max reduction size: " << maxReductionSize
                             << ", max reduction tile size: "
                             << (1 << maxReductionTileSizeBits) << "\n");
   } else {
@@ -673,9 +636,11 @@ generateReductionConfigs(TilingEvaluator &evaluator,
       auto evalResult = evaluator.evaluate(
           *TilingConfig::get(baseShape, 1 << reductionTileSizeBits));
       if (succeeded(evalResult)) {
-        int occupancy = std::clamp<int>((kMaxRegistersPerSM * kRegisterSize) /
-                                            evalResult->registerStorageBytes,
-                                        1, archInfo.maxBlocksPerSM);
+        int64_t storage =
+            std::max<int64_t>(evalResult->registerStorageBytes, 1);
+        int occupancy =
+            std::clamp<int>((kMaxRegistersPerSM * kRegisterSize) / storage, 1,
+                            archInfo.maxBlocksPerSM);
         int bitsRemaining =
             bitsPerProcessorSingleWave - llvm::Log2_32_Ceil(occupancy);
         // Lower bound can go below the soft minimum.
@@ -761,36 +726,25 @@ generateReductionConfigs(TilingEvaluator &evaluator,
 /// core generation) are not checked here, they are accounted for by the
 /// evaluator when ranking the configurations.
 
-/// Calculates the maximum contraction size in the iteration space.
-class ContractionSizeEstimator : public LayoutIterator {
-public:
-  LogicalResult processMatmul(MatmulSourceAttr matmul) override {
-    maxContractionSize = std::max(
-        maxContractionSize, llvm::product_of(matmul.getContractingShape()));
-    bool ok = succeeded(dispatch(matmul.getLhs())) &&
-              succeeded(dispatch(matmul.getRhs()));
-    return LogicalResult::success(ok);
-  }
-  int64_t maxContractionSize = 1;
-};
-
-/// Generates tiling configurations for a graph with matmuls.
-///
-/// \param dimensions The ordered dimensions of the main iteration space.
+/**
+ * @brief Generates tiling configurations for a graph with matmuls.
+ * @param evaluator The tiling config evaluator.
+ * @param dimensions The ordered dimensions of the main iteration space.
+ * @param maxResults The maximum number of results to generate.
+ */
 SmallVector<TilingConfig>
 generateMatmulConfigs(TilingEvaluator &evaluator,
                       ArrayRef<DimensionInfo> dimensions, size_t maxResults) {
   SmallVector<TilingConfig> result;
 
   // Set the upper bound for the contraction tile size.
-  ContractionSizeEstimator iter;
-  auto iterResult = iter.dispatch(evaluator.getInputLayout());
-  (void)iterResult;
+  int64_t maxContractionSize =
+      getMaxReductionSize(evaluator.getCompute(), true);
   int maxContractionTileSizeBits =
-      std::clamp<int>(llvm::Log2_64_Ceil(iter.maxContractionSize),
+      std::clamp<int>(llvm::Log2_64_Ceil(maxContractionSize),
                       kMinContractionTileSizeBits, kMaxContractionTileSizeBits);
 
-  LLVM_DEBUG(llvm::dbgs() << "Max contraction size: " << iter.maxContractionSize
+  LLVM_DEBUG(llvm::dbgs() << "Max contraction size: " << maxContractionSize
                           << ", max contraction tile size: "
                           << (1 << maxContractionTileSizeBits) << "\n");
 
@@ -817,7 +771,7 @@ generateMatmulConfigs(TilingEvaluator &evaluator,
   }
 
   // Calculate the maximum number of tile size bits in each dimension.
-  auto shape = evaluator.getInputLayout().getShape();
+  auto shape = evaluator.getIterationShape();
   SmallVector<int> lhsMaxBits = getMaxSizeBits(lhsDims, shape);
   SmallVector<int> rhsMaxBits = getMaxSizeBits(rhsDims, shape);
   SmallVector<int> otherMaxBits = getMaxSizeBits(otherDims, shape);
@@ -986,17 +940,24 @@ generateMatmulConfigs(TilingEvaluator &evaluator,
 
 SmallVector<TilingConfig> enumerateTilings(TilingEvaluator &evaluator,
                                            size_t maxResults) {
-  auto shape = evaluator.getInputLayout().getShape();
+  auto shape = evaluator.getIterationShape();
   if (shape.empty() || maxResults == 0) {
     return {};
   }
 
   // Collect the dimensions of the main iteration space.
-  DimensionLayoutIterator iter(shape.size());
-  auto inputResult = iter.start(evaluator.getInputLayout(), /*writes=*/false);
-  (void)inputResult;
-  auto outputResult = iter.start(evaluator.getOutputLayout(), /*writes=*/true);
-  (void)outputResult;
+  ComputeOp compute = evaluator.getCompute();
+  DimensionProgramIterator iter(compute, shape);
+  if (failed(iter.processComposite(
+          compute.getBody().front().getTerminator()->getOperands()))) {
+    return {};
+  }
+  iter.writes = true;
+  for (Value buffer : evaluator.getResultBuffers()) {
+    if (failed(iter.processTensor(cast<TypedValue<MemRefType>>(buffer)))) {
+      return {};
+    }
+  }
 
   // The dimensions fixed by the graph results are covered by every tile, so
   // they are not searched.
@@ -1028,7 +989,7 @@ SmallVector<TilingConfig> enumerateTilings(TilingEvaluator &evaluator,
   }
 
   // Generate tiling configurations.
-  if (!evaluator.getGraph().getOps<MatmulOp>().empty()) {
+  if (!compute.getBody().front().getOps<ContractionOp>().empty()) {
     return generateMatmulConfigs(evaluator, dimensions, maxResults);
   }
   return generateReductionConfigs(evaluator, dimensions, maxResults);

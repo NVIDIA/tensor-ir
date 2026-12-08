@@ -916,37 +916,147 @@ void ComputeOp::getRegionInvocationBounds(
   bounds.emplace_back(1, 1);
 }
 
+std::optional<int64_t> mlir::nv_tensor_ir::getStreamingDimension(Value value) {
+  auto result = dyn_cast<OpResult>(value);
+  auto scan = result ? dyn_cast<ScanSliceOp>(result.getOwner()) : ScanSliceOp();
+  if (!scan || result.getResultNumber() == 0) {
+    return std::nullopt;
+  }
+  return scan.getOutputDimensions()[result.getResultNumber() - 1];
+}
+
 LogicalResult ComputeOp::verifyRegions() {
   // Results that do not stream from scan_slice share the iteration space up to
   // projected unit dimensions.
   auto yield = cast<YieldOp>(getBody().front().getTerminator());
-  std::optional<SmallVector<int64_t>> shape;
+  SmallVector<int64_t> shape = getIterationShape();
   for (Value value : yield.getResult()) {
-    auto result = dyn_cast<OpResult>(value);
-    if (result && isa<ScanSliceOp>(result.getOwner()) &&
-        result.getResultNumber() > 0) {
+    if (getStreamingDimension(value)) {
       continue;
     }
     ArrayRef<int64_t> resultShape =
         cast<RankedTensorType>(value.getType()).getShape();
+    if (resultShape.size() != shape.size() ||
+        llvm::any_of(llvm::zip_equal(shape, resultShape), [](auto extents) {
+          auto [extent, resultExtent] = extents;
+          return resultExtent != extent && resultExtent != 1;
+        })) {
+      return emitOpError("expects non-streaming results to share the "
+                         "iteration space up to projected unit dimensions");
+    }
+  }
+  return success();
+}
+
+SmallVector<int64_t> ComputeOp::getIterationShape() {
+  std::optional<SmallVector<int64_t>> shape;
+  for (Value yielded : getBody().front().getTerminator()->getOperands()) {
+    if (getStreamingDimension(yielded)) {
+      continue;
+    }
+    ArrayRef<int64_t> resultShape =
+        cast<RankedTensorType>(yielded.getType()).getShape();
     if (!shape) {
       shape.emplace(resultShape);
       continue;
     }
-    if (resultShape.size() != shape->size()) {
-      return emitOpError("expects non-streaming results to share the "
-                         "iteration space up to projected unit dimensions");
-    }
-    for (auto [extent, resultExtent] : llvm::zip_equal(*shape, resultShape)) {
+    for (auto [extent, resultExtent] : llvm::zip(*shape, resultShape)) {
       if (extent == 1) {
         extent = resultExtent;
-      } else if (resultExtent != extent && resultExtent != 1) {
-        return emitOpError("expects non-streaming results to share the "
-                           "iteration space up to projected unit dimensions");
+      }
+    }
+  }
+  return shape.value_or(SmallVector<int64_t>{});
+}
+
+/// Calls `fix` with each iteration-space dimension along which `compute` fixes
+/// the tile extent, and the extent: a dimension that a result projects is
+/// covered by one tile.
+static LogicalResult
+forEachFixedTileSize(ComputeOp compute,
+                     function_ref<LogicalResult(int64_t, int64_t)> fix) {
+  SmallVector<int64_t> shape = compute.getIterationShape();
+  Operation *terminator = compute.getBody().front().getTerminator();
+  for (Value yielded : terminator->getOperands()) {
+    SmallVector<int64_t> resultShape(
+        cast<RankedTensorType>(yielded.getType()).getShape());
+    if (std::optional<int64_t> dim = getStreamingDimension(yielded)) {
+      resultShape.erase(resultShape.begin() + *dim);
+    }
+    if (resultShape.size() != shape.size()) {
+      return compute.emitOpError()
+             << "expects each result to span the iteration space";
+    }
+    for (auto [dim, extent] : llvm::enumerate(resultShape)) {
+      if (extent != 1 || shape[dim] == 1) {
+        continue;
+      }
+      if (ShapedType::isDynamic(shape[dim])) {
+        return compute.emitOpError()
+               << "projects dynamic iteration-space dimension " << dim;
+      }
+      uint64_t rounded = llvm::PowerOf2Ceil(static_cast<uint64_t>(shape[dim]));
+      if (rounded >
+          static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+        return compute.emitOpError()
+               << "projected iteration-space dimension " << dim << " extent "
+               << shape[dim] << " exceeds representable power-of-two tile size";
+      }
+      if (failed(fix(dim, static_cast<int64_t>(rounded)))) {
+        return failure();
       }
     }
   }
   return success();
+}
+
+FailureOr<SmallVector<int64_t>> ComputeOp::getFixedTileSizes() {
+  SmallVector<int64_t> fixed(getIterationShape().size(), 0);
+  if (failed(forEachFixedTileSize(*this, [&](int64_t dim, int64_t size) {
+        fixed[dim] = size;
+        return success();
+      }))) {
+    return failure();
+  }
+  return fixed;
+}
+
+LogicalResult ComputeOp::verifyTileShape(ArrayRef<int64_t> tileShape) {
+  SmallVector<int64_t> shape = getIterationShape();
+  auto printShape = [](InFlightDiagnostic &diag, ArrayRef<int64_t> values) {
+    diag << '[';
+    llvm::interleaveComma(values, diag, [&](int64_t value) {
+      if (ShapedType::isDynamic(value)) {
+        diag << '?';
+      } else {
+        diag << value;
+      }
+    });
+    diag << ']';
+  };
+  if (tileShape.size() != shape.size() ||
+      llvm::any_of(tileShape, [](int64_t size) { return size <= 0; })) {
+    InFlightDiagnostic diag = emitOpError() << "tile shape ";
+    printShape(diag, tileShape);
+    diag << " does not have one positive extent per dimension of iteration "
+            "space ";
+    printShape(diag, shape);
+    return diag;
+  }
+  return forEachFixedTileSize(
+      *this, [&](int64_t dim, int64_t size) -> LogicalResult {
+        if (shape[dim] == 1) {
+          return success();
+        }
+        if (tileShape[dim] >= size) {
+          return success();
+        }
+        InFlightDiagnostic diag = emitOpError() << "tile shape ";
+        printShape(diag, tileShape);
+        diag << " partitions result-projected iteration-space dimension " << dim
+             << "; expected tile size of at least " << size;
+        return diag;
+      });
 }
 
 MutableOperandRange
@@ -1004,75 +1114,6 @@ void ScanSliceOp::build(
     llvm::report_fatal_error("invalid scan_slice body constructed by callback");
   }
   state.addTypes(types);
-}
-
-LayoutSourceAttrInterface ScanSliceOp::inferResultLayout(
-    ArrayRef<LayoutSourceAttrInterface> inputLayouts) {
-  if (inputLayouts.size() != getInputs().size()) {
-    return nullptr;
-  }
-
-  LayoutSourceAttrInterface carry = inputLayouts.front();
-  if (!carry) {
-    return nullptr;
-  }
-  auto carryType = cast<TensorType>(getInputs().front().getType());
-  ArrayRef<int64_t> carryShape = carryType.getShape();
-  if (carry.getShape() != carryShape) {
-    carry = carry.reshape(carryShape);
-    if (!carry) {
-      return nullptr;
-    }
-  }
-
-  SmallVector<Attribute> scanSliceInputs;
-  scanSliceInputs.reserve(getInputs().size() - 1);
-  for (auto [input, layout, scanDimension] :
-       llvm::zip_equal(getInputs().drop_front(), inputLayouts.drop_front(),
-                       getScanDimensions())) {
-    auto tensorSource = dyn_cast<TensorSourceAttr>(layout);
-    if (!tensorSource || tensorSource.getTensorId() < 0) {
-      return nullptr;
-    }
-    auto inputType = cast<TensorType>(input.getType());
-    tcg::Layout inputLayout = tensorSource.getCuteLayout();
-    if (tcg::rank(inputLayout) != static_cast<size_t>(inputType.getRank()) ||
-        !tcg::is_static(inputLayout)) {
-      return nullptr;
-    }
-
-    SmallVector<int64_t> sliceShape(inputType.getShape());
-    sliceShape.erase(sliceShape.begin() + scanDimension);
-    SmallVector<int64_t> sliceStrides;
-    sliceStrides.reserve(inputType.getRank() - 1);
-    for (size_t dimension = 0; dimension < tcg::rank(inputLayout);
-         ++dimension) {
-      auto stride = tcg::get(inputLayout.stride(), dimension);
-      if (static_cast<int64_t>(dimension) != scanDimension) {
-        sliceStrides.push_back(stride.as_int());
-      }
-    }
-    int64_t scanStride = tcg::get(inputLayout.stride(), scanDimension).as_int();
-
-    tcg::Stride sliceStride;
-    for (int64_t stride : sliceStrides) {
-      sliceStride.append(stride);
-    }
-    tcg::Layout sliceLayout(tcg::Shape(sliceShape), sliceStride);
-    auto sliceSource = TensorSourceAttr::get(
-        getContext(), tensorSource.getTensorId(), tensorSource.getOffset(),
-        sliceLayout.toString(), /*dynamicValueMapping=*/{});
-
-    scanSliceInputs.push_back(ScanSliceInputAttr::get(
-        getContext(), sliceSource, scanDimension,
-        inputType.getDimSize(scanDimension), scanStride));
-  }
-
-  auto outputDimensions =
-      DenseI64ArrayAttr::get(getContext(), getOutputDimensions());
-  return ScanSliceSourceAttr::get(
-      getContext(), carry, outputDimensions,
-      ArrayAttr::get(getContext(), scanSliceInputs));
 }
 
 void GraphOp::print(OpAsmPrinter &p) {
@@ -1192,69 +1233,6 @@ bool ReduceOp::dropsReducedDimensions() {
   return reductionDropsDimensions(getInput().getType().getRank(),
                                   getOutput().getType().getRank(),
                                   getDimensions());
-}
-
-/// Recover graph labels for local loops, retaining canonical labels for loops
-/// omitted by the tensor map, such as reduction loops absent from the result.
-static AffineMap inferLoopIterSpaceMap(AffineMap indexingMap,
-                                       AffineMap tensorMap) {
-  if (indexingMap.getNumResults() != tensorMap.getNumResults() ||
-      indexingMap.getNumDims() > tensorMap.getNumDims()) {
-    return {};
-  }
-  SmallVector<AffineExpr> loops;
-  unsigned offset = tensorMap.getNumDims() - indexingMap.getNumDims();
-  for (unsigned loop = 0; loop < indexingMap.getNumDims(); ++loop) {
-    loops.push_back(getAffineDimExpr(offset + loop, indexingMap.getContext()));
-  }
-  for (auto [coordinate, expr] : llvm::enumerate(indexingMap.getResults())) {
-    loops[cast<AffineDimExpr>(expr).getPosition()] =
-        tensorMap.getResult(coordinate);
-  }
-  AffineMap loopMap =
-      AffineMap::get(tensorMap.getNumDims(), tensorMap.getNumSymbols(), loops,
-                     tensorMap.getContext());
-  return loopMap.isProjectedPermutation() ? loopMap : AffineMap();
-}
-
-AffineMap ReduceOp::computeCanonicalOutputIterSpaceMap(
-    std::optional<unsigned> iterSpaceRank) {
-  unsigned inputRank = getInput().getType().getRank();
-  unsigned numIterSpaceDims = iterSpaceRank.value_or(inputRank);
-  if (numIterSpaceDims != inputRank) {
-    return {};
-  }
-
-  return dropsReducedDimensions()
-             ? getResultIndexingMaps().front()
-             : AffineMap::getMultiDimIdentityMap(inputRank, getContext());
-}
-
-AffineMap ReduceOp::inferInputFromOutputIterSpaceMap(unsigned inputIndex) {
-  assert(inputIndex == 0 && "invalid ReduceOp input index");
-  AffineMap outputMap = getOutputIterSpaceMap();
-  if (!outputMap || !dropsReducedDimensions()) {
-    return outputMap;
-  }
-
-  unsigned inputRank = getInput().getType().getRank();
-  if (outputMap.getNumDims() != inputRank) {
-    return {};
-  }
-  return inferLoopIterSpaceMap(getResultIndexingMaps().front(), outputMap);
-}
-
-AffineMap ReduceOp::inferOutputFromInputIterSpaceMaps() {
-  AffineMap inputMap = getInputIterSpaceMap(0);
-  if (!inputMap || !dropsReducedDimensions()) {
-    return inputMap;
-  }
-
-  AffineMap resultMap = getResultIndexingMaps().front();
-  if (inputMap.getNumResults() != resultMap.getNumDims()) {
-    return {};
-  }
-  return resultMap.compose(inputMap);
 }
 
 bool ReduceUDOp::dropsReducedDimensions() {
@@ -1548,69 +1526,6 @@ LogicalResult ReduceUDOp::verifyRegions() {
   return success();
 }
 
-namespace {
-
-tcg::Layout createReductionView(ArrayRef<int32_t> dimensions,
-                                ArrayRef<int64_t> shape,
-                                bool dropsReducedDimensions) {
-  // Build CuTe layout view of the underlying source.
-  tcg::Shape cgShape(shape);
-  tcg::Layout flat(cgShape);
-
-  // Replace contracting dimensions with unit dimensions.
-  std::vector<tcg::Layout> parts;
-  for (size_t i = 0, n = tcg::rank(flat); i < n; ++i) {
-    if (llvm::find(dimensions, i) == dimensions.end()) {
-      parts.push_back(tcg::get(flat, i));
-    } else if (!dropsReducedDimensions) {
-      parts.emplace_back(1, 0);
-    }
-  }
-
-  // Add contracting dimension as the last part.
-  std::vector<tcg::Layout> last;
-  for (size_t i : dimensions) {
-    last.push_back(tcg::get(flat, i));
-  }
-  parts.push_back(tcg::make_layout(last));
-
-  return tcg::make_layout(parts);
-}
-
-} // namespace
-
-LayoutSourceAttrInterface
-ReduceOp::inferResultLayout(ArrayRef<LayoutSourceAttrInterface> inputLayouts) {
-  assert(inputLayouts.size() == 1 && "expects one input layout");
-  SmallVector<int64_t> shape = inputLayouts[0].getShape();
-  auto view =
-      createReductionView(getDimensions(), shape, dropsReducedDimensions());
-  return ReductionSourceAttr::getChecked(
-      [&] { return emitOpError("cannot infer reduction layout: "); },
-      getContext(), StringRef(view.toString()), inputLayouts[0]);
-}
-
-LayoutSourceAttrInterface ReduceUDOp::inferResultLayout(
-    ArrayRef<LayoutSourceAttrInterface> inputLayouts) {
-  assert(inputLayouts.size() == getNumOperands() &&
-         "expects one input layout for each operand");
-  LayoutSourceAttrInterface underlying = inputLayouts[0];
-  if (inputLayouts.size() > 1) {
-    underlying = CompositeSourceAttr::getChecked(
-        [&] { return emitOpError("cannot infer reduction layout: "); },
-        getContext(), inputLayouts);
-    if (!underlying) {
-      return nullptr;
-    }
-  }
-  SmallVector<int64_t> shape = underlying.getShape();
-  auto view =
-      createReductionView(getDimensions(), shape, dropsReducedDimensions());
-  return ReductionSourceAttr::getChecked(
-      [&] { return emitOpError("cannot infer reduction layout: "); },
-      getContext(), StringRef(view.toString()), underlying);
-}
-
 void ConvertOp::build(OpBuilder &builder, OperationState &result, Value operand,
                       Type resultElementTy) {
   auto rankedTy = cast<RankedTensorType>(operand.getType());
@@ -1697,6 +1612,8 @@ LogicalResult BitcastOp::verify() {
   return success();
 }
 
+Value ReshapeOp::getViewSource() { return getInput(); }
+
 LogicalResult ReshapeOp::verify() {
   auto inputType = getInput().getType();
   auto outputType = getOutput().getType();
@@ -1716,17 +1633,6 @@ LogicalResult ReshapeOp::verify() {
   }
 
   return success();
-}
-
-LayoutSourceAttrInterface
-ReshapeOp::inferResultLayout(ArrayRef<LayoutSourceAttrInterface> inputLayouts) {
-  // Layout propagation sees reshapes as tensor.collapse_shape and
-  // tensor.expand_shape. A reshape that reaches it is one that
-  // tir-decompose-reshape could not decompose (or the pass did not run), so
-  // the message describes the reshape rather than the pass order.
-  emitOpError("cannot propagate layout through a reshape that cannot be "
-              "decomposed into tensor.collapse_shape and tensor.expand_shape");
-  return {};
 }
 
 SmallVector<AffineMap> BroadcastOp::getOperandIndexingMaps() {
@@ -1873,12 +1779,6 @@ LogicalResult TransposeOp::verify() {
   return success();
 }
 
-LayoutSourceAttrInterface TransposeOp::inferResultLayout(
-    ArrayRef<LayoutSourceAttrInterface> inputLayouts) {
-  assert(inputLayouts.size() == 1 && "expects one input layout");
-  return inputLayouts[0].transpose(getPermutation());
-}
-
 void SliceOp::build(OpBuilder &builder, OperationState &state, Type output,
                     Value input, ArrayRef<int64_t> starts,
                     ArrayRef<int64_t> limits, ArrayRef<int64_t> strides) {
@@ -1886,6 +1786,27 @@ void SliceOp::build(OpBuilder &builder, OperationState &state, Type output,
         builder.getDenseI64ArrayAttr(starts),
         builder.getDenseI64ArrayAttr(limits),
         builder.getDenseI64ArrayAttr(strides));
+}
+
+Value SliceOp::getViewSource() { return getInput(); }
+
+/// A dimension with a dynamic start takes the next dynamic start, and its
+/// limit counts from zero.
+std::optional<SmallVector<Range>> SliceOp::getViewWindow() {
+  Builder builder(getContext());
+  SmallVector<Range> window;
+  auto dynamicStarts = getDynamicStarts().begin();
+  for (auto [start, limit, stride] :
+       llvm::zip_equal(getStarts(), getLimits(), getStrides())) {
+    bool dynamic = ShapedType::isDynamic(start);
+    int64_t from = dynamic ? 0 : start;
+    OpFoldResult offset = dynamic ? OpFoldResult(*dynamicStarts++)
+                                  : OpFoldResult(builder.getIndexAttr(start));
+    int64_t size = limit <= from ? 0 : llvm::divideCeil(limit - from, stride);
+    window.push_back(Range{offset, builder.getIndexAttr(size),
+                           builder.getIndexAttr(stride)});
+  }
+  return window;
 }
 
 LogicalResult SliceOp::verify() {
@@ -1953,16 +1874,6 @@ LogicalResult SliceOp::verify() {
   }
 
   return success();
-}
-
-LayoutSourceAttrInterface
-SliceOp::inferResultLayout(ArrayRef<LayoutSourceAttrInterface> inputLayouts) {
-  assert(inputLayouts.size() == 1 && "expects one input layout");
-  // Layout propagation rejects dynamic starts before reaching this point.
-  if (hasDynamicStarts()) {
-    return nullptr;
-  }
-  return inputLayouts[0].slice(getStarts(), getLimits(), getStrides());
 }
 
 LogicalResult SoftplusFwdOp::verify() {
@@ -2066,6 +1977,10 @@ LogicalResult CmpOp::verify() {
   return success();
 }
 
+int64_t ConcatenateOp::getSegmentedDimension() { return getDimension(); }
+
+ValueRange ConcatenateOp::getSegmentOperands() { return getInputs(); }
+
 LogicalResult ConcatenateOp::verify() {
   // AtLeastNOperands cannot be combined with the VariadicOperands trait
   // generated by ODS, because both provide the same multi-operand API.
@@ -2150,15 +2065,6 @@ LogicalResult ConcatenateOp::verify() {
   }
 
   return success();
-}
-
-LayoutSourceAttrInterface ConcatenateOp::inferResultLayout(
-    ArrayRef<LayoutSourceAttrInterface> inputLayouts) {
-  assert(inputLayouts.size() == getInputs().size() &&
-         "expects one input layout for each input");
-  return ConcatSourceAttr::getChecked(
-      [&] { return emitOpError("cannot infer concat layout: "); }, getContext(),
-      getDimension(), inputLayouts, /*argumentIndex=*/{});
 }
 
 /// The positions of the domain dimensions `exprs` in operand map `operand`.
@@ -2335,27 +2241,6 @@ void MatmulOp::build(OpBuilder &builder, OperationState &result, Type c,
   build(builder, result, c, a, b, acc, TriangleAttr{}, TriangleAttr{});
 }
 
-LayoutSourceAttrInterface
-MatmulOp::inferResultLayout(ArrayRef<LayoutSourceAttrInterface> inputLayouts) {
-  // Layout propagation does not support custom matmul accumulators.
-  if (getAcc()) {
-    return nullptr;
-  }
-  assert(inputLayouts.size() == 2 && "MatmulOp must have two inputs");
-
-  auto shape = getC().getType().getShape();
-  int64_t sizeB = std::accumulate(shape.begin(), shape.end() - 2, 1,
-                                  std::multiplies<int64_t>());
-  // Preserve result-shape refinements and append the reduction loop extent.
-  SmallVector<int64_t> domainShape(shape);
-  domainShape.push_back(getStaticLoopRanges().back());
-  tcg::Layout view{tcg::Shape(domainShape)};
-  return MatmulSourceAttr::getChecked(
-      [&] { return emitOpError("cannot infer matmul layout: "); }, getContext(),
-      StringRef(view.toString()), sizeB, shape[shape.size() - 2], shape.back(),
-      domainShape.back(), inputLayouts[0], inputLayouts[1]);
-}
-
 /// Returns the element types that a staged matmul can use for its result, for
 /// the given `lhsType` and `rhsType`. Tensor IR must follow the CudaTile rules for
 /// matmul ops, which permit only specific accumulator types for each input type.
@@ -2388,206 +2273,6 @@ MatmulOp::deduceCudaTileStagedMatmulTypes(Type lhsType, Type rhsType) {
   }
 
   return std::nullopt;
-}
-
-//===----------------------------------------------------------------------===//
-// IterationSpaceInfoInterface implementations for MatmulOp.
-//===----------------------------------------------------------------------===//
-
-unsigned MatmulOp::getNumIterSpaceDims() {
-  return getLoopIteratorTypes().size();
-}
-
-/// Embed a local indexing map into a graph with additional leading dimensions.
-static AffineMap extendIterSpaceMap(AffineMap map, unsigned rank) {
-  if (rank < map.getNumDims()) {
-    return {};
-  }
-  unsigned extraDims = rank - map.getNumDims();
-  SmallVector<AffineExpr> results;
-  for (unsigned dimension = 0; dimension < extraDims; ++dimension) {
-    results.push_back(getAffineDimExpr(dimension, map.getContext()));
-  }
-  llvm::append_range(results, map.shiftDims(extraDims).getResults());
-  return AffineMap::get(rank, map.getNumSymbols(), results, map.getContext());
-}
-
-AffineMap MatmulOp::computeCanonicalInputIterSpaceMap(
-    unsigned inputIndex, std::optional<unsigned> iterSpaceRank) {
-  assert(inputIndex < getNumOperands() && "invalid MatmulOp input index");
-
-  return extendIterSpaceMap(getOperandIndexingMaps()[inputIndex],
-                            iterSpaceRank.value_or(getNumIterSpaceDims()));
-}
-
-AffineMap MatmulOp::computeCanonicalOutputIterSpaceMap(
-    std::optional<unsigned> iterSpaceRank) {
-  return extendIterSpaceMap(getResultIndexingMaps().front(),
-                            iterSpaceRank.value_or(getNumIterSpaceDims()));
-}
-
-AffineMap MatmulOp::inferInputFromOutputIterSpaceMap(unsigned inputIndex) {
-  assert(inputIndex < getNumOperands() && "invalid MatmulOp input index");
-
-  AffineMap outputMap = getOutputIterSpaceMap();
-  if (!outputMap) {
-    return {};
-  }
-  unsigned localRank = outputMap.getNumResults() + 1;
-  AffineMap resultMap = computeCanonicalOutputIterSpaceMap(localRank);
-  if (!resultMap) {
-    return {};
-  }
-  AffineMap loops = inferLoopIterSpaceMap(resultMap, outputMap);
-  if (!loops) {
-    return {};
-  }
-  return computeCanonicalInputIterSpaceMap(inputIndex, localRank)
-      .compose(loops);
-}
-
-AffineMap MatmulOp::inferOutputFromInputIterSpaceMaps() {
-  AffineMap aMap = getInputIterSpaceMap(0);
-  AffineMap bMap = getInputIterSpaceMap(1);
-  if (!aMap || !bMap) {
-    return AffineMap();
-  }
-
-  assert(aMap.getNumInputs() == bMap.getNumInputs() &&
-         "Iteration space rank doesn't match");
-  unsigned localRank = aMap.getNumResults() + 1;
-  SmallVector<AffineMap> operandMaps = {
-      computeCanonicalInputIterSpaceMap(0, localRank),
-      computeCanonicalInputIterSpaceMap(1, localRank)};
-  if (!operandMaps[0] || !operandMaps[1]) {
-    return {};
-  }
-  AffineMap toLoops =
-      inversePermutation(concatAffineMaps(operandMaps, getContext()));
-  return computeCanonicalOutputIterSpaceMap(localRank).compose(toLoops).compose(
-      concatAffineMaps({aMap, bMap}, getContext()));
-}
-
-// ===----------------------------------------------------------------------===//
-// BroadcastOp
-// ===----------------------------------------------------------------------===//
-
-LayoutSourceAttrInterface BroadcastOp::inferResultLayout(
-    ArrayRef<LayoutSourceAttrInterface> inputLayouts) {
-  assert(inputLayouts.size() == 1 && "expects one input layout");
-  auto outputTy = getOutput().getType();
-  return inputLayouts[0].broadcast(outputTy.getShape());
-}
-
-// ===----------------------------------------------------------------------===//
-// BroadcastOp - IterationSpaceInfoInterface implementation.
-// ===----------------------------------------------------------------------===//
-
-/// A broadcast creates an iteration space transition when it expands a unit
-/// dimension whose domain was previously defined.
-bool BroadcastOp::isIterationSpaceTransition(
-    llvm::ArrayRef<DimState> inputDimStates) {
-  auto inputType = getInput().getType();
-  auto outputType = getOutput().getType();
-  ArrayRef<int64_t> inputShape = inputType.getShape();
-  ArrayRef<int64_t> outputShape = outputType.getShape();
-
-  // Rank-preserving broadcast so input states and output shapes must match.
-  // For matmul, the input dim states size is the result rank + 1.
-  assert(inputDimStates.size() >= outputShape.size() &&
-         "input dim states size must match output shape size");
-
-  for (size_t i = 0; i < inputShape.size(); ++i) {
-    // Check if this dimension is being expanded from 1 to N.
-    if (inputShape[i] == 1 &&
-        (outputShape[i] > 1 || ShapedType::isDynamic(outputShape[i]))) {
-      // Transition occurs if the dimension was previously defined (Def).
-      if (inputDimStates[i] == DimState::Def) {
-        return true;
-      }
-    }
-  }
-
-  return false;
-}
-
-// ===----------------------------------------------------------------------===//
-// ConstantOp - IterationSpaceInfoInterface implementation
-// ===----------------------------------------------------------------------===//
-
-unsigned ConstantOp::getNumIterSpaceDims() {
-  // ConstantOp has no operands, so we get the rank from the result type.
-  // Scalar constants (e.g., f32) have 0 iteration space dimensions.
-  if (auto resultType = dyn_cast<RankedTensorType>(getResult().getType())) {
-    return resultType.getRank();
-  }
-  return 0;
-}
-
-AffineMap ConstantOp::computeCanonicalOutputIterSpaceMap(
-    std::optional<unsigned> iterSpaceRank) {
-  unsigned numIterSpaceDims = iterSpaceRank.value_or(getNumIterSpaceDims());
-  // For scalar constants, return an empty 0-result map since they have no
-  // iteration space dimensions.
-  if (!isa<RankedTensorType>(getResult().getType())) {
-    return AffineMap::get(numIterSpaceDims, /*symbolCount=*/0, /*results=*/{},
-                          getContext());
-  }
-
-  // For tensor constants, use identity map if ranks match.
-  auto resultType = cast<RankedTensorType>(getResult().getType());
-  int resultRank = resultType.getRank();
-  if (numIterSpaceDims != static_cast<unsigned>(resultRank)) {
-    return AffineMap();
-  }
-
-  return AffineMap::getMultiDimIdentityMap(numIterSpaceDims, getContext());
-}
-
-// ===----------------------------------------------------------------------===//
-// SplatOp - IterationSpaceInfoInterface implementation
-// ===----------------------------------------------------------------------===//
-
-unsigned SplatOp::getNumIterSpaceDims() {
-  // SplatOp takes a scalar input (not a tensor), so we get the rank from the
-  // output type.
-  auto outputType = getOutput().getType();
-  return outputType.getRank();
-}
-
-AffineMap SplatOp::computeCanonicalInputIterSpaceMap(
-    unsigned inputIdx, std::optional<unsigned> iterSpaceRank) {
-  unsigned rank = iterSpaceRank.value_or(getNumIterSpaceDims());
-  // SplatOp has a scalar input, not a tensor. Return zero-result map
-  // (consistent with getInputIterSpaceMap). A zero-result map (d0, d1) -> ()
-  // means "defined but produces nothing", distinct from empty map () -> ()
-  // which means "undefined/unknown".
-  return AffineMap::get(rank, /*symbolCount=*/0, /*results=*/{}, getContext());
-}
-
-AffineMap SplatOp::inferInputFromOutputIterSpaceMap(unsigned inputIndex) {
-  // SplatOp has a scalar input, not a tensor. Return zero-result map
-  // (consistent with getInputIterSpaceMap and
-  // computeCanonicalInputIterSpaceMap).
-  unsigned iterSpaceRank = getNumIterSpaceDims();
-  return AffineMap::get(iterSpaceRank, /*symbolCount=*/0, /*results=*/{},
-                        getContext());
-}
-
-AffineMap SplatOp::inferOutputFromInputIterSpaceMaps() {
-  // SplatOp's output is independent of scalar input.
-  // Return identity map for output rank (same as canonical).
-  unsigned rank = getNumIterSpaceDims();
-  return AffineMap::getMultiDimIdentityMap(rank, getContext());
-}
-
-AffineMap SplatOp::getInputIterSpaceMap(unsigned inputIdx) {
-  // SplatOp's input is a scalar, not a tensor. Return a zero-result AffineMap
-  // to signal "this input doesn't participate in iteration space propagation"
-  // and prevent infinite loops in discover-iteration-space-info.
-  unsigned iterSpaceRank = getNumIterSpaceDims();
-  return AffineMap::get(iterSpaceRank, /*symbolCount=*/0, /*results=*/{},
-                        getContext());
 }
 
 //===----------------------------------------------------------------------===//
@@ -2627,6 +2312,13 @@ SmallVector<AffineMap> MatmulOp::getResultIndexingMaps() {
       })};
 }
 
+SmallVector<OpOperand *> MatmulOp::getAccumulators() {
+  if (getAccMutable().empty()) {
+    return {};
+  }
+  return {&getAccMutable()[0]};
+}
+
 SmallVector<utils::IteratorType> ContractionOp::getLoopIteratorTypes() {
   AffineMap resultMap = getResultIndexingMap();
   SmallVector<utils::IteratorType> iteratorTypes(
@@ -2648,6 +2340,13 @@ SmallVector<AffineMap> ContractionOp::getOperandIndexingMaps() {
     maps.push_back(getResultIndexingMap());
   }
   return maps;
+}
+
+SmallVector<OpOperand *> ContractionOp::getAccumulators() {
+  if (getAccMutable().empty()) {
+    return {};
+  }
+  return {&getAccMutable()[0]};
 }
 
 //===----------------------------------------------------------------------===//
@@ -2694,6 +2393,10 @@ SmallVector<AffineMap> IotaOp::getOperandIndexingMaps() { return {}; }
 SmallVector<AffineMap> IotaOp::getResultIndexingMaps() {
   return {AffineMap::getMultiDimIdentityMap(getOutput().getType().getRank(),
                                             getContext())};
+}
+
+SmallVector<unsigned> IotaOp::getIndexedLoops() {
+  return {static_cast<unsigned>(getDimension())};
 }
 
 // ===----------------------------------------------------------------------===//

@@ -1,13 +1,14 @@
-// RUN: tensor_ir-opt %s --tir-form-grid --mlir-print-debuginfo --split-input-file | FileCheck %s
+// RUN: tensor_ir-opt %s --pass-pipeline='builtin.module(func.func(tir-normalize,tile-selection,tir-form-grid))' --mlir-print-debuginfo --split-input-file | FileCheck %s
 
-// Sizes and strides are permuted together with the transposed input view. The
+// Sizes and strides are permuted together with the transposed input view, and
+// the argument metadata the view reads carries the boundary contract. The
 // output store retains its source location.
 // CHECK-LABEL: func.func @descriptor(
 // CHECK-SAME: %[[INPUT:[^:]+]]: memref<?x?xf32, strided<[?, 1]>>
 // CHECK-SAME: %[[OUTPUT:[^:]+]]: memref<?x?xf32, strided<[?, 1]>>
-// CHECK: %{{[^,]*}}, %{{[^,]*}}, %{{[^:]+}}:2, %[[STRIDES:[^:]+]]:2 = memref.extract_strided_metadata %[[INPUT]]
-// CHECK: %[[M:.*]] = memref.dim %[[INPUT]]
 // CHECK: %[[N:.*]] = memref.dim %[[INPUT]]
+// CHECK: %[[M:.*]] = memref.dim %[[INPUT]]
+// CHECK: %{{[^,]*}}, %{{[^,]*}}, %{{[^:]+}}:2, %[[STRIDES:[^:]+]]:2 = memref.extract_strided_metadata %[[INPUT]]
 // CHECK: %[[OM:.*]] = memref.dim %[[OUTPUT]]
 // CHECK: %[[ON:.*]] = memref.dim %[[OUTPUT]]
 // CHECK: arith.ceildivui %[[OM]]

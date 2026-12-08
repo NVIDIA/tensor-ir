@@ -11,7 +11,6 @@ void registerTestSideEffectsPass();
 void registerTestControlFlowInterfacePass();
 void registerTestLayoutPropagationPasses();
 void registerTestShapeOraclePass();
-void registerTestTileAnalyzerPass();
 void registerTestTilingEnumeratorPass();
 void registerTestTilingEvaluatorPass();
 
@@ -26,7 +25,6 @@ void registerAllPasses() {
   ::mlir::test::registerTestControlFlowInterfacePass();
   ::mlir::test::registerTestLayoutPropagationPasses();
   ::mlir::test::registerTestShapeOraclePass();
-  ::mlir::test::registerTestTileAnalyzerPass();
   ::mlir::test::registerTestTilingEnumeratorPass();
   ::mlir::test::registerTestTilingEvaluatorPass();
 }

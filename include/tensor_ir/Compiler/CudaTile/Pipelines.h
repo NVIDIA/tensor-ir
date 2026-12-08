@@ -13,8 +13,8 @@ namespace mlir::nv_tensor_ir {
 
 struct CompilerInvocation;
 
-/// Add layout and tile analysis passes for the selected CUDA Tile codegen
-/// strategy. `opts` must be valid.
+/// Add bufferization, normalization, and tile analysis passes. `opts` must be
+/// valid.
 void buildGraphAnalysisPipeline(mlir::OpPassManager &pm,
                                 const CompilerInvocation &opts);
 
@@ -23,7 +23,7 @@ void buildTileSelectionPipeline(mlir::OpPassManager &pm,
                                 const CompilerInvocation &opts);
 
 /// Form the flattened grid, materialize contraction and persistence loops, and
-/// outline kernels for layout-propagation lowering.
+/// outline kernels.
 void buildTensorIRTiledProgramFormationPipeline(mlir::OpPassManager &pm,
                                                 const CompilerInvocation &opts);
 

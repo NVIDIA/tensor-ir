@@ -150,20 +150,18 @@ module {
 
 // -----
 
-// The graph provides tile candidates and the layouts that tile analysis
-// would otherwise compute.
+// The graph provides tile candidates.
 nv_tensor_ir.graph @abs_tile_candidates(%input: tensor<1048576xf32>) -> tensor<1048576xf32>
     attributes {tile_candidates = [array<i32: 2048>]} {
-  %abs = abs %input {layout = #nv_tensor_ir.tensor_source<0, 0, "(1048576):(1)">} : tensor<1048576xf32>
-  results %abs attributes {"iteration-space" = #nv_tensor_ir.tensor_source<0, 0, "(1048576):(1)">} : tensor<1048576xf32>
+  %abs = abs %input : tensor<1048576xf32>
+  results %abs : tensor<1048576xf32>
 }
 
 // -----
 
-// The graph provides its tile size and the layouts that tile analysis would
-// otherwise compute.
+// The graph provides its tile size.
 nv_tensor_ir.graph @abs_tile_size(%input: tensor<1048576xf32>) -> tensor<1048576xf32>
     attributes {tile_size = array<i32: 2048>} {
-  %abs = abs %input {layout = #nv_tensor_ir.tensor_source<0, 0, "(1048576):(1)">} : tensor<1048576xf32>
-  results %abs attributes {"iteration-space" = #nv_tensor_ir.tensor_source<0, 0, "(1048576):(1)">} : tensor<1048576xf32>
+  %abs = abs %input : tensor<1048576xf32>
+  results %abs : tensor<1048576xf32>
 }

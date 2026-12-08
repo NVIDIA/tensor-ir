@@ -18,8 +18,9 @@
 
 namespace tensor_ir {
 
-/// A tile shape candidate. Analysis returns candidates in best-first order
-/// according to the estimated cost.
+/// A complete tile configuration. `shape` concatenates the tile extents of
+/// normalized computation regions in IR order. Candidates are ordered by the
+/// sum of their per-region candidate ranks.
 struct TileCandidate {
   std::vector<int32_t> shape;
 };
@@ -46,10 +47,11 @@ public:
   bool canCompile(mlir::ModuleOp module,
                   const CompilerInvocation &options) const override;
 
-  /// Analyze a graph in place and return tile-size candidates ordered best-first.
-  /// Requires exactly one graph and a positive maxTileCandidates or a tile hint.
-  /// Returns no candidates when options supplies an explicit tile size.
-  /// The module may also be modified on failure.
+  /// Analyze a graph and return complete tile configurations ordered
+  /// best-first. Generated configurations are recorded as the graph's
+  /// `tile_candidates`; the graph is otherwise unchanged. Requires exactly one
+  /// graph and a positive maxTileCandidates or a tile hint. Returns no
+  /// candidates when options supplies an explicit tile size.
   StatusOr<std::vector<::tensor_ir::TileCandidate>>
   analyzeModule(mlir::ModuleOp module, const CompilerInvocation &options);
 

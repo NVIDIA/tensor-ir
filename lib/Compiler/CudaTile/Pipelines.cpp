@@ -35,59 +35,43 @@ void buildGraphAnalysisPipeline(mlir::OpPassManager &pm,
       nv_tensor_ir::createDisableUnalignedTmaStoresPass());
 
   pm.addPass(nv_tensor_ir::createExpandOpsPass());
-  const bool layoutPropagation = opts.cudaTile.codegenStrategy ==
-                                 CudaTileCodegenStrategy::LayoutPropagation;
-  if (layoutPropagation) {
-    // Layout propagation and grid formation see reshapes as
-    // tensor.collapse_shape and tensor.expand_shape; a reshape that cannot be
-    // decomposed is rejected. Runs before ResolveDimQueries, which then relates
-    // dimensions through the per-group shape relations of the collapse and
-    // expand ops instead of the whole-tensor element count of the reshape.
-    pm.addNestedPass<nv_tensor_ir::GraphOp>(
-        nv_tensor_ir::createDecomposeReshapePass());
-  }
+  // Decompose reshapes into tensor.collapse_shape and tensor.expand_shape
+  // before ResolveDimQueries, which then relates dimensions through the
+  // per-group shape relations of the collapse and expand ops instead of the
+  // whole-tensor element count of the reshape.
+  pm.addNestedPass<nv_tensor_ir::GraphOp>(
+      nv_tensor_ir::createDecomposeReshapePass());
   pm.addNestedPass<nv_tensor_ir::GraphOp>(
       nv_tensor_ir::createResolveDimQueriesPass());
-  if (layoutPropagation) {
-    if (opts.codegen.tileSize.empty() && opts.cudaTile.maxTileCandidates > 0) {
-      TileAnalyzerPassOptions tileOpts;
-      tileOpts.max_candidates = opts.cudaTile.maxTileCandidates;
-      tileOpts.computeCapability = target.getComputeCapabilityVersion();
-      tileOpts.sm_count = opts.cudaTile.smCount;
-      pm.addNestedPass<nv_tensor_ir::GraphOp>(
-          nv_tensor_ir::createTileAnalyzerPass(tileOpts));
-    }
-  } else {
-    pm.addNestedPass<nv_tensor_ir::GraphOp>(
-        nv_tensor_ir::createDiscoverIterationSpaceInfoPass());
+  pm.addPass(nv_tensor_ir::createBufferizePass());
+  pm.addNestedPass<func::FuncOp>(nv_tensor_ir::createNormalizePass());
+  if (opts.codegen.tileSize.empty() && opts.cudaTile.maxTileCandidates > 0) {
+    TileAnalyzerPassOptions tileOpts;
+    tileOpts.max_candidates = opts.cudaTile.maxTileCandidates;
+    tileOpts.computeCapability = target.getComputeCapabilityVersion();
+    tileOpts.sm_count = opts.cudaTile.smCount;
+    pm.addNestedPass<func::FuncOp>(
+        nv_tensor_ir::createTileAnalyzerPass(tileOpts));
   }
 }
 
 void buildTileSelectionPipeline(mlir::OpPassManager &pm,
                                 const CompilerInvocation &opts) {
-  if (opts.cudaTile.codegenStrategy !=
-      CudaTileCodegenStrategy::LayoutPropagation) {
-    return;
-  }
   TileSelectionPassOptions selOpts;
   selOpts.tile_size.assign(opts.codegen.tileSize.begin(),
                            opts.codegen.tileSize.end());
-  pm.addNestedPass<nv_tensor_ir::GraphOp>(
+  pm.addNestedPass<func::FuncOp>(
       nv_tensor_ir::createTileSelectionPass(selOpts));
 }
 
 void buildTensorIRTiledProgramFormationPipeline(
     mlir::OpPassManager &pm, const CompilerInvocation &opts) {
-  if (opts.cudaTile.codegenStrategy !=
-      CudaTileCodegenStrategy::LayoutPropagation) {
-    return;
-  }
-
-  pm.addPass(nv_tensor_ir::createBufferizePass());
-  FormGridPassOptions formGridOptions;
-  formGridOptions.reduction_tile_size = opts.cudaTile.reductionTileSize;
+  // Shape assumptions serve normalization only.
   pm.addNestedPass<func::FuncOp>(
-      nv_tensor_ir::createFormGridPass(formGridOptions));
+      nv_tensor_ir::createEraseShapeAssumptionsPass());
+  FormGridPassOptions gridOptions;
+  gridOptions.reduction_tile_size = opts.cudaTile.reductionTileSize;
+  pm.addNestedPass<func::FuncOp>(nv_tensor_ir::createFormGridPass(gridOptions));
   if (opts.cudaTile.persistenceMode == PersistenceMode::Static) {
     StaticPersistencePassOptions persistenceOptions;
     persistenceOptions.sm_count = opts.cudaTile.smCount;
@@ -114,18 +98,10 @@ void buildTensorToCudaTileConversionOnlyPipeline(
     mlir::OpPassManager &pm, const CompilerInvocation &opts) {
 
   TensorToCudaTileConversionPassOptions options;
-  // AffineMap reads tile_size directly from the pass option. The staged
-  // layout-propagation path consumes its selected tile during formation.
   options.targetBytecodeVersion = opts.cudaTile.bytecodeVersion;
   options.num_ctas = opts.codegen.ctaCount;
   options.occupancy = opts.cudaTile.occupancy;
   options.num_warps = opts.cudaTile.warpCount;
-  if (opts.cudaTile.codegenStrategy == CudaTileCodegenStrategy::AffineMap) {
-    options.tile_size.assign(opts.codegen.tileSize.begin(),
-                             opts.codegen.tileSize.end());
-    options.sm_count = opts.cudaTile.smCount;
-    options.persistence = opts.cudaTile.persistenceMode;
-  }
 
   pm.addPass(nv_tensor_ir::createTensorToCudaTileConversionPass(options));
   pm.addPass(createCanonicalizerPass());

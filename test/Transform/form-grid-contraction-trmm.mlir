@@ -1,4 +1,4 @@
-// RUN: tensor_ir-opt %s --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides,tile-selection),tir-bufferize,func.func(tir-form-grid{reduction-tile-size=128}))' --split-input-file | FileCheck %s
+// RUN: tensor_ir-opt %s --pass-pipeline='builtin.module(nv_tensor_ir.graph(materialize-default-strides),tir-bufferize,func.func(tir-normalize,tile-selection,tir-form-grid{reduction-tile-size=128}))' --split-input-file | FileCheck %s
 // RUN: tensor_ir-opt %s --layout-propagation-pipeline --split-input-file | FileCheck %s --check-prefix=LOWERED
 
 // M tiles have 32 rows and K tiles have 128 columns. The row origin,
@@ -10,7 +10,6 @@
 // CHECK: scf.for %[[K:.*]] = %[[BEGIN]] to %[[END]]
 // CHECK: nv_tensor_ir.load {{.*}}[%{{.*}}, %[[K]]]
 // CHECK: nv_tensor_ir.matmul
-// CHECK-NOT: trmm_tile_info
 // CHECK-NOT: left_triangle = #nv_tensor_ir.triangle<upper>
 // LOWERED-LABEL: entry @upper
 // LOWERED: for %{{.*}} in
@@ -26,18 +25,12 @@ nv_tensor_ir.graph @upper(%a: tensor<512x512xf32>, %b: tensor<512x48xf32>)
 
 // Partial M and K tails must keep the entire tile touching the diagonal.
 // CHECK-LABEL: func.func @lower_dispatch
-// CHECK: scf.forall (%[[BID:.*]]) in (51)
-// CHECK: %[[M_TILE:.*]] = arith.divui %[[BID]],
 // CHECK: nv_tensor_ir.constant dense<0.000000e+00>
-// CHECK: %[[ROWS:.*]] = arith.constant 32 : index
-// CHECK: %[[ORIGIN:.*]] = arith.muli %[[M_TILE]], %[[ROWS]]
-// CHECK: %[[OFFSET:.*]] = arith.addi %{{.*}}, %[[ORIGIN]]
-// CHECK: %[[ROWEND:.*]] = arith.addi %[[OFFSET]],
+// CHECK: %[[ROWEND:.*]] = arith.addi
 // CHECK: %[[LAST:.*]] = arith.ceildivui %[[ROWEND]],
 // CHECK: %[[END:.*]] = arith.minui %[[LAST]],
 // CHECK: scf.for {{.*}} to %[[END]]
 // CHECK: nv_tensor_ir.matmul
-// CHECK-NOT: trmm_tile_info
 // CHECK-NOT: left_triangle = #nv_tensor_ir.triangle<lower>
 // LOWERED-LABEL: entry @lower
 // LOWERED: for %{{.*}} in
@@ -55,7 +48,6 @@ nv_tensor_ir.graph @lower(%a: tensor<513x513xf32>, %b: tensor<513x48xf32>)
 // CHECK-LABEL: func.func @upper_single_k_dispatch
 // CHECK: scf.forall
 // CHECK-NOT: scf.for %
-// CHECK-NOT: trmm_tile_info
 // CHECK: nv_tensor_ir.matmul
 // CHECK-NOT: left_triangle
 // CHECK-NOT: scf.for %

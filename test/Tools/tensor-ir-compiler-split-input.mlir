@@ -1,8 +1,6 @@
 // Each chunk is compiled on its own, and the emitted diagnostics match the
-// expected ones with either codegen strategy.
+// expected ones.
 // RUN: tensor_ir-compiler %s --split-input-file --verify-diagnostics
-// RUN: tensor_ir-compiler %s --split-input-file --verify-diagnostics \
-// RUN:   --codegen-strategy=affine-map --tile-size=8
 
 // Lowering each chunk to MLIR reports the same diagnostics. The output stops
 // before host and device code are emitted.
