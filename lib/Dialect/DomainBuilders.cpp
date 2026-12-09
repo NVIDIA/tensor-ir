@@ -131,6 +131,33 @@ SplatOp::buildSegments(OpBuilder &builder, ArrayRef<DomainSegment> segments,
 }
 
 FailureOr<SmallVector<Value>>
+FromIndexOp::buildSegments(OpBuilder &builder, ArrayRef<DomainSegment> segments,
+                           AccumulatorFn getAccumulator) {
+  if (failed(verifyIdentitySegment(*this, segments))) {
+    return failure();
+  }
+  SmallVector<OpFoldResult> sizes = getResultSizes(builder, segments.front());
+  Type elementType = getResult().getType().getElementType();
+  Value scalar = segments.front().operands.front();
+  RankedTensorType resultType = getTensorType(sizes, elementType);
+  if (llvm::all_of(sizes, [](OpFoldResult size) {
+        return getConstantIntValue(size) == 1;
+      })) {
+    Value result = FromIndexOp::create(builder, getLoc(), resultType, scalar);
+    return SmallVector<Value>{result};
+  }
+  if (llvm::is_contained(resultType.getShape(), 0)) {
+    return emitOpError("cannot materialize zero-sized tensor from index");
+  }
+  SmallVector<int64_t> unitShape(sizes.size(), 1);
+  auto unitType = RankedTensorType::get(unitShape, elementType);
+  Value unit = FromIndexOp::create(builder, getLoc(), unitType, scalar);
+  Value result = BroadcastOp::create(builder, getLoc(), resultType, unit,
+                                     getDynamicExtents(sizes));
+  return SmallVector<Value>{result};
+}
+
+FailureOr<SmallVector<Value>>
 ConstantOp::buildSegments(OpBuilder &builder, ArrayRef<DomainSegment> segments,
                           AccumulatorFn getAccumulator) {
   if (failed(verifyIdentitySegment(*this, segments))) {

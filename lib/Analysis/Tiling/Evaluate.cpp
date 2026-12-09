@@ -910,7 +910,7 @@ LogicalResult ProgramIterator::dispatch(Value value) {
     return processTensor(buffer);
   }
   Operation *op = value.getDefiningOp();
-  if (!op || isa<ConstantOp, SplatOp, IotaOp>(op)) {
+  if (!op || isa<ConstantOp, SplatOp, IotaOp, FromIndexOp>(op)) {
     return processTensor({});
   }
   if (auto contraction = dyn_cast<ContractionOp>(op)) {

@@ -835,6 +835,43 @@ func.func @fold_to_index_producers(
 
 // -----
 
+// from_index folds constant index inputs to constants, folds round-trips
+// through to_index on <=32-bit integers, and to_index(from_index) folds on
+// 64-bit integer tensors while preserving narrowing 32-bit round-trips.
+// CHECK-LABEL: func.func @fold_from_index(
+//  CHECK-SAME:    %[[IDX:[^ ,:)]+]]: index,
+//  CHECK-SAME:    %[[T32:[^ ,:)]+]]: tensor<si32>,
+//  CHECK-SAME:    %[[T64:[^ ,:)]+]]: tensor<si64>
+//   CHECK-DAG:   %[[CST:.*]] = nv_tensor_ir.constant dense<42> : tensor<1xsi32>
+//   CHECK-DAG:   %[[NARROW:.*]] = nv_tensor_ir.from_index %[[IDX]] : tensor<si32>
+//   CHECK-DAG:   %[[NARROW_IDX:.*]] = nv_tensor_ir.to_index %[[NARROW]] : tensor<si32>
+//   CHECK-DAG:   %[[T64_IDX:.*]] = nv_tensor_ir.to_index %[[T64]] : tensor<si64>
+//   CHECK-DAG:   %[[T64_RT:.*]] = nv_tensor_ir.from_index %[[T64_IDX]] : tensor<si64>
+//       CHECK:   return %[[CST]], %[[T32]], %[[T64_RT]], %[[IDX]], %[[NARROW_IDX]]
+func.func @fold_from_index(
+    %idx: index, %t32: tensor<si32>, %t64: tensor<si64>)
+    -> (tensor<1xsi32>, tensor<si32>, tensor<si64>, index, index) {
+  %c42 = arith.constant 42 : index
+  %cst = nv_tensor_ir.from_index %c42 : tensor<1xsi32>
+
+  %i32 = nv_tensor_ir.to_index %t32 : tensor<si32>
+  %rt32 = nv_tensor_ir.from_index %i32 : tensor<si32>
+
+  %i64 = nv_tensor_ir.to_index %t64 : tensor<si64>
+  %rt64 = nv_tensor_ir.from_index %i64 : tensor<si64>
+
+  %wide = nv_tensor_ir.from_index %idx : tensor<si64>
+  %wide_idx = nv_tensor_ir.to_index %wide : tensor<si64>
+
+  %narrow = nv_tensor_ir.from_index %idx : tensor<si32>
+  %narrow_idx = nv_tensor_ir.to_index %narrow : tensor<si32>
+
+  return %cst, %rt32, %rt64, %wide_idx, %narrow_idx
+      : tensor<1xsi32>, tensor<si32>, tensor<si64>, index, index
+}
+
+// -----
+
 // update_slice folds empty updates and self-updates to dest, full static
 // updates to update, and clamps/folds constant dynamic starts while keeping
 // distinct dynamic-shape updates intact.

@@ -1739,6 +1739,54 @@ def TensorIR_ToIndexOp : TensorIR_Op<"to_index", [
 }
 
 //===----------------------------------------------------------------------===//
+// FromIndexOp
+//===----------------------------------------------------------------------===//
+
+def TensorIR_FromIndexOp : TensorIR_Op<"from_index", [
+    Pure,
+    OpAsmOpInterface,
+    DeclareOpInterfaceMethods<IterationDomainOpInterface, ["buildSegments"]>,
+    DeclareOpInterfaceMethods<TileableOpInterface, ["generateTile"]>
+  ]> {
+  let summary = "Convert an index scalar to a single-element integer tensor";
+  let description = [{
+    Creates a single-element integer tensor whose only element is `input`,
+    converted by value as `arith.index_cast` does for a signed result element
+    type and `arith.index_castui` does for an unsigned result element type.
+    The result has any static rank, including 0, with every extent equal to 1,
+    and a signed or unsigned integer element type.
+
+    Use it as the inverse of `to_index`, for example to materialize a dynamic
+    dimension queried via `dim` into a rank-0 or unit-shaped integer tensor.
+
+    Examples:
+    ```mlir
+    %t = nv_tensor_ir.from_index %row : tensor<si32>
+    %n = nv_tensor_ir.from_index %count : tensor<1x1xui64>
+    ```
+  }];
+
+  let arguments = (ins
+    Arg<Index, "Index scalar to convert">:$input
+  );
+  let results = (outs
+    Res<TensorIR_SingleElementIntTensor,
+        "Single-element integer tensor">:$result
+  );
+
+  let assemblyFormat = [{
+    $input attr-dict `:` type($result)
+  }];
+  let hasCanonicalizer = 1;
+  let extraClassDeclaration = [{
+    /// Suggests "from_index" as the SSA result name in printed textual IR.
+    void getAsmResultNames(function_ref<void(Value, StringRef)> setNameFn) {
+      setNameFn(getResult(), "from_index");
+    }
+  }];
+}
+
+//===----------------------------------------------------------------------===//
 // UpdateSliceOp
 //===----------------------------------------------------------------------===//
 

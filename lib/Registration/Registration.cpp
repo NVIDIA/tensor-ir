@@ -79,6 +79,8 @@
 #endif
 
 #ifdef TENSOR_IR_ENABLE_STABLEHLO
+#include "tensor_ir/Conversion/StablehloToTensorIR/StablehloToTensorIR.h"
+
 #include "stablehlo/dialect/ChloOps.h"
 #include "stablehlo/dialect/StablehloOps.h"
 #endif
@@ -149,8 +151,7 @@ void nv_tensor_ir::registerDialects(DialectRegistry &registry) {
   LLVM::registerInlinerInterface(registry);
 
 #ifdef TENSOR_IR_ENABLE_STABLEHLO
-  // StableHLO input dialects. Only parsing and printing is supported so far;
-  // there are no conversions yet. VHLO (serialized portable artifacts) is
+  // StableHLO input dialects. VHLO (serialized portable artifacts) is
   // intentionally not registered.
   registry.insert<stablehlo::StablehloDialect, chlo::ChloDialect>();
 #endif
@@ -217,4 +218,7 @@ void nv_tensor_ir::registerPasses() {
 
   registerTensorToLinalgPasses();
   registerLinalgPipeline();
+#ifdef TENSOR_IR_ENABLE_STABLEHLO
+  registerStablehloToTensorIRPasses();
+#endif
 }

@@ -4,6 +4,7 @@
 #include "tensor_ir/Dialect/TensorIR.h"
 
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
 
 #include "llvm/ADT/APFloat.h"
@@ -579,12 +580,75 @@ FoldToIndexProducer::matchAndRewrite(ToIndexOp op,
       return success();
     }
   }
+  if (auto fromIndex = src.getDefiningOp<FromIndexOp>()) {
+    auto elemType =
+        cast<IntegerType>(fromIndex.getResult().getType().getElementType());
+    // An index value is at most 64 bits wide, so round-tripping through a
+    // 64-bit integer tensor is lossless on both 32-bit and 64-bit targets.
+    if (elemType.getWidth() >= 64) {
+      rewriter.replaceOp(op, fromIndex.getInput());
+      return success();
+    }
+  }
   return failure();
 }
 
 void ToIndexOp::getCanonicalizationPatterns(RewritePatternSet &results,
                                             MLIRContext *context) {
   results.add<FoldToIndexProducer>(context);
+}
+
+namespace {
+struct FoldFromIndexConstant : OpRewritePattern<FromIndexOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(FromIndexOp op,
+                                PatternRewriter &rewriter) const override {
+    APInt value;
+    if (!matchPattern(op.getInput(), m_ConstantInt(&value))) {
+      return failure();
+    }
+    RankedTensorType resultType = op.getResult().getType();
+    auto elemType = cast<IntegerType>(resultType.getElementType());
+    APInt castVal = elemType.isUnsigned()
+                        ? value.zextOrTrunc(elemType.getWidth())
+                        : value.sextOrTrunc(elemType.getWidth());
+    auto attr = IntegerAttr::get(elemType, castVal);
+    rewriter.replaceOpWithNewOp<ConstantOp>(
+        op, cast<TypedAttr>(DenseElementsAttr::get(resultType, attr)));
+    return success();
+  }
+};
+
+struct FoldFromIndexOfToIndex : OpRewritePattern<FromIndexOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(FromIndexOp op,
+                                PatternRewriter &rewriter) const override {
+    auto toIndex = op.getInput().getDefiningOp<ToIndexOp>();
+    if (!toIndex) {
+      return failure();
+    }
+    Value src = toIndex.getSrc();
+    RankedTensorType srcType = cast<RankedTensorType>(src.getType());
+    RankedTensorType dstType = op.getResult().getType();
+    if (srcType != dstType) {
+      return failure();
+    }
+    // MLIR index is at least 32 bits wide, so round-tripping <= 32-bit
+    // integers through index is unconditionally lossless on all targets.
+    if (cast<IntegerType>(srcType.getElementType()).getWidth() > 32) {
+      return failure();
+    }
+    rewriter.replaceOp(op, src);
+    return success();
+  }
+};
+} // namespace
+
+void FromIndexOp::getCanonicalizationPatterns(RewritePatternSet &results,
+                                              MLIRContext *context) {
+  results.add<FoldFromIndexConstant, FoldFromIndexOfToIndex>(context);
 }
 
 namespace {

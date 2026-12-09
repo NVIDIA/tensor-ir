@@ -261,6 +261,48 @@ public:
   }
 };
 
+class FromIndexConversion : public OpConversionPattern<FromIndexOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(FromIndexOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    FailureOr<cuda_tile::TileType> resultType =
+        getResultType(op, *typeConverter);
+    if (failed(resultType)) {
+      return op.emitError("staged from_index requires a static tile result");
+    }
+
+    Location loc = op.getLoc();
+    Value value = adaptor.getInput();
+    auto inputType = cast<cuda_tile::TileType>(value.getType());
+    unsigned inputWidth = inputType.getElementTypeBitWidth();
+    unsigned resultWidth = resultType->getElementTypeBitWidth();
+    if (inputWidth != resultWidth) {
+      auto scalarResultType = cuda_tile::TileType::get(
+          ArrayRef<int64_t>{}, resultType->getElementType());
+      if (inputWidth < resultWidth) {
+        Type srcElem = op.getResult().getType().getElementType();
+        cuda_tile::Signedness signedness = srcElem.isUnsignedInteger()
+                                               ? cuda_tile::Signedness::Unsigned
+                                               : cuda_tile::Signedness::Signed;
+        value = cuda_tile::ExtIOp::create(rewriter, loc, scalarResultType,
+                                          value, signedness);
+      } else {
+        value =
+            cuda_tile::TruncIOp::create(rewriter, loc, scalarResultType, value);
+      }
+    }
+
+    if (value.getType() != *resultType) {
+      value = cuda_tile::ReshapeOp::create(rewriter, loc, *resultType, value);
+    }
+    rewriter.replaceOp(op, value);
+    return success();
+  }
+};
+
 class PointwiseEmitter {
 public:
   static LogicalResult lower(Operation *op, ArrayRef<Value> operands,
@@ -1595,10 +1637,10 @@ void registerComputePatterns(RewritePatternSet &patterns,
                              bool enableExperimentalCudaTileOps,
                              cuda_tile::BytecodeVersion targetBytecodeVersion) {
   MLIRContext *context = patterns.getContext();
-  patterns.add<TensorIRConstantConversion, SplatConversion, IotaConversion,
-               BitcastConversion, BroadcastConversion, ReshapeConversion,
-               TransposeConversion, SliceConversion, ConcatenateConversion,
-               ReductionConversion, MatmulConversion,
+  patterns.add<TensorIRConstantConversion, SplatConversion, FromIndexConversion,
+               IotaConversion, BitcastConversion, BroadcastConversion,
+               ReshapeConversion, TransposeConversion, SliceConversion,
+               ConcatenateConversion, ReductionConversion, MatmulConversion,
                UserDefinedReductionConversion, ReductionYieldConversion>(
       typeConverter, context);
   patterns.add<PointwiseConversion>(typeConverter, context,

@@ -617,6 +617,31 @@ public:
   }
 };
 
+class FromIndexOpConversion : public OpConversionPattern<FromIndexOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(FromIndexOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    RankedTensorType srcResultType = op.getResult().getType();
+    auto resultType =
+        cast<RankedTensorType>(getTypeConverter()->convertType(srcResultType));
+    Type elemType = resultType.getElementType();
+    Value scalar;
+    if (isUnsignedInteger(srcResultType.getElementType())) {
+      scalar = arith::IndexCastUIOp::create(rewriter, loc, elemType,
+                                            adaptor.getInput());
+    } else {
+      scalar = arith::IndexCastOp::create(rewriter, loc, elemType,
+                                          adaptor.getInput());
+    }
+    rewriter.replaceOpWithNewOp<tensor::FromElementsOp>(op, resultType, scalar);
+    return success();
+  }
+};
+
 class SplatOpConversion : public OpConversionPattern<SplatOp> {
 public:
   using OpConversionPattern::OpConversionPattern;
@@ -1244,9 +1269,9 @@ public:
     target.addDynamicallyLegalOp<func::CallOp, func::ReturnOp>(
         [&](Operation *op) { return typeConverter.isLegal(op); });
     target.addIllegalOp<GraphOp, ResultsOp, ConstantOp, DimOp, ToIndexOp,
-                        SplatOp, BroadcastOp, ReshapeOp, TransposeOp, SliceOp,
-                        UpdateSliceOp, IotaOp, MatmulOp, ContractionOp,
-                        ConcatenateOp, ReduceOp, ReduceUDOp>();
+                        FromIndexOp, SplatOp, BroadcastOp, ReshapeOp,
+                        TransposeOp, SliceOp, UpdateSliceOp, IotaOp, MatmulOp,
+                        ContractionOp, ConcatenateOp, ReduceOp, ReduceUDOp>();
     markPointwiseOpsIllegal(target,
                             static_cast<SupportedPointwiseOps *>(nullptr));
     // tir-expand-ops expands composite operations.
@@ -1256,10 +1281,10 @@ public:
     RewritePatternSet patterns(context);
     patterns
         .add<GraphOpConversion, ResultsOpConversion, ConstantOpConversion,
-             DimOpConversion, ToIndexOpConversion, SplatOpConversion,
-             BroadcastOpConversion, ReshapeOpConversion, TransposeOpConversion,
-             SliceOpConversion, UpdateSliceOpConversion, IotaOpConversion,
-             ContractionOpConversion<MatmulOp>,
+             DimOpConversion, ToIndexOpConversion, FromIndexOpConversion,
+             SplatOpConversion, BroadcastOpConversion, ReshapeOpConversion,
+             TransposeOpConversion, SliceOpConversion, UpdateSliceOpConversion,
+             IotaOpConversion, ContractionOpConversion<MatmulOp>,
              ContractionOpConversion<ContractionOp>, ConcatenateOpConversion,
              ReductionOpConversion>(typeConverter, context);
     populateFunctionOpInterfaceTypeConversionPattern<func::FuncOp>(

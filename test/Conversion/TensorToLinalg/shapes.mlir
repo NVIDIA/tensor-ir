@@ -146,3 +146,23 @@ nv_tensor_ir.graph @update_slice_static_and_dynamic(
 //       CHECK:   %[[C_CLAMP:.+]] = arith.maxsi %[[C_HI]], %[[ZERO]] : index
 //       CHECK:   %[[INSERT:.+]] = tensor.insert_slice %[[UPD]] into %[[DEST]][%[[R_CLAMP]], %[[C_CLAMP]]] [2, %[[UPD_C]]] [1, 1] : tensor<2x?xf32> into tensor<8x?xf32>
 //       CHECK:   return %[[INSERT]] : tensor<8x?xf32>
+
+// -----
+
+nv_tensor_ir.graph @from_index_signed_and_unsigned(
+    %x: tensor<?x8xf32>, %n: index) -> (tensor<si32>, tensor<1x1xui64>) {
+  %d0 = dim %x dimension = 0 : tensor<?x8xf32>
+  %a = from_index %d0 : tensor<si32>
+  %b = from_index %n : tensor<1x1xui64>
+  results %a, %b : tensor<si32>, tensor<1x1xui64>
+}
+
+// CHECK-LABEL: func.func @from_index_signed_and_unsigned(
+//  CHECK-SAME:    %[[X:.+]]: tensor<?x8xf32>, %[[N:.+]]: index
+//       CHECK:   %[[C0:.+]] = arith.constant 0 : index
+//       CHECK:   %[[D0:.+]] = tensor.dim %[[X]], %[[C0]] : tensor<?x8xf32>
+//       CHECK:   %[[S32:.+]] = arith.index_cast %[[D0]] : index to i32
+//       CHECK:   %[[T0:.+]] = tensor.from_elements %[[S32]] : tensor<i32>
+//       CHECK:   %[[U64:.+]] = arith.index_castui %[[N]] : index to i64
+//       CHECK:   %[[T1:.+]] = tensor.from_elements %[[U64]] : tensor<1x1xi64>
+//       CHECK:   return %[[T0]], %[[T1]] : tensor<i32>, tensor<1x1xi64>

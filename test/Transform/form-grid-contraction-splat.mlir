@@ -40,3 +40,27 @@ func.func @splat_matmul(%value: f32, %input: memref<1024x16xf32>, %output: memre
       : (tensor<16x16xf32>, memref<16x16xf32>) -> ()
   return
 }
+
+// -----
+
+// CHECK-LABEL: func.func @from_index_reduction(
+// CHECK-SAME: %[[IDX:[^:]+]]: index
+func.func @from_index_reduction(%idx: index, %output: memref<1xsi32>) attributes {
+  nv_tensor_ir.bufferized_program,
+  tile_size = array<i32: 1>
+} {
+  // CHECK: scf.for
+  // CHECK:   %[[FI:.*]] = nv_tensor_ir.from_index %[[IDX]] : tensor<1xsi32>
+  // CHECK:   %[[BC:.*]] = nv_tensor_ir.broadcast %[[FI]] : tensor<1xsi32> -> tensor<128xsi32>
+  // CHECK:   nv_tensor_ir.add {{.*}}, %[[BC]] : tensor<128xsi32>
+  // CHECK:   scf.yield
+  // CHECK: nv_tensor_ir.reduce
+  %unit = nv_tensor_ir.from_index %idx : tensor<1xsi32>
+  %bcast = nv_tensor_ir.broadcast %unit : tensor<1xsi32> -> tensor<1024xsi32>
+  %result = nv_tensor_ir.reduce(%bcast)
+      <dimensions = [0], reduction_mode = <add>>
+      : tensor<1024xsi32> -> tensor<1xsi32>
+  bufferization.materialize_in_destination %result in restrict writable %output
+      : (tensor<1xsi32>, memref<1xsi32>) -> ()
+  return
+}

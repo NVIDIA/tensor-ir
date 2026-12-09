@@ -3463,6 +3463,66 @@ TEST(ToIndexNodeTest, RejectsMultipleElementsAndNonIntegerTypes) {
   EXPECT_FALSE(ToIndexNode(validInput, badOutput).validate().ok());
 }
 
+TEST(FromIndexNodeTest, ConvertsInt64IndexToIntegerTensors) {
+  auto input = makeTensor("input", {1}, DataType::INT64);
+  auto s32Out = makeTensor("s32Out", {}, DataType::INT32);
+  auto u64Out = makeTensor("u64Out", {1, 1}, DataType::UINT64);
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(s32Out, nullptr);
+  ASSERT_NE(u64Out, nullptr);
+
+  input->hostElement<int64_t>(0) = -7;
+  ASSERT_TRUE(FromIndexNode(input, s32Out).execute().ok());
+  EXPECT_EQ(s32Out->hostElement<int32_t>({}), -7);
+
+  input->hostElement<int64_t>(0) = (int64_t{1} << 55) + 12345;
+  ASSERT_TRUE(FromIndexNode(input, u64Out).execute().ok());
+  EXPECT_EQ(u64Out->hostElement<uint64_t>({0, 0}),
+            static_cast<uint64_t>((int64_t{1} << 55) + 12345));
+}
+
+TEST(FromIndexNodeTest, RejectsInvalidShapesAndTypes) {
+  auto validInput = makeTensor("input", {1}, DataType::INT64);
+  auto twoElemOut = makeTensor("twoElemOut", {2}, DataType::INT32);
+  ASSERT_NE(validInput, nullptr);
+  ASSERT_NE(twoElemOut, nullptr);
+  EXPECT_FALSE(FromIndexNode(validInput, twoElemOut).validate().ok());
+
+  for (DataType badOut : {DataType::FLOAT32, DataType::BOOL}) {
+    auto nonInt = makeTensor("nonInt", {1}, badOut);
+    ASSERT_NE(nonInt, nullptr);
+    EXPECT_FALSE(FromIndexNode(validInput, nonInt).validate().ok());
+  }
+  auto badInput = makeTensor("badInput", {1}, DataType::INT32);
+  auto validOut = makeTensor("validOut", {1}, DataType::INT32);
+  ASSERT_NE(badInput, nullptr);
+  ASSERT_NE(validOut, nullptr);
+  EXPECT_FALSE(FromIndexNode(badInput, validOut).validate().ok());
+}
+
+TEST(ReferenceGraphTest, BuildsFromIndex) {
+  const char *source = R"MLIR(
+    nv_tensor_ir.graph @from_idx(%a: tensor<1xsi32>) -> (tensor<si64>, tensor<1xui16>) {
+      %i = to_index %a : tensor<1xsi32>
+      %s = from_index %i : tensor<si64>
+      %u = from_index %i : tensor<1xui16>
+      results %s, %u : tensor<si64>, tensor<1xui16>
+    }
+  )MLIR";
+  mlir::MLIRContext context;
+  context.getOrLoadDialect<mlir::nv_tensor_ir::TensorIRDialect>();
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(source, &context);
+  ASSERT_TRUE(module);
+  ReferenceGraph graph;
+  Status status = graph.buildFromMLIR(*module);
+  ASSERT_TRUE(status.ok()) << status.message();
+  graph.getInputTensors()[0]->hostElement<int32_t>(0) = 42;
+  status = graph.execute();
+  ASSERT_TRUE(status.ok()) << status.message();
+  EXPECT_EQ(graph.getOutputTensors()[0]->hostElement<int64_t>({}), 42);
+  EXPECT_EQ(graph.getOutputTensors()[1]->hostElement<uint16_t>(0), 42u);
+}
+
 TEST(UpdateSliceNodeTest, ClampsStartsSoThatTheWindowFits) {
   struct Case {
     double start;

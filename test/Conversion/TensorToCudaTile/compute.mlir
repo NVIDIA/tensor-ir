@@ -58,6 +58,30 @@ module @splat_module {
 
 // -----
 
+module @from_index_module {
+  gpu.module @kernels {
+  func.func @from_index_ops(%idx: index) attributes {gpu.kernel} {
+    %s32 = nv_tensor_ir.from_index %idx : tensor<si32>
+    %s64 = nv_tensor_ir.from_index %idx : tensor<1xsi64>
+    %u64 = nv_tensor_ir.from_index %idx : tensor<1x1xui64>
+    %s16 = nv_tensor_ir.from_index %idx : tensor<si16>
+    return
+  }
+  }
+}
+
+// CHECK-LABEL: cuda_tile.module @cuda_tile_from_index_module {
+// CHECK-LABEL: entry @from_index_ops(
+// CHECK-SAME: %[[IDX:.*]]: tile<i32>)
+// CHECK: %[[EXT_S:.*]] = exti %[[IDX]] signed : tile<i32> -> tile<i64>
+// CHECK: reshape %[[EXT_S]] : tile<i64> -> tile<1xi64>
+// CHECK: %[[EXT_U:.*]] = exti %[[IDX]] unsigned : tile<i32> -> tile<i64>
+// CHECK: reshape %[[EXT_U]] : tile<i64> -> tile<1x1xi64>
+// CHECK: trunci %[[IDX]] : tile<i32> -> tile<i16>
+// CHECK: return
+
+// -----
+
 module @shape_module {
   gpu.module @kernels {
   func.func @shape_ops() attributes {gpu.kernel} {

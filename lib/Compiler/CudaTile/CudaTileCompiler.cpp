@@ -204,7 +204,7 @@ static bool isSupportedTensorIrOp(Operation *op) {
              Atan2Op, AddSquareOp, XorOp, ShiftLeftOp, ShiftRightOp, MulHighOp,
              FmaOp,
              // Constants and broadcast.
-             ConstantOp, SplatOp, IotaOp,
+             ConstantOp, SplatOp, IotaOp, FromIndexOp,
              // Comparison and bitwise.
              CmpOp, BinarySelectOp, AndOp, OrOp, NotOp,
              // Reduction.

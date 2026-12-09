@@ -474,6 +474,7 @@ NodeResult makeNode(Operation *op, const NodeFactory &factory) {
             std::move(dynamicStarts), factory.operation));
       })
       .Case<ToIndexOp>([&](auto) { return factory.make<ToIndexNode, 1>(); })
+      .Case<FromIndexOp>([&](auto) { return factory.make<FromIndexNode, 1>(); })
       .Case<UpdateSliceOp>([&](auto update) -> NodeResult {
         // The tensors are the dest, the update, the dynamic starts, then the
         // result.

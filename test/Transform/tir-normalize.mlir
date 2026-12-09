@@ -206,6 +206,26 @@ nv_tensor_ir.graph @producers(%a: tensor<4x16xf32>, %v: f32) -> tensor<4x16xf32>
 
 // -----
 
+// A from_index producer over a non-unit normalized domain materializes a unit
+// from_index followed by a broadcast inside the computation.
+// CHECK-LABEL: func.func @from_index_producer_dispatch
+// CHECK-SAME:  (%[[A:[^:]+]]: memref<4x16xsi32>{{[^,]*}}, %[[IDX:[^:]+]]: index
+// CHECK:       %[[VA:.+]] = memref.reinterpret_cast %[[A]] to offset: [0], sizes: [64], strides: [1]
+// CHECK:       %[[IN:.+]] = bufferization.to_tensor %[[VA]]
+// CHECK:       compute(%[[IDX]], %[[IN]]) : (index, tensor<64xsi32>) -> tensor<64xsi32>
+// CHECK-NEXT:  ^bb0(%[[ARG_IDX:.+]]: index, %[[ARG_IN:.+]]: tensor<64xsi32>):
+// CHECK:         %[[FI:.+]] = from_index %[[ARG_IDX]] : tensor<1xsi32>
+// CHECK:         %[[BC:.+]] = broadcast %[[FI]] : tensor<1xsi32> -> tensor<64xsi32>
+// CHECK:         add %[[ARG_IN]], %[[BC]] : tensor<64xsi32>
+nv_tensor_ir.graph @from_index_producer(%a: tensor<4x16xsi32>, %idx: index) -> tensor<4x16xsi32> {
+    %u = from_index %idx : tensor<1x1xsi32>
+    %b = broadcast %u : tensor<1x1xsi32> -> tensor<4x16xsi32>
+    %out = add %a, %b : tensor<4x16xsi32>
+    results %out : tensor<4x16xsi32>
+}
+
+// -----
+
 // Varying axes in an iota prevent total flattening, preserving the varying dimension.
 // CHECK-LABEL: func.func @iota_keeps_dimension_dispatch
 // CHECK:       compute({{.*}}) -> tensor<4x16xf32>

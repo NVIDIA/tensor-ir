@@ -1341,6 +1341,29 @@ Status ToIndexNode::computeValidated() {
                     value);
 }
 
+Status FromIndexNode::validate() const {
+  TIR_RETURN_IF_ERROR(validateTensors({{"Input", input}, {"Output", output}}));
+  if (input->getTotalElements() != 1 || output->getTotalElements() != 1) {
+    return Status::InvalidArgument(
+        "from_index input and output must have one element");
+  }
+  if (input->getDataType() != DataType::INT64) {
+    return Status::InvalidArgument("from_index input must be INT64");
+  }
+  if (!isNonBoolIntegerDataType(output->getDataType())) {
+    return unsupportedDataType(output->getDataType(), "from_index");
+  }
+  return Status::Ok();
+}
+
+Status FromIndexNode::computeValidated() {
+  TIR_ASSIGN_OR_RETURN(
+      int64_t value,
+      readElement(*input, std::vector<int64_t>(input->getDims().size(), 0)));
+  return writeIndex(*output, std::vector<int64_t>(output->getDims().size(), 0),
+                    value);
+}
+
 // ============================================================================
 // Scatter Node
 // ============================================================================

@@ -2367,6 +2367,19 @@ SmallVector<AffineMap> SplatOp::getResultIndexingMaps() {
                                             getContext())};
 }
 
+SmallVector<utils::IteratorType> FromIndexOp::getLoopIteratorTypes() {
+  return getIteratorTypes(getResult().getType().getRank());
+}
+
+SmallVector<AffineMap> FromIndexOp::getOperandIndexingMaps() {
+  return {AffineMap::get(getResult().getType().getRank(), 0, getContext())};
+}
+
+SmallVector<AffineMap> FromIndexOp::getResultIndexingMaps() {
+  return {AffineMap::getMultiDimIdentityMap(getResult().getType().getRank(),
+                                            getContext())};
+}
+
 /// Returns the rank of the result of a constant, or zero for a scalar.
 static int64_t getConstantRank(ConstantOp op) {
   auto type = dyn_cast<ShapedType>(op.getType());

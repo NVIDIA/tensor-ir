@@ -419,6 +419,29 @@ private:
 };
 
 // ============================================================================
+// FromIndex Node
+// ============================================================================
+
+/// Node for from_index: converts a one-element INT64 tensor standing for an
+/// `index` scalar into a single-element integer tensor.
+class FromIndexNode : public Node {
+public:
+  FromIndexNode(std::shared_ptr<SimplifiedTensor> input,
+                std::shared_ptr<SimplifiedTensor> output,
+                const std::string &mlirOp = "")
+      : Node("from_index", mlirOp), input(std::move(input)),
+        output(std::move(output)) {}
+
+  Status validate() const override;
+
+private:
+  Status computeValidated() override;
+
+  std::shared_ptr<SimplifiedTensor> input;
+  std::shared_ptr<SimplifiedTensor> output;
+};
+
+// ============================================================================
 // UpdateSlice Node
 // ============================================================================
 

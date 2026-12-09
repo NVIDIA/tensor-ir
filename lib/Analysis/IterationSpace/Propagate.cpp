@@ -1342,7 +1342,7 @@ LogicalResult Propagator::visit(Operation *op) {
     result = visitView(op, std::move(in[0]), *shape);
   } else if (auto slice = dyn_cast<SliceOp>(op)) {
     result = visitSlice(slice, std::move(in[0]), *shape);
-  } else if (isa<ConstantOp, SplatOp, IotaOp>(op)) {
+  } else if (isa<ConstantOp, SplatOp, IotaOp, FromIndexOp>(op)) {
     ValueInstance instance;
     instance.shape = *shape;
     for (auto [dim, extent] : llvm::enumerate(*shape)) {

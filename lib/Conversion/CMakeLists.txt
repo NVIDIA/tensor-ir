@@ -1,2 +1,5 @@
+if(TENSOR_IR_ENABLE_STABLEHLO)
+  add_subdirectory(StablehloToTensorIR)
+endif()
 add_subdirectory(TensorToCudaTile)
 add_subdirectory(TensorToLinalg)

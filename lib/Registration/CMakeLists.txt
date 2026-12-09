@@ -5,7 +5,10 @@ set(stablehlo_libs)
 if(TENSOR_IR_ENABLE_STABLEHLO)
   set_source_files_properties(Registration.cpp PROPERTIES
     COMPILE_DEFINITIONS TENSOR_IR_ENABLE_STABLEHLO)
-  set(stablehlo_libs ChloOps StablehloOps)
+  set(stablehlo_libs
+    ChloOps
+    StablehloOps
+    NVTensorIR::StablehloToTensorIRConversion)
 endif()
 
 add_tensor_ir_library(NVTensorIRRegistration

@@ -195,6 +195,24 @@ FailureOr<SmallVector<Value>> ConstantOp::generateTile(OpBuilder &builder,
       ConstantOp::create(builder, getLoc(), type, value).getResult()};
 }
 
+FailureOr<SmallVector<Value>>
+FromIndexOp::generateTile(OpBuilder &builder, ArrayRef<Value> operands,
+                          ArrayRef<int64_t> shape, ValueRange coordinates) {
+  Type elementType = getResult().getType().getElementType();
+  Value scalar = operands.front();
+  auto resultType = RankedTensorType::get(shape, elementType);
+  if (llvm::all_of(shape, [](int64_t extent) { return extent == 1; })) {
+    Value result = FromIndexOp::create(builder, getLoc(), resultType, scalar);
+    return SmallVector<Value>{result};
+  }
+  SmallVector<int64_t> unitShape(shape.size(), 1);
+  auto unitType = RankedTensorType::get(unitShape, elementType);
+  Value unit = FromIndexOp::create(builder, getLoc(), unitType, scalar);
+  Value result =
+      BroadcastOp::create(builder, getLoc(), resultType, unit, ValueRange{});
+  return SmallVector<Value>{result};
+}
+
 /// The tile at coordinate `c` along the iota dimension holds `c * extent`
 /// plus a local iota. Floating-point iotas count in unsigned integers.
 FailureOr<SmallVector<Value>> IotaOp::generateTile(OpBuilder &builder,
