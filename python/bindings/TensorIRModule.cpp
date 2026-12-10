@@ -900,6 +900,15 @@ NB_MODULE(_tensor_ir, m) {
       .def_static("deserialize", &PyArtifact::deserialize, nb::arg("bytes"));
 
   m.def(
+      "_detect_compute_capability",
+      []() -> std::optional<int32_t> {
+        int32_t cc = mlirTensorIRGetActiveDeviceComputeCapability();
+        return cc > 0 ? std::optional<int32_t>(cc) : std::nullopt;
+      },
+      "Return the active CUDA device compute capability as major * 10 + minor, "
+      "or None if no CUDA device is available.");
+
+  m.def(
       "_tensor_metadata_from_dlpack", &tensorMetadataFromDLPack,
       nb::arg("tensor"),
       "Return (shape, stride, dtype, pointer) metadata for a DLPack-compatible "

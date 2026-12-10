@@ -127,14 +127,3 @@ def _assert_compile_error(
 def _module_text(compiled) -> str:
     assert compiled.module is not None
     return str(compiled.module.operation)
-
-
-def _layout_propagation_options(tile_sizes: tuple[int, ...]) -> tir.CompileOptions:
-    options = tir.CompileOptions()
-    options.tile_sizes = list(tile_sizes)
-    return options
-
-
-def _layout_propagation_auto_options() -> tir.CompileOptions:
-    options = tir.CompileOptions()
-    return options

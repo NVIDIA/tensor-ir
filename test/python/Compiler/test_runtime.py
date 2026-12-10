@@ -13,6 +13,7 @@ from artifact_test_utils import ARTIFACT_TEST_MODULE, compile_cubin_artifact
 from nv_tensor_ir import runtime as tensor_ir_runtime
 from nv_tensor_ir._mlir import ir
 from nv_tensor_ir._mlir.dialects import nv_tensor_ir
+from nv_tensor_ir.dsl import cuda_tile_backend
 
 
 class _FakeNativeKernel:
@@ -731,3 +732,126 @@ def test_complex_launch_grids(source, tile_sizes):
             module, compute_capability=100, tile_sizes=tile_sizes
         ) as artifact:
             assert artifact.get_bytecode()
+
+
+@pytest.mark.parametrize(
+    ("cc", "expected_portability"),
+    [
+        (80, tensor_ir_runtime.ArchPortability.portable),
+        (89, tensor_ir_runtime.ArchPortability.portable),
+        (90, tensor_ir_runtime.ArchPortability.portable),
+        (100, tensor_ir_runtime.ArchPortability.family_portable),
+        (103, tensor_ir_runtime.ArchPortability.family_portable),
+    ],
+)
+def test_dsl_resolve_compile_options_targets_active_device(
+    monkeypatch, cc, expected_portability
+) -> None:
+    monkeypatch.setattr(tensor_ir_runtime, "_detect_compute_capability", lambda: cc)
+
+    resolved = cuda_tile_backend._resolve_compile_options(None, ())
+    assert resolved.compute_capability == cc
+    assert resolved.arch_portability == expected_portability
+    assert resolved.tile_sizes == []
+
+    tiled = cuda_tile_backend._resolve_compile_options(None, (4, 8))
+    assert tiled.compute_capability == cc
+    assert tiled.arch_portability == expected_portability
+    assert tiled.tile_sizes == [4, 8]
+
+
+def test_dsl_resolve_compile_options_preserves_explicit_options(monkeypatch) -> None:
+    monkeypatch.setattr(tensor_ir_runtime, "_detect_compute_capability", lambda: 80)
+
+    explicit = tensor_ir_runtime.CompileOptions()
+    explicit.compute_capability = 90
+    explicit.arch_portability = tensor_ir_runtime.ArchPortability.arch_conditional
+
+    resolved = cuda_tile_backend._resolve_compile_options(explicit, ())
+    assert resolved is explicit
+    assert resolved.compute_capability == 90
+    assert (
+        resolved.arch_portability == tensor_ir_runtime.ArchPortability.arch_conditional
+    )
+
+    with pytest.raises(TypeError, match="Pass either options= or tile_sizes"):
+        cuda_tile_backend._resolve_compile_options(explicit, (8,))
+
+
+def test_dsl_resolve_compile_options_falls_back_to_sm100_without_gpu(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        tensor_ir_runtime._tensor_ir_module, "_detect_compute_capability", lambda: None
+    )
+
+    resolved = cuda_tile_backend._resolve_compile_options(None, ())
+    assert resolved.compute_capability == 100
+    assert (
+        resolved.arch_portability == tensor_ir_runtime.ArchPortability.family_portable
+    )
+
+
+def test_detect_compute_capability_does_not_require_torch(monkeypatch) -> None:
+    import sys
+
+    monkeypatch.setitem(sys.modules, "torch", None)
+    monkeypatch.setattr(
+        tensor_ir_runtime._tensor_ir_module, "_detect_compute_capability", lambda: 90
+    )
+
+    assert tensor_ir_runtime._detect_compute_capability() == 90
+    resolved = cuda_tile_backend._resolve_compile_options(None, ())
+    assert resolved.compute_capability == 90
+    assert resolved.arch_portability == tensor_ir_runtime.ArchPortability.portable
+
+    monkeypatch.setattr(
+        tensor_ir_runtime._tensor_ir_module, "_detect_compute_capability", lambda: None
+    )
+    assert tensor_ir_runtime._detect_compute_capability() == 100
+
+
+def test_dsl_calculate_cache_key_matches_resolved_target(monkeypatch) -> None:
+    with ir.Context(), ir.Location.unknown():
+        module = ir.Module.parse(ARTIFACT_TEST_MODULE)
+
+        opts_80 = tensor_ir_runtime.CompileOptions()
+        opts_80.compute_capability = 80
+        opts_80_tiled = tensor_ir_runtime.CompileOptions()
+        opts_80_tiled.compute_capability = 80
+        opts_80_tiled.tile_sizes = [8]
+        opts_100 = tensor_ir_runtime.CompileOptions()
+
+        monkeypatch.setattr(tensor_ir_runtime, "_detect_compute_capability", lambda: 80)
+        key_80_default = cuda_tile_backend._calculate_cache_key(module)
+        key_80_tiled = cuda_tile_backend._calculate_cache_key(module, tile_sizes=(8,))
+        key_80_explicit = cuda_tile_backend._calculate_cache_key(
+            module, options=opts_80
+        )
+        key_80_tiled_explicit = cuda_tile_backend._calculate_cache_key(
+            module, options=opts_80_tiled
+        )
+        key_100_explicit = cuda_tile_backend._calculate_cache_key(
+            module, options=opts_100
+        )
+
+        assert key_80_default == key_80_explicit
+        assert key_80_tiled == key_80_tiled_explicit
+        assert key_80_default != key_80_tiled
+        assert key_80_default != key_100_explicit
+
+        monkeypatch.setattr(tensor_ir_runtime, "_detect_compute_capability", lambda: 90)
+        key_90_default = cuda_tile_backend._calculate_cache_key(module)
+        assert key_90_default != key_80_default
+        assert (
+            cuda_tile_backend._calculate_cache_key(module, options=opts_100)
+            == key_100_explicit
+        )
+
+        monkeypatch.undo()
+        monkeypatch.setattr(
+            tensor_ir_runtime._tensor_ir_module,
+            "_detect_compute_capability",
+            lambda: None,
+        )
+        assert cuda_tile_backend._calculate_cache_key(module) == key_100_explicit

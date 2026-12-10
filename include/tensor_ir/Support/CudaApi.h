@@ -21,6 +21,11 @@ StatusOr<int> getVersion();
 /// The caller must make a CUDA context current.
 StatusOr<int> getCurrentDeviceComputeCapability();
 
+/// Return the active CUDA device's compute capability as major * 10 + minor.
+/// Uses the current CUDA context's device when a context is current; otherwise
+/// initializes the CUDA driver and queries visible device 0.
+StatusOr<int> getActiveDeviceComputeCapability();
+
 /// Load CUDA device code through the CUDA Library API. Returns NotSupported
 /// when the driver rejects the device image, for example because it cannot
 /// parse or JIT compile it, NotInitialized when the CUDA driver library is

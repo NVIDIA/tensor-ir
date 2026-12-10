@@ -94,10 +94,8 @@ def test_matmul_epilogue(case: dict[str, object]) -> None:
                 case["extra_args"],
             )
         )
-        options = nv_tensor_ir.CompileOptions()
-        options.tile_sizes = [2, 2]
-        assert nv_tensor_ir.can_compile(module, options=options)
-        with nv_tensor_ir.compile(module, options=options) as program:
+        assert nv_tensor_ir.can_compile(module, tile_sizes=[2, 2])
+        with nv_tensor_ir.compile(module, tile_sizes=[2, 2]) as program:
             _require_runtime_launch()
             with program.load() as kernel:
                 kernel.launch(a, b, *extra_inputs, output)

@@ -240,12 +240,9 @@ def test_dynamic_tensors_without_unit_stride(profiling: bool) -> None:
     a = torch.randn(16, device="cuda", dtype=torch.float32)[::2]
     b = torch.randn(16, device="cuda", dtype=torch.float32)[::2]
     output = torch.full((16,), float("nan"), device="cuda")[::2]
-    options = tir.CompileOptions()
     # Explicit tiles bypass automatic tile analysis, which needs static layouts.
-    options.tile_sizes = [8]
-
     compiled = tir.compile(
-        add_kernel, a, b, output=output, options=options, dynamic_shape=True
+        add_kernel, a, b, output=output, tile_sizes=(8,), dynamic_shape=True
     )
 
     for node_id in compiled.graph.input_ids + compiled.graph.output_ref_ids:
@@ -494,16 +491,13 @@ def test_dynamic_shape_matmul_graph(profiling: bool) -> None:
     lhs = torch.randn((8, 16), device="cuda", dtype=torch.float16)
     rhs = torch.randn((16, 32), device="cuda", dtype=torch.float16)
     output = torch.empty((8, 32), device="cuda", dtype=torch.float16)
-    options = tir.CompileOptions()
-    options.tile_sizes = [8, 16]
-
     compiled = tir.compile(
         dynamic_matmul_kernel,
         lhs,
         rhs,
         output=output,
         name="dynamic_matmul",
-        options=options,
+        tile_sizes=(8, 16),
         dynamic_shape=True,
     )
 
@@ -1093,15 +1087,13 @@ def test_multiple_outputs(profiling: bool) -> None:
     b = torch.randn((8, 8), device="cuda", dtype=torch.float32)
     add_output = torch.empty_like(a)
     sub_output = torch.empty_like(a)
-    options = tir.CompileOptions()
-    options.tile_sizes = [64]
 
     compiled = tir.compile(
         add_sub_kernel,
         a,
         b,
         output=(add_output, sub_output),
-        options=options,
+        tile_sizes=(64,),
     )
     with pytest.raises(TypeError, match="Expected 2 input tensors"):
         compiled.run(a, output=(add_output, sub_output))
@@ -1133,8 +1125,6 @@ def test_matmul_and_static_control_flow_examples(profiling: bool) -> None:
     c = torch.randn((8, 8), device="cuda", dtype=torch.float32)
 
     output = torch.empty_like(a)
-    options = tir.CompileOptions()
-    options.tile_sizes = [2, 2]
     compiled = tir.compile(
         matmul_static_control_flow_kernel,
         a,
@@ -1142,7 +1132,7 @@ def test_matmul_and_static_control_flow_examples(profiling: bool) -> None:
         c,
         output=output,
         name="matmul_static_control_flow",
-        options=options,
+        tile_sizes=(2, 2),
     )
     _run_assert_trace(compiled, a, b, c, output=output, profile=profiling)
 
@@ -1154,8 +1144,6 @@ def test_complex_poc_style_kernel(profiling: bool) -> None:
     threshold = torch.rand((8, 8), device="cuda", dtype=torch.float32)
     output = torch.empty_like(c)
 
-    options = tir.CompileOptions()
-    options.tile_sizes = [2, 2]
     compiled = tir.compile(
         complex_poc_style_kernel,
         a,
@@ -1164,7 +1152,7 @@ def test_complex_poc_style_kernel(profiling: bool) -> None:
         threshold,
         output=output,
         name="complex_poc_style",
-        options=options,
+        tile_sizes=(2, 2),
     )
 
     _run_assert_trace(
@@ -1254,15 +1242,13 @@ def test_scan_slice_float_pointwise(op_name, dtype, reverse, fp32_carry):
         history[step] = result
         carry = result.to(carry_dtype)
     outputs = (torch.empty_like(initial), torch.empty_like(values))
-    options = tir.CompileOptions()
-    options.tile_sizes = [2, 8]
     compiled = tir.compile(
         kernel,
         values,
         initial,
         output=outputs,
         name=f"scan_slice_{op_name}",
-        options=options,
+        tile_sizes=(2, 8),
     )
     compiled.run(values, initial, output=outputs)
     tolerance = 2e-5 if dtype == torch.float32 else 2 * torch.finfo(dtype).eps

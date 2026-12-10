@@ -230,7 +230,12 @@ def compile_traced(
     backend: str = "cuda_tile",
     artifact_cache: ArtifactCache | None = None,
 ) -> CompiledKernel:
-    """Compile a concrete TensorIR trace with the selected backend."""
+    """Compile a concrete TensorIR trace with the selected backend.
+
+    For the ``cuda_tile`` backend, omitting ``options`` targets the active
+    CUDA device (falling back to SM100 when no CUDA GPU is available); passing
+    an explicit ``options`` object preserves its configured target.
+    """
     if not isinstance(graph, TraceGraph):
         raise TypeError("tir.compile_traced expects a graph returned by tir.trace")
     if artifact_cache is not None and not isinstance(artifact_cache, ArtifactCache):
@@ -274,7 +279,12 @@ def compile(
     backend: str = "cuda_tile",
     artifact_cache: ArtifactCache | None = None,
 ) -> CompiledKernel:
-    """Compile a TensorIR DSL kernel with the selected registered backend."""
+    """Compile a TensorIR DSL kernel with the selected registered backend.
+
+    For the ``cuda_tile`` backend, omitting ``options`` targets the active
+    CUDA device (falling back to SM100 when no CUDA GPU is available); passing
+    an explicit ``options`` object preserves its configured target.
+    """
     if not isinstance(kernel_func, KernelFunction):
         raise TypeError("tir.compile expects a function decorated with @tir.kernel")
     if artifact_cache is not None and not isinstance(artifact_cache, ArtifactCache):

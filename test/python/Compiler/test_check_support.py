@@ -19,7 +19,7 @@ from nv_tensor_ir import runtime
 from nv_tensor_ir._mlir import ir
 
 
-def _compile(source, tile_sizes=(8,)):
+def _compile(source, tile_sizes=(8,), *, compute_capability=None):
     """`tile_sizes` must have the rank of the kernel's normalized iteration
     space, in which a dimension of length 1 does not appear and dimensions that
     are contiguous in every operand merge into one."""
@@ -27,6 +27,7 @@ def _compile(source, tile_sizes=(8,)):
         module = ir.Module.parse(source)
         return runtime.compile(
             module,
+            compute_capability=compute_capability,
             tile_sizes=list(tile_sizes),
             arch_portability=runtime.ArchPortability.arch_conditional,
         )
@@ -386,7 +387,10 @@ _NARROW_FORMATS = {
 @pytest.mark.parametrize("element_type", list(_NARROW_FORMATS))
 def test_check_support_distinguishes_narrow_formats(element_type):
     make_matching, make_other = _NARROW_FORMATS[element_type]
-    with _loaded(_widen_graph(element_type)) as kernel:
+    with (
+        _compile(_widen_graph(element_type), compute_capability=100) as artifact,
+        artifact.create_kernel() as kernel,
+    ):
         assert kernel.check_support(make_matching(), _f32(16))
         _assert_rejected(
             kernel,
@@ -400,6 +404,10 @@ _FP4_MAGNITUDES = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0]
 
 # An FP4 tensor is read in place: the packed layout, the conversion and the data
 # pointer all have to be right. Every code is covered once.
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] < 10,
+    reason="f4E2M1FN execution requires SM100 or newer",
+)
 def test_fp4_tensor_widens_to_f32():
     packed = torch.tensor(
         [(2 * i) | ((2 * i + 1) << 4) for i in range(8)], dtype=torch.uint8

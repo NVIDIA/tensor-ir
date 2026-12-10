@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from math import gcd
 
+from nv_tensor_ir import runtime
 from nv_tensor_ir._mlir.dialects import nv_tensor_ir
 
 from .dsl import (
@@ -254,11 +255,9 @@ def _resolve_compile_options(
 ) -> CompileOptions:
     if options is not None and tile_sizes:
         raise TypeError("Pass either options= or tile_sizes, not both")
-    if options is None:
-        options = CompileOptions()
     if tile_sizes:
-        options.tile_sizes = list(tile_sizes)
-    return options
+        return runtime._make_compile_options(tile_sizes=tile_sizes)
+    return runtime._make_compile_options(options)
 
 
 def compile_cuda_tile(

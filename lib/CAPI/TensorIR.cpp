@@ -11,6 +11,7 @@
 #include "tensor_ir/Registration/Registration.h"
 #include "tensor_ir/Runtime/RuntimeExecutable.h"
 #include "tensor_ir/Runtime/Types.h"
+#include "tensor_ir/Support/CudaApi.h"
 
 #include "mlir/CAPI/IR.h"
 #include "mlir/CAPI/Registration.h"
@@ -577,4 +578,10 @@ MlirLogicalResult mlirTensorIRRuntimeKernelLaunch(
                           LaunchStorage{launchStorageData, launchStorageSize},
                           reinterpret_cast<Stream>(stream)),
                       errorCallback, errorUserData);
+}
+
+int32_t mlirTensorIRGetActiveDeviceComputeCapability(void) {
+  StatusOr<int> cc =
+      mlir::nv_tensor_ir::cuda::driver::getActiveDeviceComputeCapability();
+  return cc.ok() ? static_cast<int32_t>(*cc) : 0;
 }

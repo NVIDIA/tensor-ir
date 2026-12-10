@@ -13,8 +13,6 @@ from nv_tensor_ir import dsl as tir
 from dsl_reference import evaluate_trace_reference
 from dsl_test_utils import (
     _compile_run_assert,
-    _layout_propagation_auto_options,
-    _layout_propagation_options,
     _module_text,
     _run_assert_trace,
     add_kernel,
@@ -300,7 +298,6 @@ def test_float64_input_output_type(profiling: bool) -> None:
         b,
         output=output,
         name="float64_input_output",
-        options=_layout_propagation_auto_options(),
         mlir_probes=("tensor<8x8xf64>",),
         rtol=1e-10,
         atol=1e-10,
@@ -322,7 +319,6 @@ def test_mixed_dtype_pow(kernel: KernelFunction, profiling: bool) -> None:
         exponent,
         output=output,
         name=kernel.__name__,
-        options=_layout_propagation_auto_options(),
     )
     mlir = _module_text(compiled)
     assert ": (tensor<8x8xf32>, tensor<8x8xsi32>) -> tensor<8x8xf32>" in mlir
@@ -497,7 +493,6 @@ def test_binary_operator_overloads(
         b,
         output=output,
         name=name,
-        options=_layout_propagation_auto_options(),
         profile=profiling,
     )
 
@@ -543,7 +538,6 @@ def test_extended_pointwise_ops(profiling: bool) -> None:
         b,
         output=output,
         name="extended_float_ops",
-        options=_layout_propagation_auto_options(),
         mlir_probes=(
             "beta = 2.000000e+00 : f64",
             "beta = 1.500000e+00 : f64",
@@ -566,7 +560,6 @@ def test_extended_operator_overloads(profiling: bool) -> None:
         b,
         output=output,
         name="extended_operator_overloads",
-        options=_layout_propagation_auto_options(),
         rtol=1e-4,
         atol=1e-4,
         profile=profiling,
@@ -673,7 +666,6 @@ def test_mod_rem_matches_torch(
         b,
         output=output,
         name=f"{kernel.__name__}_matches_torch",
-        options=_layout_propagation_auto_options(),
     )
     compiled.run(a, b, output=output)
     torch.cuda.synchronize()
@@ -709,7 +701,6 @@ def test_rem_op(profiling: bool) -> None:
         b,
         output=output,
         name="rem_op",
-        options=_layout_propagation_auto_options(),
         mlir_probes=("= rem ",),
         rtol=1e-4,
         atol=1e-4,
@@ -726,7 +717,6 @@ def test_convert_op(profiling: bool) -> None:
         a,
         output=output,
         name="convert_f32_to_f16",
-        options=_layout_propagation_auto_options(),
         mlir_probes=("= convert ", "-> tensor<8x8xf16>"),
         rtol=1e-3,
         atol=1e-3,
@@ -757,7 +747,6 @@ def test_convert_float_special_values_to_bool(profiling: bool) -> None:
         value,
         output=output,
         name="convert_float_special_values_to_bool",
-        options=_layout_propagation_auto_options(),
         mlir_probes=("= convert ", "-> tensor<8x8xi1>"),
         rtol=0,
         atol=0,
@@ -775,7 +764,6 @@ def test_convert_supported_float_types_op(profiling: bool) -> None:
         a,
         output=output,
         name="convert_supported_float_types",
-        options=_layout_propagation_auto_options(),
     )
     mlir = _module_text(compiled)
     for (_, src), (_, dst) in _tensor_ir_type_pairs(_FLOAT_CONVERT_TYPES):
@@ -793,7 +781,6 @@ def test_convert_int_float_op(profiling: bool) -> None:
         a,
         output=output,
         name="convert_int_float",
-        options=_layout_propagation_auto_options(),
     )
     mlir = _module_text(compiled)
     for (_, src), (_, dst) in _tensor_ir_type_pairs(_INT_FLOAT_CONVERT_TYPES):
@@ -820,7 +807,6 @@ def test_signed_integer_input_output_types(
         b,
         output=output,
         name=f"{tensor_ir_dtype}_input_output",
-        options=_layout_propagation_auto_options(),
     )
     mlir = _module_text(compiled)
     assert f"tensor<8x8x{tensor_ir_dtype}>" in mlir
@@ -846,7 +832,6 @@ def test_unsigned_integer_compile_path(
         b,
         output=output,
         name=f"{tensor_ir_dtype}_compile_path",
-        options=_layout_propagation_auto_options(),
     )
     mlir = _module_text(compiled)
     assert f"tensor<8x8x{tensor_ir_dtype}>" in mlir
@@ -876,7 +861,6 @@ def test_unsigned_integer_abs_op(
         a,
         output=output,
         name=f"unsigned_abs_{tensor_ir_dtype}",
-        options=_layout_propagation_auto_options(),
         rtol=0,
         atol=0,
         profile=profiling,
@@ -903,7 +887,6 @@ def test_unsigned_integer_avg_reduce_op(
         a,
         output=output,
         name=f"unsigned_avg_reduce_{tensor_ir_dtype}",
-        options=_layout_propagation_auto_options(),
         rtol=0,
         atol=0,
         profile=profiling,
@@ -928,7 +911,6 @@ def test_unsigned_integer_cmp_op(
         b,
         output=output,
         name=f"unsigned_cmp_{tensor_ir_dtype}",
-        options=_layout_propagation_auto_options(),
         rtol=0,
         atol=0,
         profile=profiling,
@@ -959,7 +941,6 @@ def test_unsigned_integer_select_op(
         b,
         output=output,
         name=f"unsigned_select_{tensor_ir_dtype}",
-        options=_layout_propagation_auto_options(),
         rtol=0,
         atol=0,
         profile=profiling,
@@ -977,7 +958,6 @@ def test_signed_integer_div_op_rounds_toward_zero(profiling: bool) -> None:
         b,
         output=output,
         name="signed_div_round_toward_zero",
-        options=_layout_propagation_auto_options(),
         rtol=0,
         atol=0,
         profile=profiling,
@@ -996,7 +976,6 @@ def test_convert_int8_op(profiling: bool) -> None:
         a,
         output=output,
         name="convert_int8",
-        options=_layout_propagation_auto_options(),
     )
     mlir = _module_text(compiled)
     assert ": tensor<8x8xsi8> -> tensor<8x8xsi32>" in mlir
@@ -1019,7 +998,6 @@ def test_integer_convert_compile_path(dtype: torch.dtype, tensor_ir_dtype: str) 
         a,
         output=output,
         name=f"convert_{tensor_ir_dtype}",
-        options=_layout_propagation_auto_options(),
     )
     mlir = _module_text(compiled)
     assert f": tensor<8x8x{tensor_ir_dtype}> -> tensor<8x8x{tensor_ir_dtype}>" in mlir
@@ -1045,7 +1023,6 @@ def test_integer_full_like_rejects_unsupported_scalar_dtype(
             a,
             output=output,
             name=f"full_like_{tensor_ir_dtype}",
-            options=_layout_propagation_auto_options(),
         )
 
 
@@ -1058,7 +1035,7 @@ def test_reduce_int8_max_op(profiling: bool) -> None:
         a,
         output=output,
         name="reduce_int8_max",
-        options=_layout_propagation_options((4,)),
+        tile_sizes=(4,),
     )
     mlir = _module_text(compiled)
     assert "= reduce(" in mlir
@@ -1079,7 +1056,6 @@ def test_splat_and_cmp_ops(profiling: bool) -> None:
         b,
         output=output,
         name="splat_cmp_ops",
-        options=_layout_propagation_auto_options(),
         mlir_probes=("= constant ", "= splat ", "= cmp "),
         profile=profiling,
     )
@@ -1092,7 +1068,7 @@ def test_iota_op_without_graph_input(profiling: bool) -> None:
         iota_kernel,
         output=output,
         name="iota_without_graph_input",
-        options=_layout_propagation_options((4, 8)),
+        tile_sizes=(4, 8),
         mlir_probes=("graph @iota_without_graph_input()", "= iota ", "dimension = 1"),
         rtol=0,
         atol=0,
@@ -1110,7 +1086,6 @@ def test_constant_op(profiling: bool) -> None:
         a,
         output=output,
         name="constant_op",
-        options=_layout_propagation_auto_options(),
         mlir_probes=("= constant dense<2.500000e+00> : tensor<8x8xf32>",),
         rtol=0,
         atol=0,
@@ -1132,7 +1107,6 @@ def test_splat_op(profiling: bool) -> None:
         a,
         output=output,
         name="splat_op",
-        options=_layout_propagation_auto_options(),
         mlir_probes=("= constant 2.500000e+00 : f32", "= splat "),
         rtol=0,
         atol=0,
@@ -1160,7 +1134,7 @@ def test_logical_not_op(tile_sizes: tuple[int, ...], profiling: bool) -> None:
         b,
         output=output,
         name=f"logical_not_{tile_sizes[0]}",
-        options=_layout_propagation_options(tile_sizes),
+        tile_sizes=tile_sizes,
         mlir_probes=("= not ",),
         rtol=0,
         atol=0,
@@ -1202,7 +1176,7 @@ def test_bitwise_not_op(
         a,
         output=output,
         name=f"bitwise_not_{tile_sizes[0]}",
-        options=_layout_propagation_options(tile_sizes),
+        tile_sizes=tile_sizes,
         mlir_probes=("= not ",),
         rtol=0,
         atol=0,
@@ -1224,7 +1198,7 @@ def test_not_rejects_non_int_operand() -> None:
             a,
             output=output,
             name="bad_bitwise_not",
-            options=_layout_propagation_options((8, 8)),
+            tile_sizes=(8, 8),
         )
 
 
@@ -1247,7 +1221,6 @@ def test_int_cmp_op(name: str, kernel: KernelFunction, profiling: bool) -> None:
         b,
         output=output,
         name=name,
-        options=_layout_propagation_auto_options(),
         rtol=0,
         atol=0,
         profile=profiling,
@@ -1261,7 +1234,6 @@ def test_int_cmp_op(name: str, kernel: KernelFunction, profiling: bool) -> None:
         "input_shapes",
         "output_shape",
         "tile_sizes",
-        "auto_options",
         "mlir_probes",
     ),
     [
@@ -1271,7 +1243,6 @@ def test_int_cmp_op(name: str, kernel: KernelFunction, profiling: bool) -> None:
             ((4, 4),),
             (2, 8),
             (16,),
-            False,
             ("= reshape ",),
         ),
         (
@@ -1280,7 +1251,6 @@ def test_int_cmp_op(name: str, kernel: KernelFunction, profiling: bool) -> None:
             ((4, 8),),
             (8, 4),
             (8, 4),
-            False,
             ("= transpose ", "permutation = [1, 0]"),
         ),
         (
@@ -1289,7 +1259,6 @@ def test_int_cmp_op(name: str, kernel: KernelFunction, profiling: bool) -> None:
             ((4, 1), (4, 8)),
             (4, 8),
             (4, 8),
-            False,
             ("= broadcast ", "tensor<4x1xf32> -> tensor<4x8xf32>"),
         ),
         (
@@ -1298,7 +1267,6 @@ def test_int_cmp_op(name: str, kernel: KernelFunction, profiling: bool) -> None:
             ((8, 8),),
             (4, 4),
             (4, 4),
-            False,
             ("= slice ", "starts = [2, 1]", "limits = [6, 5]", "strides = [1, 1]"),
         ),
         (
@@ -1307,7 +1275,6 @@ def test_int_cmp_op(name: str, kernel: KernelFunction, profiling: bool) -> None:
             ((4, 4), (4, 4)),
             (4, 8),
             (),
-            True,
             ("= concatenate ", "dimension = 1"),
         ),
         (
@@ -1316,7 +1283,6 @@ def test_int_cmp_op(name: str, kernel: KernelFunction, profiling: bool) -> None:
             ((4, 8),),
             (4, 8),
             (4, 8),
-            False,
             ("= iota ", "dimension = 1"),
         ),
     ],
@@ -1328,7 +1294,6 @@ def test_movement_ops(
     input_shapes: tuple[tuple[int, ...], ...],
     output_shape: tuple[int, ...],
     tile_sizes: tuple[int, ...],
-    auto_options: bool,
     mlir_probes: tuple[str, ...],
     profiling: bool,
 ) -> None:
@@ -1336,17 +1301,12 @@ def test_movement_ops(
         torch.randn(shape, device="cuda", dtype=torch.float32) for shape in input_shapes
     )
     output = torch.empty(output_shape, device="cuda", dtype=torch.float32)
-    options = (
-        _layout_propagation_auto_options()
-        if auto_options
-        else _layout_propagation_options(tile_sizes)
-    )
     _compile_run_assert(
         kernel,
         *inputs,
         output=output,
         name=name,
-        options=options,
+        tile_sizes=tile_sizes,
         mlir_probes=mlir_probes,
         profile=profiling,
     )
@@ -1448,7 +1408,7 @@ def test_reduce_ops(
         a,
         output=output,
         name=name,
-        options=_layout_propagation_options(tile_sizes),
+        tile_sizes=tile_sizes,
     )
     mlir = _module_text(compiled)
     assert "= reduce(" in mlir

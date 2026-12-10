@@ -40,15 +40,8 @@ __all__ = [
 
 
 def _detect_compute_capability() -> int:
-    try:
-        import torch
-
-        if torch.cuda.is_available():
-            props = torch.cuda.get_device_properties(torch.cuda.current_device())
-            return props.major * 10 + props.minor
-    except ImportError:
-        pass
-    return 100
+    cc = _tensor_ir_module._detect_compute_capability()
+    return cc if cc is not None else 100
 
 
 class _OwnedObject:

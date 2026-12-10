@@ -94,6 +94,9 @@ Status resolveSymbol(DynamicLibraryHandle handle, Function &function,
 #define TIR_DRIVER_FUNCTIONS(APPLY)                                            \
   APPLY(getErrorName, cuGetErrorName);                                         \
   APPLY(getErrorString, cuGetErrorString);                                     \
+  APPLY(init, cuInit);                                                         \
+  APPLY(deviceGetCount, cuDeviceGetCount);                                     \
+  APPLY(deviceGet, cuDeviceGet);                                               \
   APPLY(getDriverVersion, cuDriverGetVersion);                                 \
   APPLY(ctxGetDevice, cuCtxGetDevice);                                         \
   APPLY(deviceGetAttribute, cuDeviceGetAttribute);                             \
@@ -338,13 +341,7 @@ StatusOr<int> getVersion() {
                                    });
 }
 
-StatusOr<int> getCurrentDeviceComputeCapability() {
-  TIR_ASSIGN_OR_RETURN(
-      CUdevice device,
-      callDriverWithOutput<CUdevice>(
-          "cuCtxGetDevice", [](DriverDispatch &dispatch, CUdevice &device) {
-            return dispatch.ctxGetDevice(&device);
-          }));
+static StatusOr<int> getDeviceComputeCapability(CUdevice device) {
   TIR_ASSIGN_OR_RETURN(
       int major, callDriverWithOutput<int>(
                      "cuDeviceGetAttribute",
@@ -362,6 +359,48 @@ StatusOr<int> getCurrentDeviceComputeCapability() {
                            device);
                      }));
   return major * 10 + minor;
+}
+
+StatusOr<int> getCurrentDeviceComputeCapability() {
+  TIR_ASSIGN_OR_RETURN(
+      CUdevice device,
+      callDriverWithOutput<CUdevice>(
+          "cuCtxGetDevice", [](DriverDispatch &dispatch, CUdevice &device) {
+            return dispatch.ctxGetDevice(&device);
+          }));
+  return getDeviceComputeCapability(device);
+}
+
+StatusOr<int> getActiveDeviceComputeCapability() {
+  DriverDispatch &dispatch = getDriverDispatch();
+  if (!dispatch.status.ok()) {
+    return dispatch.status;
+  }
+  CUdevice device{};
+  CUresult ctxResult = dispatch.ctxGetDevice(&device);
+  if (ctxResult == CUDA_SUCCESS) {
+    return getDeviceComputeCapability(device);
+  }
+  if (ctxResult != CUDA_ERROR_NOT_INITIALIZED &&
+      ctxResult != CUDA_ERROR_INVALID_CONTEXT) {
+    return getDriverCallStatus(dispatch, ctxResult, "cuCtxGetDevice");
+  }
+  TIR_RETURN_IF_ERROR(callDriver("cuInit", [](DriverDispatch &dispatch) {
+    return dispatch.init(/*Flags=*/0);
+  }));
+  TIR_ASSIGN_OR_RETURN(int count, callDriverWithOutput<int>(
+                                      "cuDeviceGetCount",
+                                      [](DriverDispatch &dispatch, int &count) {
+                                        return dispatch.deviceGetCount(&count);
+                                      }));
+  if (count <= 0) {
+    return Status::NotFound("no CUDA device is visible");
+  }
+  TIR_RETURN_IF_ERROR(
+      callDriver("cuDeviceGet", [&device](DriverDispatch &dispatch) {
+        return dispatch.deviceGet(&device, /*ordinal=*/0);
+      }));
+  return getDeviceComputeCapability(device);
 }
 
 StatusOr<CUlibrary> loadLibrary(const void *deviceCode) {

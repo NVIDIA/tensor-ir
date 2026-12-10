@@ -431,6 +431,12 @@ MLIR_CAPI_EXPORTED MlirLogicalResult mlirTensorIRCanCompile(
     MlirModule module, MlirTensorIRCompilerInvocation invocation,
     bool *canCompile, MlirStringCallback errorCallback, void *errorUserData);
 
+/// Returns the active CUDA device's compute capability as `major * 10 + minor`,
+/// or 0 if no CUDA device is available. Uses the current CUDA context's device
+/// when a context is current; otherwise initializes the CUDA driver and queries
+/// visible device 0.
+MLIR_CAPI_EXPORTED int32_t mlirTensorIRGetActiveDeviceComputeCapability(void);
+
 // NOLINTEND(modernize-use-using)
 
 #ifdef __cplusplus
