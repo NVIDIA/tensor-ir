@@ -1914,7 +1914,8 @@ def TensorIR_GatherOp : TensorIR_Op<"gather", [
     wrapped around. `mode` selects what happens then:
     * `clamp` (the default): each start is moved the least amount that makes
       the window fit, as for `gather` of StableHLO;
-    * `zero_fill`: the whole window is zero;
+    * `zero_fill`: the whole window is zero (not valid for `f8E8M0FNU`, which
+      cannot represent zero);
     * `unchecked`: the behavior is undefined.
 
     K is static. A batch extent of `result` is the extent of `src` and of
@@ -2024,9 +2025,10 @@ def TensorIR_ScatterOp : TensorIR_Op<"scatter", [
       When windows overlap and the result depends on the order in which they
       are combined, it is the result of one of the orders.
 
-    `mode` selects what happens to a window that does not lie fully inside
-    the destination. A negative start is out of bounds, and starts are not
-    wrapped around. The decision is made once per window, for all N
+    `mode` selects what happens when a window whose extents fit within the
+    destination has an out-of-bounds start (so the window does not lie fully
+    inside the destination). A negative start is out of bounds, and starts are
+    not wrapped around. The decision is made once per window, for all N
     destinations.
     * `skip` (the default): the window is not written at all;
     * `clamp`: each start is moved the least amount that makes the window fit;
@@ -2043,8 +2045,9 @@ def TensorIR_ScatterOp : TensorIR_Op<"scatter", [
     updates is the extent of the destinations and of `indices` in that
     dimension, and the number of windows is that of `indices`. Every window
     extent is at most the extent of the destinations in that dimension if
-    both are static. Index types are TensorIR integer types; element types
-    are not promoted.
+    both are static; a window extent exceeding the runtime extent of the
+    destinations is undefined behavior regardless of `mode` (including `skip`).
+    Index types are TensorIR integer types; element types are not promoted.
 
     Examples:
     ```mlir

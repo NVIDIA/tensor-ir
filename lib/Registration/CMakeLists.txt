@@ -48,6 +48,7 @@ add_tensor_ir_library(NVTensorIRRegistration
   MLIRMathToLLVM
   MLIRMemRefDialect
   MLIRMemRefToLLVM
+  MLIRMemRefTransforms
   MLIRNVVMDialect
   MLIRPtrDialect
   MLIRPtrToLLVM

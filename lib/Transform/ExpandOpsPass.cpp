@@ -9,6 +9,7 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/MathExtras.h"
 
 #include <cmath>
@@ -104,6 +105,39 @@ static LogicalResult expandInComputeType(
   return success();
 }
 
+/// Replace the binary `op` with `expand(lhs, rhs, expMode)` evaluated in
+/// `targetType`, converting operands and result when `targetType` differs from
+/// the element type.
+static LogicalResult expandBinaryInType(
+    Operation *op, Type targetType, PatternRewriter &rewriter,
+    function_ref<Value(Value lhs, Value rhs, ExpRoundingMode expMode)> expand) {
+  Type elementType = getElementTypeOrSelf(op->getResult(0).getType());
+  bool promote = targetType != elementType;
+  Value lhs = op->getOperand(0);
+  Value rhs = op->getOperand(1);
+  if (promote) {
+    lhs = ConvertOp::create(rewriter, op->getLoc(), lhs, targetType);
+    rhs = ConvertOp::create(rewriter, op->getLoc(), rhs, targetType);
+  }
+  Value result = expand(
+      lhs, rhs, promote ? ExpRoundingMode::Approx : ExpRoundingMode::Full);
+  if (promote) {
+    result = ConvertOp::create(rewriter, op->getLoc(), result, elementType);
+  }
+  rewriter.replaceOp(op, result);
+  return success();
+}
+
+/// Returns `1 / (1 + exp(-input))`.
+static Value buildSigmoid(PatternRewriter &rewriter, Location loc, Value input,
+                          ExpRoundingMode expMode) {
+  Value negative = NegOp::create(rewriter, loc, input);
+  Value exponent = ExpOp::create(rewriter, loc, negative, expMode);
+  Value one = createConstant(rewriter, loc, input, APFloat(1.0));
+  Value denominator = AddOp::create(rewriter, loc, one, exponent);
+  return DivOp::create(rewriter, loc, one, denominator);
+}
+
 /// Returns log(1 + input) with Kahan's method:
 ///   u = 1 + x; select(u == inf, u, select(u == 1, x, log(u) * (x / (u - 1))))
 /// The `u == inf` case is needed since x / (u - 1) = inf / inf = NaN.
@@ -141,203 +175,312 @@ static Value selectPositive(PatternRewriter &rewriter, Location loc,
 }
 
 namespace {
-class ExpandElu : public OpRewritePattern<EluFwdOp> {
+class ExpandCompositeOp final : public RewritePattern {
 public:
-  using OpRewritePattern::OpRewritePattern;
+  ExpandCompositeOp(StringRef rootName, MLIRContext *ctx)
+      : RewritePattern(rootName, /*benefit=*/2, ctx) {}
 
-  LogicalResult matchAndRewrite(EluFwdOp op,
+  LogicalResult matchAndRewrite(Operation *op,
                                 PatternRewriter &rewriter) const override {
-    Location loc = op.getLoc();
-    double betaValue = op.getBeta().convertToDouble();
-    return expandInComputeType(
-        op, rewriter, [&](Value input, ExpRoundingMode) -> Value {
-          // expm1(x) = 2t / (1 - t) with t = tanh(x / 2). For x <= 0, 1 - t
-          // does not cancel, so the result stays accurate near zero.
-          Value half = createConstant(rewriter, loc, input, APFloat(0.5));
-          Value halfInput = MulOp::create(rewriter, loc, half, input);
-          Value t = TanhFwdOp::create(rewriter, loc, halfInput);
-          Value twiceT = AddOp::create(rewriter, loc, t, t);
-          Value one = createConstant(rewriter, loc, input, APFloat(1.0));
-          Value denominator = SubOp::create(rewriter, loc, one, t);
-          Value negative = DivOp::create(rewriter, loc, twiceT, denominator);
-          if (betaValue != 1.0) {
-            Value beta =
-                createConstant(rewriter, loc, input, APFloat(betaValue));
-            negative = MulOp::create(rewriter, loc, beta, negative);
-          }
-          return selectPositive(rewriter, loc, input, input, negative);
-        });
-  }
-};
-
-class ExpandSigmoid : public OpRewritePattern<SigmoidFwdOp> {
-public:
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(SigmoidFwdOp op,
-                                PatternRewriter &rewriter) const override {
-    Location loc = op.getLoc();
-    return expandInComputeType(
-        op, rewriter, [&](Value input, ExpRoundingMode expMode) -> Value {
-          Value negative = NegOp::create(rewriter, loc, input);
-          Value exponent = ExpOp::create(rewriter, loc, negative, expMode);
-          Value one = createConstant(rewriter, loc, input, APFloat(1.0));
-          Value denominator = AddOp::create(rewriter, loc, one, exponent);
-          return DivOp::create(rewriter, loc, one, denominator);
-        });
-  }
-};
-
-class ExpandSwish : public OpRewritePattern<SwishFwdOp> {
-public:
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(SwishFwdOp op,
-                                PatternRewriter &rewriter) const override {
-    Location loc = op.getLoc();
-    double betaValue = op.getBeta().convertToDouble();
-    return expandInComputeType(
-        op, rewriter, [&](Value input, ExpRoundingMode expMode) -> Value {
-          Value beta = createConstant(rewriter, loc, input, APFloat(betaValue));
-          Value scaled = MulOp::create(rewriter, loc, beta, input);
-          Value negative = NegOp::create(rewriter, loc, scaled);
-          Value exponent = ExpOp::create(rewriter, loc, negative, expMode);
-          Value one = createConstant(rewriter, loc, input, APFloat(1.0));
-          Value denominator = AddOp::create(rewriter, loc, one, exponent);
-          return DivOp::create(rewriter, loc, input, denominator);
-        });
-  }
-};
-
-class ExpandSoftplus : public OpRewritePattern<SoftplusFwdOp> {
-public:
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(SoftplusFwdOp op,
-                                PatternRewriter &rewriter) const override {
-    Location loc = op.getLoc();
-    double betaValue = op.getBeta().convertToDouble();
-    return expandInComputeType(
-        op, rewriter, [&](Value input, ExpRoundingMode expMode) -> Value {
-          // softplus(x) = (max(z, 0) + log1p(exp(-|z|))) / beta, z = beta * x.
-          // The exponential argument is nonpositive, so it cannot overflow.
-          Value beta = createConstant(rewriter, loc, input, APFloat(betaValue));
-          Value scaled = MulOp::create(rewriter, loc, beta, input);
-          Value magnitude = AbsOp::create(rewriter, loc, scaled);
-          Value negative = NegOp::create(rewriter, loc, magnitude);
-          Value exponent = ExpOp::create(rewriter, loc, negative, expMode);
-          Value logarithm = buildLog1p(rewriter, loc, exponent);
-          Value correction = DivOp::create(rewriter, loc, logarithm, beta);
-          // Select x rather than max(z, 0) / beta, which overflows when z does.
-          Value zero = createConstant(rewriter, loc, input, APFloat(0.0));
-          Value linear = selectPositive(rewriter, loc, scaled, input, zero);
-          return AddOp::create(rewriter, loc, linear, correction);
-        });
-  }
-};
-
-class ExpandGelu : public OpRewritePattern<GeluFwdOp> {
-public:
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(GeluFwdOp op,
-                                PatternRewriter &rewriter) const override {
-    Location loc = op.getLoc();
-    return expandInComputeType(
-        op, rewriter, [&](Value input, ExpRoundingMode) -> Value {
-          // gelu(x) = 0.5 * x * (1 + erf(x / sqrt(2)))
-          Value sqrtTwo =
-              createConstant(rewriter, loc, input, APFloat(std::sqrt(2.0)));
-          Value scaled = DivOp::create(rewriter, loc, input, sqrtTwo);
-          Value erf = ErfOp::create(rewriter, loc, scaled);
-          Value one = createConstant(rewriter, loc, input, APFloat(1.0));
-          Value factor = AddOp::create(rewriter, loc, one, erf);
-          Value half = createConstant(rewriter, loc, input, APFloat(0.5));
-          Value halfInput = MulOp::create(rewriter, loc, half, input);
-          return MulOp::create(rewriter, loc, halfInput, factor);
-        });
-  }
-};
-
-class ExpandGeluApproxTanh : public OpRewritePattern<GeluApproxTanhFwdOp> {
-public:
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(GeluApproxTanhFwdOp op,
-                                PatternRewriter &rewriter) const override {
-    Location loc = op.getLoc();
-    return expandInComputeType(
-        op, rewriter, [&](Value input, ExpRoundingMode) -> Value {
-          Value scale =
-              createConstant(rewriter, loc, input,
-                             APFloat(std::sqrt(2.0 / llvm::numbers::pi)));
-          Value coefficient =
-              createConstant(rewriter, loc, input, APFloat(0.044715));
-          Value one = createConstant(rewriter, loc, input, APFloat(1.0));
-          Value half = createConstant(rewriter, loc, input, APFloat(0.5));
-          Value square = MulOp::create(rewriter, loc, input, input);
-          Value cube = MulOp::create(rewriter, loc, square, input);
-          Value polynomial = MulOp::create(rewriter, loc, coefficient, cube);
-          polynomial = AddOp::create(rewriter, loc, input, polynomial);
-          polynomial = MulOp::create(rewriter, loc, scale, polynomial);
-          polynomial = TanhFwdOp::create(rewriter, loc, polynomial);
-          polynomial = AddOp::create(rewriter, loc, one, polynomial);
-          Value scaledInput = MulOp::create(rewriter, loc, half, input);
-          return MulOp::create(rewriter, loc, scaledInput, polynomial);
-        });
-  }
-};
-
-class ExpandLog1p : public OpRewritePattern<Log1POp> {
-public:
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(Log1POp op,
-                                PatternRewriter &rewriter) const override {
-    Location loc = op.getLoc();
-    return expandInComputeType(op, rewriter,
-                               [&](Value input, ExpRoundingMode) -> Value {
-                                 return buildLog1p(rewriter, loc, input);
-                               });
-  }
-};
-
-class ExpandExpm1 : public OpRewritePattern<ExpM1Op> {
-public:
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(ExpM1Op op,
-                                PatternRewriter &rewriter) const override {
-    Location loc = op.getLoc();
-    return expandInComputeType(
-        op, rewriter, [&](Value input, ExpRoundingMode) -> Value {
-          // Kahan's method: u = exp(x);
-          //   select(u == inf, u, select(u == 1, x,
-          //          select(u - 1 == -1, -1, (u - 1) * (x / log(u)))))
-          // The `u == inf` case is needed since x / log(u) = inf / inf = NaN.
-          auto boolType = cast<RankedTensorType>(input.getType())
-                              .clone(rewriter.getI1Type());
-          auto oeq =
-              ComparatorAttr::get(rewriter.getContext(), Comparator::oeq);
-          Value one = createConstant(rewriter, loc, input, APFloat(1.0));
-          Value minusOne = createConstant(rewriter, loc, input, APFloat(-1.0));
-          Value u = ExpOp::create(rewriter, loc, input);
-          Value logU = LogOp::create(rewriter, loc, u);
-          Value rhs = DivOp::create(rewriter, loc, input, logU);
-          Value um1 = SubOp::create(rewriter, loc, u, one);
-          Value approx0 = MulOp::create(rewriter, loc, um1, rhs);
-          Value isMinusOne =
-              CmpOp::create(rewriter, loc, boolType, oeq, um1, minusOne);
-          Value approx1 = BinarySelectOp::create(rewriter, loc, isMinusOne,
-                                                 minusOne, approx0);
-          Value isOne = CmpOp::create(rewriter, loc, boolType, oeq, u, one);
-          Value approx2 =
-              BinarySelectOp::create(rewriter, loc, isOne, input, approx1);
-          Value inf = createConstant(rewriter, loc, input,
-                                     APFloat::getInf(APFloat::IEEEdouble()));
-          Value isInf = CmpOp::create(rewriter, loc, boolType, oeq, u, inf);
-          return BinarySelectOp::create(rewriter, loc, isInf, u, approx2);
-        });
+    Location loc = op->getLoc();
+    Type elemType = getElementTypeOrSelf(op->getResult(0).getType());
+    Type computeType = getComputeElementType(elemType);
+    return llvm::TypeSwitch<Operation *, LogicalResult>(op)
+        .Case<EluFwdOp>([&](EluFwdOp elu) {
+          double betaValue = elu.getBeta().convertToDouble();
+          return expandInComputeType(
+              elu, rewriter, [&](Value input, ExpRoundingMode) -> Value {
+                // expm1(x) = 2t / (1 - t) with t = tanh(x / 2). For x <= 0,
+                // 1 - t does not cancel, so the result stays accurate near 0.
+                Value half = createConstant(rewriter, loc, input, APFloat(0.5));
+                Value halfInput = MulOp::create(rewriter, loc, half, input);
+                Value t = TanhFwdOp::create(rewriter, loc, halfInput);
+                Value twiceT = AddOp::create(rewriter, loc, t, t);
+                Value one = createConstant(rewriter, loc, input, APFloat(1.0));
+                Value denominator = SubOp::create(rewriter, loc, one, t);
+                Value negative =
+                    DivOp::create(rewriter, loc, twiceT, denominator);
+                if (betaValue != 1.0) {
+                  Value beta =
+                      createConstant(rewriter, loc, input, APFloat(betaValue));
+                  negative = MulOp::create(rewriter, loc, beta, negative);
+                }
+                return selectPositive(rewriter, loc, input, input, negative);
+              });
+        })
+        .Case<SigmoidFwdOp>([&](SigmoidFwdOp sig) {
+          return expandInComputeType(
+              sig, rewriter,
+              [&](Value input, ExpRoundingMode expMode) -> Value {
+                return buildSigmoid(rewriter, loc, input, expMode);
+              });
+        })
+        .Case<SwishFwdOp>([&](SwishFwdOp swish) {
+          double betaValue = swish.getBeta().convertToDouble();
+          return expandInComputeType(
+              swish, rewriter,
+              [&](Value input, ExpRoundingMode expMode) -> Value {
+                Value beta =
+                    createConstant(rewriter, loc, input, APFloat(betaValue));
+                Value scaled = MulOp::create(rewriter, loc, beta, input);
+                Value negative = NegOp::create(rewriter, loc, scaled);
+                Value exponent =
+                    ExpOp::create(rewriter, loc, negative, expMode);
+                Value one = createConstant(rewriter, loc, input, APFloat(1.0));
+                Value denominator = AddOp::create(rewriter, loc, one, exponent);
+                return DivOp::create(rewriter, loc, input, denominator);
+              });
+        })
+        .Case<SoftplusFwdOp>([&](SoftplusFwdOp sp) {
+          double betaValue = sp.getBeta().convertToDouble();
+          return expandInComputeType(
+              sp, rewriter, [&](Value input, ExpRoundingMode expMode) -> Value {
+                // softplus(x) = (max(z, 0) + log1p(exp(-|z|))) / beta,
+                // z = beta * x. The exponential argument is nonpositive.
+                Value beta =
+                    createConstant(rewriter, loc, input, APFloat(betaValue));
+                Value scaled = MulOp::create(rewriter, loc, beta, input);
+                Value magnitude = AbsOp::create(rewriter, loc, scaled);
+                Value negative = NegOp::create(rewriter, loc, magnitude);
+                Value exponent =
+                    ExpOp::create(rewriter, loc, negative, expMode);
+                Value logarithm = buildLog1p(rewriter, loc, exponent);
+                Value correction =
+                    DivOp::create(rewriter, loc, logarithm, beta);
+                // Select x rather than max(z, 0) / beta, which overflows when z
+                // does.
+                Value zero = createConstant(rewriter, loc, input, APFloat(0.0));
+                Value linear =
+                    selectPositive(rewriter, loc, scaled, input, zero);
+                return AddOp::create(rewriter, loc, linear, correction);
+              });
+        })
+        .Case<GeluFwdOp>([&](GeluFwdOp gelu) {
+          return expandInComputeType(
+              gelu, rewriter, [&](Value input, ExpRoundingMode) -> Value {
+                // gelu(x) = 0.5 * x * (1 + erf(x / sqrt(2)))
+                Value sqrtTwo = createConstant(rewriter, loc, input,
+                                               APFloat(std::sqrt(2.0)));
+                Value scaled = DivOp::create(rewriter, loc, input, sqrtTwo);
+                Value erf = ErfOp::create(rewriter, loc, scaled);
+                Value one = createConstant(rewriter, loc, input, APFloat(1.0));
+                Value factor = AddOp::create(rewriter, loc, one, erf);
+                Value half = createConstant(rewriter, loc, input, APFloat(0.5));
+                Value halfInput = MulOp::create(rewriter, loc, half, input);
+                return MulOp::create(rewriter, loc, halfInput, factor);
+              });
+        })
+        .Case<GeluApproxTanhFwdOp>([&](GeluApproxTanhFwdOp gelu) {
+          return expandInComputeType(
+              gelu, rewriter, [&](Value input, ExpRoundingMode) -> Value {
+                Value scale =
+                    createConstant(rewriter, loc, input,
+                                   APFloat(std::sqrt(2.0 / llvm::numbers::pi)));
+                Value coefficient =
+                    createConstant(rewriter, loc, input, APFloat(0.044715));
+                Value one = createConstant(rewriter, loc, input, APFloat(1.0));
+                Value half = createConstant(rewriter, loc, input, APFloat(0.5));
+                Value square = MulOp::create(rewriter, loc, input, input);
+                Value cube = MulOp::create(rewriter, loc, square, input);
+                Value polynomial =
+                    MulOp::create(rewriter, loc, coefficient, cube);
+                polynomial = AddOp::create(rewriter, loc, input, polynomial);
+                polynomial = MulOp::create(rewriter, loc, scale, polynomial);
+                polynomial = TanhFwdOp::create(rewriter, loc, polynomial);
+                polynomial = AddOp::create(rewriter, loc, one, polynomial);
+                Value scaledInput = MulOp::create(rewriter, loc, half, input);
+                return MulOp::create(rewriter, loc, scaledInput, polynomial);
+              });
+        })
+        .Case<Log1POp>([&](Log1POp log1p) {
+          return expandInComputeType(
+              log1p, rewriter, [&](Value input, ExpRoundingMode) -> Value {
+                return buildLog1p(rewriter, loc, input);
+              });
+        })
+        .Case<ExpM1Op>([&](ExpM1Op expm1) {
+          return expandInComputeType(
+              expm1, rewriter, [&](Value input, ExpRoundingMode) -> Value {
+                // Kahan's method: u = exp(x);
+                //   select(u == inf, u, select(u == 1, x,
+                //          select(u - 1 == -1, -1, (u - 1) * (x / log(u)))))
+                auto boolType = cast<RankedTensorType>(input.getType())
+                                    .clone(rewriter.getI1Type());
+                auto oeq =
+                    ComparatorAttr::get(rewriter.getContext(), Comparator::oeq);
+                Value one = createConstant(rewriter, loc, input, APFloat(1.0));
+                Value minusOne =
+                    createConstant(rewriter, loc, input, APFloat(-1.0));
+                Value u = ExpOp::create(rewriter, loc, input);
+                Value logU = LogOp::create(rewriter, loc, u);
+                Value rhs = DivOp::create(rewriter, loc, input, logU);
+                Value um1 = SubOp::create(rewriter, loc, u, one);
+                Value approx0 = MulOp::create(rewriter, loc, um1, rhs);
+                Value isMinusOne =
+                    CmpOp::create(rewriter, loc, boolType, oeq, um1, minusOne);
+                Value approx1 = BinarySelectOp::create(
+                    rewriter, loc, isMinusOne, minusOne, approx0);
+                Value isOne =
+                    CmpOp::create(rewriter, loc, boolType, oeq, u, one);
+                Value approx2 = BinarySelectOp::create(rewriter, loc, isOne,
+                                                       input, approx1);
+                Value inf =
+                    createConstant(rewriter, loc, input,
+                                   APFloat::getInf(APFloat::IEEEdouble()));
+                Value isInf =
+                    CmpOp::create(rewriter, loc, boolType, oeq, u, inf);
+                return BinarySelectOp::create(rewriter, loc, isInf, u, approx2);
+              });
+        })
+        .Case<ReluBwdOp>([&](ReluBwdOp reluBwd) {
+          return expandBinaryInType(
+              reluBwd, getEvaluationElementType(reluBwd), rewriter,
+              [&](Value x, Value grad, ExpRoundingMode) -> Value {
+                Value zero = createConstant(rewriter, loc, x, APFloat(0.0));
+                return selectPositive(rewriter, loc, x, grad, zero);
+              });
+        })
+        .Case<SigmoidBwdOp>([&](SigmoidBwdOp sigBwd) {
+          return expandBinaryInType(
+              sigBwd, computeType, rewriter,
+              [&](Value x, Value grad, ExpRoundingMode expMode) -> Value {
+                Value one = createConstant(rewriter, loc, x, APFloat(1.0));
+                Value sigmoid = buildSigmoid(rewriter, loc, x, expMode);
+                Value oneMinusSigmoid =
+                    SubOp::create(rewriter, loc, one, sigmoid);
+                Value derivative =
+                    MulOp::create(rewriter, loc, sigmoid, oneMinusSigmoid);
+                return MulOp::create(rewriter, loc, grad, derivative);
+              });
+        })
+        .Case<TanhBwdOp>([&](TanhBwdOp tanhBwd) {
+          return expandBinaryInType(
+              tanhBwd, computeType, rewriter,
+              [&](Value x, Value grad, ExpRoundingMode) -> Value {
+                Value one = createConstant(rewriter, loc, x, APFloat(1.0));
+                Value tanh = TanhFwdOp::create(rewriter, loc, x);
+                Value tanhSquared = MulOp::create(rewriter, loc, tanh, tanh);
+                Value derivative =
+                    SubOp::create(rewriter, loc, one, tanhSquared);
+                return MulOp::create(rewriter, loc, grad, derivative);
+              });
+        })
+        .Case<GeluBwdOp>([&](GeluBwdOp geluBwd) {
+          return expandBinaryInType(
+              geluBwd, computeType, rewriter,
+              [&](Value x, Value grad, ExpRoundingMode expMode) -> Value {
+                constexpr double kInverseSqrtTwo = 0.70710678118654752440;
+                constexpr double kInverseSqrtTwoPi = 0.39894228040143267794;
+                Value half = createConstant(rewriter, loc, x, APFloat(0.5));
+                Value one = createConstant(rewriter, loc, x, APFloat(1.0));
+                Value invSqrtTwo =
+                    createConstant(rewriter, loc, x, APFloat(kInverseSqrtTwo));
+                Value invSqrtTwoPi = createConstant(rewriter, loc, x,
+                                                    APFloat(kInverseSqrtTwoPi));
+                Value scaled = MulOp::create(rewriter, loc, x, invSqrtTwo);
+                Value erf = ErfOp::create(rewriter, loc, scaled);
+                Value onePlusErf = AddOp::create(rewriter, loc, one, erf);
+                Value cdf = MulOp::create(rewriter, loc, half, onePlusErf);
+                Value squared = MulOp::create(rewriter, loc, x, x);
+                Value exponent = MulOp::create(rewriter, loc, half, squared);
+                exponent = NegOp::create(rewriter, loc, exponent);
+                Value density = ExpOp::create(rewriter, loc, exponent, expMode);
+                density = MulOp::create(rewriter, loc, x, density);
+                density = MulOp::create(rewriter, loc, density, invSqrtTwoPi);
+                Value derivative = AddOp::create(rewriter, loc, cdf, density);
+                return MulOp::create(rewriter, loc, grad, derivative);
+              });
+        })
+        .Case<GeluApproxTanhBwdOp>([&](GeluApproxTanhBwdOp geluBwd) {
+          return expandBinaryInType(
+              geluBwd, computeType, rewriter,
+              [&](Value x, Value grad, ExpRoundingMode) -> Value {
+                Value half = createConstant(rewriter, loc, x, APFloat(0.5));
+                Value one = createConstant(rewriter, loc, x, APFloat(1.0));
+                Value scale =
+                    createConstant(rewriter, loc, x,
+                                   APFloat(std::sqrt(2.0 / llvm::numbers::pi)));
+                Value coefficient =
+                    createConstant(rewriter, loc, x, APFloat(0.044715));
+                Value threeCoefficient =
+                    createConstant(rewriter, loc, x, APFloat(0.134145));
+                Value squared = MulOp::create(rewriter, loc, x, x);
+                Value cubed = MulOp::create(rewriter, loc, squared, x);
+                Value scaledCube =
+                    MulOp::create(rewriter, loc, coefficient, cubed);
+                Value polynomial = AddOp::create(rewriter, loc, x, scaledCube);
+                Value tanhInput =
+                    MulOp::create(rewriter, loc, scale, polynomial);
+                Value tanh = TanhFwdOp::create(rewriter, loc, tanhInput);
+                Value tanhSquared = MulOp::create(rewriter, loc, tanh, tanh);
+                Value tanhDerivative =
+                    SubOp::create(rewriter, loc, one, tanhSquared);
+                Value scaledSquared =
+                    MulOp::create(rewriter, loc, threeCoefficient, squared);
+                Value polynomialDerivative =
+                    AddOp::create(rewriter, loc, one, scaledSquared);
+                Value tanhInputDerivative =
+                    MulOp::create(rewriter, loc, scale, polynomialDerivative);
+                Value product = MulOp::create(rewriter, loc, tanhDerivative,
+                                              tanhInputDerivative);
+                product = MulOp::create(rewriter, loc, x, product);
+                Value onePlusTanh = AddOp::create(rewriter, loc, one, tanh);
+                Value derivativeSum =
+                    AddOp::create(rewriter, loc, onePlusTanh, product);
+                Value derivative =
+                    MulOp::create(rewriter, loc, half, derivativeSum);
+                return MulOp::create(rewriter, loc, grad, derivative);
+              });
+        })
+        .Case<SoftplusBwdOp>([&](SoftplusBwdOp spBwd) {
+          double betaValue = spBwd.getBeta().convertToDouble();
+          return expandBinaryInType(
+              spBwd, computeType, rewriter,
+              [&](Value x, Value grad, ExpRoundingMode expMode) -> Value {
+                Value beta =
+                    createConstant(rewriter, loc, x, APFloat(betaValue));
+                Value betaInput = MulOp::create(rewriter, loc, beta, x);
+                Value sigmoid = buildSigmoid(rewriter, loc, betaInput, expMode);
+                return MulOp::create(rewriter, loc, grad, sigmoid);
+              });
+        })
+        .Case<SwishBwdOp>([&](SwishBwdOp swishBwd) {
+          double betaValue = swishBwd.getBeta().convertToDouble();
+          return expandBinaryInType(
+              swishBwd, computeType, rewriter,
+              [&](Value x, Value grad, ExpRoundingMode expMode) -> Value {
+                Value one = createConstant(rewriter, loc, x, APFloat(1.0));
+                Value beta =
+                    createConstant(rewriter, loc, x, APFloat(betaValue));
+                Value betaInput = MulOp::create(rewriter, loc, beta, x);
+                Value sigmoid = buildSigmoid(rewriter, loc, betaInput, expMode);
+                Value oneMinusSigmoid =
+                    SubOp::create(rewriter, loc, one, sigmoid);
+                Value sigmoidDerivative =
+                    MulOp::create(rewriter, loc, sigmoid, oneMinusSigmoid);
+                Value derivative =
+                    MulOp::create(rewriter, loc, betaInput, sigmoidDerivative);
+                derivative = AddOp::create(rewriter, loc, sigmoid, derivative);
+                return MulOp::create(rewriter, loc, grad, derivative);
+              });
+        })
+        .Case<EluBwdOp>([&](EluBwdOp eluBwd) {
+          double betaValue = eluBwd.getBeta().convertToDouble();
+          return expandBinaryInType(
+              eluBwd, computeType, rewriter,
+              [&](Value x, Value grad, ExpRoundingMode expMode) -> Value {
+                Value one = createConstant(rewriter, loc, x, APFloat(1.0));
+                Value beta =
+                    createConstant(rewriter, loc, x, APFloat(betaValue));
+                Value exp = ExpOp::create(rewriter, loc, x, expMode);
+                Value negativeDerivative =
+                    MulOp::create(rewriter, loc, beta, exp);
+                Value derivative =
+                    selectPositive(rewriter, loc, x, one, negativeDerivative);
+                return MulOp::create(rewriter, loc, grad, derivative);
+              });
+        })
+        .Default([](Operation *) { return failure(); });
   }
 };
 
@@ -719,9 +862,9 @@ struct ExpandOpsPass
     // Expand composite definitions before the generic promotion, since the
     // walk driver does not revisit newly created operations.
     RewritePatternSet patterns(ctx);
-    patterns.add<ExpandElu, ExpandExpm1, ExpandGelu, ExpandGeluApproxTanh,
-                 ExpandLog1p, ExpandSigmoid, ExpandSoftplus, ExpandSwish>(
-        ctx, /*benefit=*/2);
+    for (StringRef name : getExpandedCompositeOpNames()) {
+      patterns.add<ExpandCompositeOp>(name, ctx);
+    }
     patterns.add<ExpandReduction>(ctx, rewriteFailureFlag);
     patterns.add<PromotePointwise>(ctx, /*benefit=*/1);
     patterns.add<RewriteMatmulOpPattern>(ctx, rewriteFailureFlag);

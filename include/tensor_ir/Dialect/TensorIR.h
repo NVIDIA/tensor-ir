@@ -64,6 +64,10 @@ Type getComputeElementType(Type elementType);
 /// and shape casts, use the element type of their first operand.
 Type getEvaluationElementType(Operation *op);
 
+/// Returns the operation names of composite TensorIR operations expanded by
+/// `tir-expand-ops` into primitive operations.
+ArrayRef<StringLiteral> getExpandedCompositeOpNames();
+
 /// Device index arguments use the scalar 32-bit index representation.
 Type getKernelArgumentType(Type type);
 

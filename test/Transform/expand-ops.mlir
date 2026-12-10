@@ -547,3 +547,53 @@ nv_tensor_ir.graph @softplus_bf16(%x: tensor<8xbf16>) -> tensor<8xbf16> {
   %r = softplus_fwd <beta=100.0> %x : tensor<8xbf16>
   results %r : tensor<8xbf16>
 }
+
+// -----
+
+// CHECK-LABEL: nv_tensor_ir.graph @expand_relu_bwd_f16(
+//  CHECK-SAME:   %[[X:.*]]: tensor<8xf16>, %[[G:.*]]: tensor<8xf16>
+//   CHECK-NOT:   relu_bwd
+//   CHECK-NOT:   convert
+//       CHECK:   %[[Z0:.*]] = constant dense<0.000000e+00> : tensor<8xf16>
+//       CHECK:   %[[Z1:.*]] = constant dense<0.000000e+00> : tensor<8xf16>
+//       CHECK:   %[[POS:.*]] = cmp %[[X]] ogt %[[Z1]] : tensor<8xf16>
+//       CHECK:   %[[RES:.*]] = binary_select %[[POS]], %[[G]], %[[Z0]] : tensor<8xf16>
+//       CHECK:   results %[[RES]] : tensor<8xf16>
+nv_tensor_ir.graph @expand_relu_bwd_f16(%x: tensor<8xf16>, %g: tensor<8xf16>) -> tensor<8xf16> {
+  %r = relu_bwd %x, %g : tensor<8xf16>
+  results %r : tensor<8xf16>
+}
+
+// -----
+
+// CHECK-LABEL: nv_tensor_ir.graph @expand_backward_activations_bf16(
+//  CHECK-SAME:   %[[X:.*]]: tensor<8xbf16>, %[[G:.*]]: tensor<8xbf16>
+//   CHECK-NOT:   sigmoid_bwd
+//   CHECK-NOT:   tanh_bwd
+//   CHECK-NOT:   gelu_bwd
+//   CHECK-NOT:   gelu_approx_tanh_bwd
+//   CHECK-NOT:   softplus_bwd
+//   CHECK-NOT:   swish_bwd
+//   CHECK-NOT:   elu_bwd
+//       CHECK:   %[[S:.*]] = convert %{{.*}} : tensor<8xf32> -> tensor<8xbf16>
+//       CHECK:   %[[T:.*]] = convert %{{.*}} : tensor<8xf32> -> tensor<8xbf16>
+//       CHECK:   %[[GE:.*]] = convert %{{.*}} : tensor<8xf32> -> tensor<8xbf16>
+//       CHECK:   %[[GA:.*]] = convert %{{.*}} : tensor<8xf32> -> tensor<8xbf16>
+//       CHECK:   %[[SP:.*]] = convert %{{.*}} : tensor<8xf32> -> tensor<8xbf16>
+//       CHECK:   %[[SW:.*]] = convert %{{.*}} : tensor<8xf32> -> tensor<8xbf16>
+//       CHECK:   %[[EL:.*]] = convert %{{.*}} : tensor<8xf32> -> tensor<8xbf16>
+//       CHECK:   results %[[S]], %[[T]], %[[GE]], %[[GA]], %[[SP]], %[[SW]], %[[EL]]
+nv_tensor_ir.graph @expand_backward_activations_bf16(%x: tensor<8xbf16>, %g: tensor<8xbf16>)
+    -> (tensor<8xbf16>, tensor<8xbf16>, tensor<8xbf16>, tensor<8xbf16>,
+        tensor<8xbf16>, tensor<8xbf16>, tensor<8xbf16>) {
+  %s = sigmoid_bwd %x, %g : tensor<8xbf16>
+  %t = tanh_bwd %x, %g : tensor<8xbf16>
+  %ge = gelu_bwd %x, %g : tensor<8xbf16>
+  %ga = gelu_approx_tanh_bwd %x, %g : tensor<8xbf16>
+  %sp = softplus_bwd<beta = 2.0 : f64> %x, %g : tensor<8xbf16>
+  %sw = swish_bwd<beta = 2.0 : f64> %x, %g : tensor<8xbf16>
+  %el = elu_bwd<beta = 2.0 : f64> %x, %g : tensor<8xbf16>
+  results %s, %t, %ge, %ga, %sp, %sw, %el
+      : tensor<8xbf16>, tensor<8xbf16>, tensor<8xbf16>, tensor<8xbf16>,
+        tensor<8xbf16>, tensor<8xbf16>, tensor<8xbf16>
+}

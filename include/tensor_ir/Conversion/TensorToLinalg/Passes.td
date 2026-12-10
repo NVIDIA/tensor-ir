@@ -11,20 +11,21 @@ def TensorToLinalgConversionPass
   let summary = "Convert public TensorIR operations to Linalg and Tensor";
   let description = [{
     Converts the supported public TensorIR operation set to tensor-semantics
-    Linalg, Tensor, Arith, Math, and Func operations. TensorIR operations that
-    are not in the OSS release are deliberately outside this
+    Linalg, Tensor, SCF, Arith, Math, and Func operations. TensorIR operations
+    that are not in the OSS release are deliberately outside this
     pass's conversion contract and remain legal.
 
     The input must be in the form `tir-expand-ops` produces: composite
     operations are expanded, and arithmetic and built-in reductions operate in
-    their evaluation types. Dynamic splats that omit their extents take them
-    from graph arguments through the graph's shape relations.
+    their evaluation types. Operations implementing `DynamicDimsOpInterface`
+    must provide explicit `dynamic_dims` for every dynamic result dimension.
   }];
   let dependentDialects = [
     "mlir::arith::ArithDialect",
     "mlir::func::FuncDialect",
     "mlir::linalg::LinalgDialect",
     "mlir::math::MathDialect",
+    "mlir::scf::SCFDialect",
     "mlir::tensor::TensorDialect",
   ];
 }

@@ -250,3 +250,101 @@ nv_tensor_ir.graph @contraction_explicit_batch_broadcast(%a: tensor<1x3x5xf32>, 
   %result = contraction(%expanded, %b) maps (b, m, n, k) -> (b, m, k), (b, k, n), (b, m, n) : (tensor<4x3x5xf32>, tensor<4x5x7xf32>) -> tensor<4x3x7xf32>
   results %result : tensor<4x3x7xf32>
 }
+
+// -----
+
+// TF32 matmul rounds f32 operands to tf32 precision before multiplication.
+// CHECK-LABEL: func.func @matmul_tf32(
+// CHECK-SAME: %[[A:.*]]: tensor<2x4xf32>, %[[B:.*]]: tensor<4x3xf32>
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<2x3xf32>
+// CHECK: %[[ZERO:.*]] = arith.constant 0.000000e+00 : f32
+// CHECK: %[[INIT:.*]] = linalg.fill ins(%[[ZERO]] : f32) outs(%[[EMPTY]] : tensor<2x3xf32>) -> tensor<2x3xf32>
+// CHECK-NOT: linalg.matmul
+// CHECK: %[[RES:.*]] = linalg.generic
+// CHECK-SAME: ins(%[[A]], %[[B]] : tensor<2x4xf32>, tensor<4x3xf32>)
+// CHECK-SAME: outs(%[[INIT]] : tensor<2x3xf32>)
+// CHECK: ^bb0(%[[LHS:.*]]: f32, %[[RHS:.*]]: f32, %[[ACC:.*]]: f32):
+// CHECK: %[[LHS_NAN:.*]] = arith.cmpf une, %[[LHS]], %[[LHS]] : f32
+// CHECK: %[[LHS_BITS:.*]] = arith.bitcast %[[LHS]] : f32 to i32
+// CHECK: %[[LHS_C13:.*]] = arith.constant 13 : i32
+// CHECK: %[[LHS_C1:.*]] = arith.constant 1 : i32
+// CHECK: %[[LHS_BIAS_C:.*]] = arith.constant 4095 : i32
+// CHECK: %[[LHS_MASK_C:.*]] = arith.constant -8192 : i32
+// CHECK: %[[LHS_QNAN:.*]] = arith.constant 2143289344 : i32
+// CHECK: %[[LHS_SHR:.*]] = arith.shrui %[[LHS_BITS]], %[[LHS_C13]] : i32
+// CHECK: %[[LHS_LSB:.*]] = arith.andi %[[LHS_SHR]], %[[LHS_C1]] : i32
+// CHECK: %[[LHS_BIAS:.*]] = arith.addi %[[LHS_LSB]], %[[LHS_BIAS_C]] : i32
+// CHECK: %[[LHS_BIASED:.*]] = arith.addi %[[LHS_BITS]], %[[LHS_BIAS]] : i32
+// CHECK: %[[LHS_MASKED:.*]] = arith.andi %[[LHS_BIASED]], %[[LHS_MASK_C]] : i32
+// CHECK: %[[LHS_SEL:.*]] = arith.select %[[LHS_NAN]], %[[LHS_QNAN]], %[[LHS_MASKED]] : i32
+// CHECK: %[[LHS_ROUNDED:.*]] = arith.bitcast %[[LHS_SEL]] : i32 to f32
+// CHECK: %[[RHS_NAN:.*]] = arith.cmpf une, %[[RHS]], %[[RHS]] : f32
+// CHECK: %[[RHS_BITS:.*]] = arith.bitcast %[[RHS]] : f32 to i32
+// CHECK: %[[RHS_C13:.*]] = arith.constant 13 : i32
+// CHECK: %[[RHS_C1:.*]] = arith.constant 1 : i32
+// CHECK: %[[RHS_BIAS_C:.*]] = arith.constant 4095 : i32
+// CHECK: %[[RHS_MASK_C:.*]] = arith.constant -8192 : i32
+// CHECK: %[[RHS_QNAN:.*]] = arith.constant 2143289344 : i32
+// CHECK: %[[RHS_SHR:.*]] = arith.shrui %[[RHS_BITS]], %[[RHS_C13]] : i32
+// CHECK: %[[RHS_LSB:.*]] = arith.andi %[[RHS_SHR]], %[[RHS_C1]] : i32
+// CHECK: %[[RHS_BIAS:.*]] = arith.addi %[[RHS_LSB]], %[[RHS_BIAS_C]] : i32
+// CHECK: %[[RHS_BIASED:.*]] = arith.addi %[[RHS_BITS]], %[[RHS_BIAS]] : i32
+// CHECK: %[[RHS_MASKED:.*]] = arith.andi %[[RHS_BIASED]], %[[RHS_MASK_C]] : i32
+// CHECK: %[[RHS_SEL:.*]] = arith.select %[[RHS_NAN]], %[[RHS_QNAN]], %[[RHS_MASKED]] : i32
+// CHECK: %[[RHS_ROUNDED:.*]] = arith.bitcast %[[RHS_SEL]] : i32 to f32
+// CHECK: %[[PROD:.*]] = arith.mulf %[[LHS_ROUNDED]], %[[RHS_ROUNDED]] : f32
+// CHECK: %[[SUM:.*]] = arith.addf %[[ACC]], %[[PROD]] : f32
+// CHECK: linalg.yield %[[SUM]] : f32
+// CHECK: return %[[RES]] : tensor<2x3xf32>
+nv_tensor_ir.graph @matmul_tf32(%a: tensor<2x4xf32>, %b: tensor<4x3xf32>) -> tensor<2x3xf32> {
+  %r = matmul(%a, %b) input_precision = <tf32> : (tensor<2x4xf32>, tensor<4x3xf32>) -> tensor<2x3xf32>
+  results %r : tensor<2x3xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @contraction_tf32(
+// CHECK-SAME: %[[A:.*]]: tensor<2x4xf32>, %[[B:.*]]: tensor<4x3xf32>
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<2x3xf32>
+// CHECK: %[[ZERO:.*]] = arith.constant 0.000000e+00 : f32
+// CHECK: %[[INIT:.*]] = linalg.fill ins(%[[ZERO]] : f32) outs(%[[EMPTY]] : tensor<2x3xf32>) -> tensor<2x3xf32>
+// CHECK: %[[RES:.*]] = linalg.generic
+// CHECK-SAME: ins(%[[A]], %[[B]] : tensor<2x4xf32>, tensor<4x3xf32>)
+// CHECK-SAME: outs(%[[INIT]] : tensor<2x3xf32>)
+// CHECK: ^bb0(%[[LHS:.*]]: f32, %[[RHS:.*]]: f32, %[[ACC:.*]]: f32):
+// CHECK: %[[LHS_NAN:.*]] = arith.cmpf une, %[[LHS]], %[[LHS]] : f32
+// CHECK: %[[LHS_BITS:.*]] = arith.bitcast %[[LHS]] : f32 to i32
+// CHECK: %[[LHS_C13:.*]] = arith.constant 13 : i32
+// CHECK: %[[LHS_C1:.*]] = arith.constant 1 : i32
+// CHECK: %[[LHS_BIAS_C:.*]] = arith.constant 4095 : i32
+// CHECK: %[[LHS_MASK_C:.*]] = arith.constant -8192 : i32
+// CHECK: %[[LHS_QNAN:.*]] = arith.constant 2143289344 : i32
+// CHECK: %[[LHS_SHR:.*]] = arith.shrui %[[LHS_BITS]], %[[LHS_C13]] : i32
+// CHECK: %[[LHS_LSB:.*]] = arith.andi %[[LHS_SHR]], %[[LHS_C1]] : i32
+// CHECK: %[[LHS_BIAS:.*]] = arith.addi %[[LHS_LSB]], %[[LHS_BIAS_C]] : i32
+// CHECK: %[[LHS_BIASED:.*]] = arith.addi %[[LHS_BITS]], %[[LHS_BIAS]] : i32
+// CHECK: %[[LHS_MASKED:.*]] = arith.andi %[[LHS_BIASED]], %[[LHS_MASK_C]] : i32
+// CHECK: %[[LHS_SEL:.*]] = arith.select %[[LHS_NAN]], %[[LHS_QNAN]], %[[LHS_MASKED]] : i32
+// CHECK: %[[LHS_ROUNDED:.*]] = arith.bitcast %[[LHS_SEL]] : i32 to f32
+// CHECK: %[[RHS_NAN:.*]] = arith.cmpf une, %[[RHS]], %[[RHS]] : f32
+// CHECK: %[[RHS_BITS:.*]] = arith.bitcast %[[RHS]] : f32 to i32
+// CHECK: %[[RHS_C13:.*]] = arith.constant 13 : i32
+// CHECK: %[[RHS_C1:.*]] = arith.constant 1 : i32
+// CHECK: %[[RHS_BIAS_C:.*]] = arith.constant 4095 : i32
+// CHECK: %[[RHS_MASK_C:.*]] = arith.constant -8192 : i32
+// CHECK: %[[RHS_QNAN:.*]] = arith.constant 2143289344 : i32
+// CHECK: %[[RHS_SHR:.*]] = arith.shrui %[[RHS_BITS]], %[[RHS_C13]] : i32
+// CHECK: %[[RHS_LSB:.*]] = arith.andi %[[RHS_SHR]], %[[RHS_C1]] : i32
+// CHECK: %[[RHS_BIAS:.*]] = arith.addi %[[RHS_LSB]], %[[RHS_BIAS_C]] : i32
+// CHECK: %[[RHS_BIASED:.*]] = arith.addi %[[RHS_BITS]], %[[RHS_BIAS]] : i32
+// CHECK: %[[RHS_MASKED:.*]] = arith.andi %[[RHS_BIASED]], %[[RHS_MASK_C]] : i32
+// CHECK: %[[RHS_SEL:.*]] = arith.select %[[RHS_NAN]], %[[RHS_QNAN]], %[[RHS_MASKED]] : i32
+// CHECK: %[[RHS_ROUNDED:.*]] = arith.bitcast %[[RHS_SEL]] : i32 to f32
+// CHECK: %[[PROD:.*]] = arith.mulf %[[LHS_ROUNDED]], %[[RHS_ROUNDED]] : f32
+// CHECK: %[[SUM:.*]] = arith.addf %[[ACC]], %[[PROD]] : f32
+// CHECK: linalg.yield %[[SUM]] : f32
+// CHECK: return %[[RES]] : tensor<2x3xf32>
+nv_tensor_ir.graph @contraction_tf32(%a: tensor<2x4xf32>, %b: tensor<4x3xf32>) -> tensor<2x3xf32> {
+  %r = contraction(%a, %b) maps (m, n, k) -> (m, k), (k, n), (m, n) <input_precision = tf32> : (tensor<2x4xf32>, tensor<4x3xf32>) -> tensor<2x3xf32>
+  results %r : tensor<2x3xf32>
+}

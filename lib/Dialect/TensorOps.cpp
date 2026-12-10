@@ -1353,6 +1353,28 @@ Type mlir::nv_tensor_ir::getEvaluationElementType(Operation *op) {
              : builder.getF32Type();
 }
 
+ArrayRef<StringLiteral> mlir::nv_tensor_ir::getExpandedCompositeOpNames() {
+  static constexpr StringLiteral kCompositeOps[] = {
+      EluFwdOp::getOperationName(),
+      EluBwdOp::getOperationName(),
+      ExpM1Op::getOperationName(),
+      GeluFwdOp::getOperationName(),
+      GeluBwdOp::getOperationName(),
+      GeluApproxTanhFwdOp::getOperationName(),
+      GeluApproxTanhBwdOp::getOperationName(),
+      Log1POp::getOperationName(),
+      ReluBwdOp::getOperationName(),
+      SigmoidFwdOp::getOperationName(),
+      SigmoidBwdOp::getOperationName(),
+      SoftplusFwdOp::getOperationName(),
+      SoftplusBwdOp::getOperationName(),
+      SwishFwdOp::getOperationName(),
+      SwishBwdOp::getOperationName(),
+      TanhBwdOp::getOperationName(),
+  };
+  return kCompositeOps;
+}
+
 LogicalResult ReduceOp::verify() {
   auto inputType = getInput().getType();
   Type inputElementType = inputType.getElementType();
@@ -2558,6 +2580,11 @@ LogicalResult GatherOp::verify() {
                            << " in source dimension #" << dim
                            << " not to exceed the source extent " << extent;
     }
+  }
+  if (getMode() == GatherMode::ZeroFill &&
+      isa<Float8E8M0FNUType>(srcType.getElementType())) {
+    return emitOpError("mode zero_fill is not supported for element type "
+                       "f8E8M0FNU, which cannot represent zero");
   }
   return success();
 }

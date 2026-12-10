@@ -237,25 +237,7 @@ Value ScalarBuilder::abs(Value input) {
   return unary<math::AbsIOp>(input);
 }
 
-Value ScalarBuilder::ceil(Value input) { return unary<math::CeilOp>(input); }
-Value ScalarBuilder::cos(Value input) { return unary<math::CosOp>(input); }
-Value ScalarBuilder::cosh(Value input) { return unary<math::CoshOp>(input); }
-Value ScalarBuilder::exp(Value input) { return unary<math::ExpOp>(input); }
 Value ScalarBuilder::floor(Value input) { return unary<math::FloorOp>(input); }
-Value ScalarBuilder::log(Value input) { return unary<math::LogOp>(input); }
-Value ScalarBuilder::log2(Value input) { return unary<math::Log2Op>(input); }
-Value ScalarBuilder::neg(Value input) { return unary<arith::NegFOp>(input); }
-Value ScalarBuilder::rsqrt(Value input) { return unary<math::RsqrtOp>(input); }
-Value ScalarBuilder::sin(Value input) { return unary<math::SinOp>(input); }
-Value ScalarBuilder::sinh(Value input) { return unary<math::SinhOp>(input); }
-Value ScalarBuilder::sqrt(Value input) { return unary<math::SqrtOp>(input); }
-Value ScalarBuilder::tan(Value input) { return unary<math::TanOp>(input); }
-Value ScalarBuilder::erf(Value input) { return unary<math::ErfOp>(input); }
-Value ScalarBuilder::tanh(Value input) { return unary<math::TanhOp>(input); }
-
-Value ScalarBuilder::atan2(Value lhs, Value rhs) {
-  return binary<math::Atan2Op>(lhs, rhs);
-}
 
 Value ScalarBuilder::spow(Value lhs, Value rhs) {
   if (isa<FloatType>(lhs.getType())) {
@@ -278,10 +260,6 @@ Value ScalarBuilder::upow(Value lhs, Value rhs) {
   Value wideRhs = ucast(rhs, wideType);
   Value result = binary<math::IPowIOp>(wideLhs, wideRhs);
   return ucast(result, resultType);
-}
-
-Value ScalarBuilder::_or(Value lhs, Value rhs) {
-  return binary<arith::OrIOp>(lhs, rhs);
 }
 
 Value ScalarBuilder::_xor(Value lhs, Value rhs) {

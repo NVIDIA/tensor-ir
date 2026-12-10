@@ -166,3 +166,49 @@ nv_tensor_ir.graph @from_index_signed_and_unsigned(
 //       CHECK:   %[[U64:.+]] = arith.index_castui %[[N]] : index to i64
 //       CHECK:   %[[T1:.+]] = tensor.from_elements %[[U64]] : tensor<1x1xi64>
 //       CHECK:   return %[[T0]], %[[T1]] : tensor<i32>, tensor<1x1xi64>
+
+// -----
+
+nv_tensor_ir.graph @shape_cast_ops(
+    %static: tensor<2x4xf32>, %dynamic: tensor<?x?xui32>,
+    %same: tensor<4xsi32>) -> (tensor<?x4xf32>, tensor<2x4xui32>, tensor<4xsi32>) {
+  %relaxed = shape_cast %static : tensor<2x4xf32> -> tensor<?x4xf32>
+  %refined = shape_cast %dynamic : tensor<?x?xui32> -> tensor<2x4xui32>
+  %noop = shape_cast %same : tensor<4xsi32> -> tensor<4xsi32>
+  results %relaxed, %refined, %noop : tensor<?x4xf32>, tensor<2x4xui32>, tensor<4xsi32>
+}
+
+// CHECK-LABEL: func.func @shape_cast_ops(
+//  CHECK-SAME:    %[[S:.+]]: tensor<2x4xf32>, %[[D:.+]]: tensor<?x?xi32>, %[[SAME:.+]]: tensor<4xi32>
+//       CHECK:   %[[R0:.+]] = tensor.cast %[[S]] : tensor<2x4xf32> to tensor<?x4xf32>
+//       CHECK:   %[[R1:.+]] = tensor.cast %[[D]] : tensor<?x?xi32> to tensor<2x4xi32>
+//       CHECK:   return %[[R0]], %[[R1]], %[[SAME]] : tensor<?x4xf32>, tensor<2x4xi32>, tensor<4xi32>
+
+// -----
+
+// assume_shape is erased during conversion.
+nv_tensor_ir.graph @assume_shape_erased(
+    %a: tensor<?xf32>, %b: tensor<?x4xf32>, %scalar: f32) -> tensor<?xf32> {
+  %rows = dim %b dimension = 0 : tensor<?x4xf32>
+  %four = arith.constant 4 : index
+  %elements = arith.muli %rows, %four : index
+  assume_shape %a, [%elements] : tensor<?xf32>
+  %splat = splat %scalar dynamic_dims(%elements) : tensor<?xf32>
+  %sum = add %a, %splat : tensor<?xf32>
+  results %sum : tensor<?xf32>
+}
+
+// CHECK-LABEL: func.func @assume_shape_erased(
+//  CHECK-SAME:    %[[A:.+]]: tensor<?xf32>, %[[B:.+]]: tensor<?x4xf32>, %[[SCALAR:.+]]: f32
+//       CHECK:   %[[C0:.+]] = arith.constant 0 : index
+//       CHECK:   %[[DIM:.+]] = tensor.dim %[[B]], %[[C0]] : tensor<?x4xf32>
+//       CHECK:   %[[C4:.+]] = arith.constant 4 : index
+//       CHECK:   %[[SIZE:.+]] = arith.muli %[[DIM]], %[[C4]] : index
+//       CHECK:   %[[EMPTY:.+]] = tensor.empty(%[[SIZE]]) : tensor<?xf32>
+//       CHECK:   %[[FILL:.+]] = linalg.fill ins(%[[SCALAR]] : f32) outs(%[[EMPTY]] : tensor<?xf32>)
+//       CHECK:   %[[SUM:.+]] = linalg.generic
+//  CHECK-SAME:       ins(%[[A]], %[[FILL]] : tensor<?xf32>, tensor<?xf32>)
+//       CHECK:   ^bb0(%[[A_ELEM:.+]]: f32, %[[FILL_ELEM:.+]]: f32, %{{.+}}: f32):
+//       CHECK:     %[[ADD:.+]] = arith.addf %[[A_ELEM]], %[[FILL_ELEM]] : f32
+//       CHECK:     linalg.yield %[[ADD]] : f32
+//       CHECK:   return %[[SUM]] : tensor<?xf32>

@@ -159,3 +159,11 @@ func.func @gather_dynamic_window_of_indexed_dim(%src: tensor<?x4xf32>, %idx: ten
   %out = nv_tensor_ir.gather %src[%idx] dims = [0] : tensor<?x4xf32>, tensor<2x1xsi32> -> tensor<2x?x4xf32>
   return %out : tensor<2x?x4xf32>
 }
+
+// -----
+
+func.func @gather_zero_fill_f8e8m0fnu(%src: tensor<8x4xf8E8M0FNU>, %idx: tensor<2x1xsi32>) -> tensor<2x1x4xf8E8M0FNU> {
+  // expected-error@below {{mode zero_fill is not supported for element type f8E8M0FNU, which cannot represent zero}}
+  %out = nv_tensor_ir.gather %src[%idx] dims = [0] mode = zero_fill : tensor<8x4xf8E8M0FNU>, tensor<2x1xsi32> -> tensor<2x1x4xf8E8M0FNU>
+  return %out : tensor<2x1x4xf8E8M0FNU>
+}
