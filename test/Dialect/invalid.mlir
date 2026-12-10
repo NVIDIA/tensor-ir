@@ -1175,6 +1175,23 @@ module {
 
 // -----
 
+module {
+  func.func @unsupported_scalar_fp4_arg(%input: f4E2M1FN) {
+    %one = arith.constant 1 : index
+    %zero = arith.constant 0 : i32
+    // expected-error @below {{unsupported device argument type 'f4E2M1FN'}}
+    nv_tensor_ir.launch @device::@kernel blocks in (%one, %one, %one)
+      threads in (%one, %one, %one) shared %zero args(%input : f4E2M1FN)
+    return
+  }
+  cuda_tile.module @device {
+    entry @kernel() { return }
+      {nv_tensor_ir.kernel_metadata = #nv_tensor_ir.kernel_metadata<kernel_name = "kernel", signature = (f4E2M1FN) -> (), uses_pdl = false>}
+  }
+}
+
+// -----
+
 // expected-error @below {{expects host_entrypoints to contain entrypoint metadata records}}
 module attributes {nv_tensor_ir.host_entrypoints = ["entry"]} {}
 

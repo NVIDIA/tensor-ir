@@ -1254,6 +1254,27 @@ module {
 
 // -----
 
+// CHECK-LABEL: func.func @dispatch_fp4(
+// CHECK: nv_tensor_ir.launch @device_fp4::@kernel
+// CHECK: args(%{{.*}} : memref<16xf4E2M1FN>)
+module {
+  func.func @dispatch_fp4(%input: memref<16xf4E2M1FN>) {
+    %one = arith.constant 1 : index
+    %zero = arith.constant 0 : i32
+    nv_tensor_ir.launch @device_fp4::@kernel blocks in (%one, %one, %one)
+      threads in (%one, %one, %one) shared %zero
+      args(%input : memref<16xf4E2M1FN>)
+    return
+  }
+  cuda_tile.module @device_fp4 {
+    entry @kernel(%ptr: tile<ptr<f4E2M1FN>>) {
+      return
+    } {nv_tensor_ir.kernel_metadata = #nv_tensor_ir.kernel_metadata<kernel_name = "kernel", signature = (memref<16xf4E2M1FN>) -> (), uses_pdl = false>}
+  }
+}
+
+// -----
+
 // Normalized computations receive every outer value as an explicit input.
 // CHECK-LABEL: nv_tensor_ir.graph @compute
 // CHECK-SAME:  (%[[A:.+]]: tensor<4x16xf32>, %[[V:.+]]: f32)

@@ -44,14 +44,18 @@ LogicalResult
 mlir::nv_tensor_ir::appendKernelABIType(Type type,
                                         SmallVectorImpl<Type> &parameters) {
   MLIRContext *context = type.getContext();
-  auto scalar = [&](Type element) {
+  auto normalizeElement = [&](Type element) -> Type {
     if (auto integer = dyn_cast<IntegerType>(element)) {
-      element = IntegerType::get(context, integer.getWidth());
+      return IntegerType::get(context, integer.getWidth());
     }
     if (element.isIndex()) {
-      element = IntegerType::get(context, 32);
+      return IntegerType::get(context, 32);
     }
-    return cuda_tile::TileType::get(ArrayRef<int64_t>{}, element);
+    return element;
+  };
+  auto scalar = [&](Type element) {
+    return cuda_tile::TileType::get(ArrayRef<int64_t>{},
+                                    normalizeElement(element));
   };
   if (auto memref = dyn_cast<MemRefType>(type)) {
     SmallVector<int64_t> strides;
@@ -62,7 +66,7 @@ mlir::nv_tensor_ir::appendKernelABIType(Type type,
          (offset < INT32_MIN || offset > INT32_MAX))) {
       return failure();
     }
-    Type element = scalar(memref.getElementType()).getElementType();
+    Type element = normalizeElement(memref.getElementType());
     parameters.push_back(scalar(cuda_tile::PointerType::get(element)));
     unsigned count = ShapedType::isDynamic(offset) + memref.getNumDynamicDims();
     if (!memref.getLayout().isIdentity()) {
@@ -71,7 +75,8 @@ mlir::nv_tensor_ir::appendKernelABIType(Type type,
     parameters.append(count, scalar(IntegerType::get(context, 32)));
     return success();
   }
-  if (!type.isIndex() && !type.isIntOrFloat()) {
+  if ((!type.isIndex() && !type.isIntOrFloat()) ||
+      isa<Float4E2M1FNType>(type)) {
     return failure();
   }
   parameters.push_back(scalar(type));
