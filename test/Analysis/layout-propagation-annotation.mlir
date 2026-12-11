@@ -832,3 +832,100 @@ nv_tensor_ir.graph @slice_matmul_m_after_unit_batch(%a: tensor<2x32x64xbf16>, %b
     %out = slice %s1 starts = [0, 0, 0] limits = [1, 32, 16] strides = [1, 2, 1] : tensor<1x32x16xf32> -> tensor<1x16x16xf32>
     results %out : tensor<1x16x16xf32>
 }
+
+// -----
+
+// The compact source is [0,1,2,3,4,5]. Broadcast columns alias the same
+// element; slicing transposed rows 1,3,5 and columns 1,3 reads
+// [[1,1],[3,3],[5,5]], so the final source offset is 1 with strides (2,0).
+// CHECK-LABEL: layout propagation for @view_chain
+// CHECK: tensor.expand_shape: tensor_source<arg0, 0, "(1,6):(0,1)">
+// CHECK-NEXT: nv_tensor_ir.broadcast: tensor_source<arg0, 0, "(4,6):(0,1)">
+// CHECK-NEXT: nv_tensor_ir.transpose: tensor_source<arg0, 0, "(6,4):(1,0)">
+// CHECK-NEXT: nv_tensor_ir.slice: tensor_source<arg0, 1, "(3,2):(2,0)">
+nv_tensor_ir.graph @view_chain(%input: tensor<2x3xf32>) -> tensor<3x2xf32> {
+  %reshaped = reshape %input : tensor<2x3xf32> -> tensor<1x6xf32>
+  %broadcast = broadcast %reshaped : tensor<1x6xf32> -> tensor<4x6xf32>
+  %transposed = transpose %broadcast permutation = [1, 0] : tensor<4x6xf32> -> tensor<6x4xf32>
+  %sliced = slice %transposed starts = [1, 1] limits = [6, 4] strides = [2, 2] : tensor<6x4xf32> -> tensor<3x2xf32>
+  results %sliced : tensor<3x2xf32>
+}
+
+// -----
+
+// The window of a compact 4x5 source reads [[6,7,8],[11,12,13]]. Transposing
+// and flattening reads [6,11,7,12,8,13]; the odd positions read [11,12,13].
+// One-element slices check those coordinates after both slice offsets have
+// accumulated, without checking how the intermediate reshape groups its axes.
+// CHECK-LABEL: layout propagation for @slice_transpose_reshape_coordinates
+// CHECK: nv_tensor_ir.slice: tensor_source<arg0, 6, "(2,3):(5,1)">
+// CHECK-NEXT: nv_tensor_ir.transpose: tensor_source<arg0, 6, "(3,2):(1,5)">
+// CHECK: nv_tensor_ir.slice: tensor_source<arg0, 11, "(3):(1)">
+// CHECK-NEXT: nv_tensor_ir.slice: tensor_source<arg0, 11, "(1):(0)">
+// CHECK-NEXT: nv_tensor_ir.slice: tensor_source<arg0, 12, "(1):(0)">
+// CHECK-NEXT: nv_tensor_ir.slice: tensor_source<arg0, 13, "(1):(0)">
+nv_tensor_ir.graph @slice_transpose_reshape_coordinates(%input: tensor<4x5xf32>) -> (tensor<1xf32>, tensor<1xf32>, tensor<1xf32>) {
+  %window = slice %input starts = [1, 1] limits = [3, 4] strides = [1, 1] : tensor<4x5xf32> -> tensor<2x3xf32>
+  %transposed = transpose %window permutation = [1, 0] : tensor<2x3xf32> -> tensor<3x2xf32>
+  %flattened = reshape %transposed : tensor<3x2xf32> -> tensor<6xf32>
+  %odd = slice %flattened starts = [1] limits = [6] strides = [2] : tensor<6xf32> -> tensor<3xf32>
+  %first = slice %odd starts = [0] limits = [1] strides = [1] : tensor<3xf32> -> tensor<1xf32>
+  %middle = slice %odd starts = [1] limits = [2] strides = [1] : tensor<3xf32> -> tensor<1xf32>
+  %last = slice %odd starts = [2] limits = [3] strides = [1] : tensor<3xf32> -> tensor<1xf32>
+  results %first, %middle, %last : tensor<1xf32>, tensor<1xf32>, tensor<1xf32>
+}
+
+// -----
+
+// With n = dim(%shape, 0), (n+1)^2 - n^2 = 2*n+1. Reshaping
+// 3*(2*n+1) elements to [3, 2*n+1] requires exact polynomial division.
+// After transposing, coordinate [0, 2] still reads source element
+// 2*(2*n+1) = 4*n+2. s1 denotes the second input's dynamic extent.
+// CHECK-LABEL: layout propagation for @polynomial_reshape_coordinates
+// CHECK: tensor.expand_shape: tensor_source<arg0, 0, "(3,?):(?,1)">
+// CHECK-NEXT: nv_tensor_ir.transpose: tensor_source<arg0, 0, "(?,3):(1,?)">
+// CHECK-NEXT: nv_tensor_ir.slice: tensor_source<arg0, {{4\*s1 \+ 2|2 \+ 4\*s1}}, "(1,1):(0,0)">
+nv_tensor_ir.graph @polynomial_reshape_coordinates(%a: tensor<?xf32>, %shape: tensor<?xf32>) -> tensor<1x1xf32> {
+  %n = dim %shape dimension = 0 : tensor<?xf32>
+  %one = arith.constant 1 : index
+  %three = arith.constant 3 : index
+  %next = arith.addi %n, %one : index
+  %next_square = arith.muli %next, %next : index
+  %square = arith.muli %n, %n : index
+  %factor = arith.subi %next_square, %square : index
+  %volume = arith.muli %three, %factor : index
+  assume_shape %a, [%volume] : tensor<?xf32>
+  %matrix = reshape %a dynamic_dims(%factor) : tensor<?xf32> -> tensor<3x?xf32>
+  %transposed = transpose %matrix permutation = [1, 0] : tensor<3x?xf32> -> tensor<?x3xf32>
+  %probe = slice %transposed starts = [0, 2] limits = [1, 3] strides = [1, 1] : tensor<?x3xf32> -> tensor<1x1xf32>
+  results %probe : tensor<1x1xf32>
+}
+
+// -----
+
+// A rank-zero view has the same sole coordinate as a unit tensor. Dropping
+// and restoring that axis, then broadcasting it, must retain source offset 2.
+// CHECK-LABEL: layout propagation for @scalar_view_offset_round_trip
+// CHECK: nv_tensor_ir.slice: tensor_source<arg0, 2, "(1):(0)">
+// CHECK-NEXT: tensor.collapse_shape: tensor_source<arg0, 2, "():()">
+// CHECK-NEXT: tensor.expand_shape: tensor_source<arg0, 2, "(1):(0)">
+// CHECK-NEXT: nv_tensor_ir.broadcast: tensor_source<arg0, 2, "(3):(0)">
+nv_tensor_ir.graph @scalar_view_offset_round_trip(%input: tensor<8xf32>) -> tensor<3xf32> {
+  %selected = slice %input starts = [2] limits = [3] strides = [1] : tensor<8xf32> -> tensor<1xf32>
+  %scalar = reshape %selected : tensor<1xf32> -> tensor<f32>
+  %unit = reshape %scalar : tensor<f32> -> tensor<1xf32>
+  %broadcast = broadcast %unit : tensor<1xf32> -> tensor<3xf32>
+  results %broadcast : tensor<3xf32>
+}
+
+// -----
+
+// The last element's offset is 65536*65537 + 65536 = 4295098368.
+// Keep this displacement exact beyond 32 bits; this is an analysis-only test
+// and does not allocate or read the large source tensor.
+// CHECK-LABEL: layout propagation for @slice_large_source_offset
+// CHECK: nv_tensor_ir.slice: tensor_source<arg0, 4295098368, "(1,1):(0,0)">
+nv_tensor_ir.graph @slice_large_source_offset(%input: tensor<65537x65537xf32>) -> tensor<1x1xf32> {
+  %selected = slice %input starts = [65536, 65536] limits = [65537, 65537] strides = [1, 1] : tensor<65537x65537xf32> -> tensor<1x1xf32>
+  results %selected : tensor<1x1xf32>
+}
