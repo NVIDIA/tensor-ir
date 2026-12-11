@@ -25,9 +25,9 @@ SOURCE = (
 def compile_artifact():
     def compile(**kwargs):
         kwargs.setdefault("tileiras_path", shutil.which("tileiras"))
+        kwargs.setdefault("remarks", "all")
         opts = rt._make_compile_options(
             tile_sizes=[8],
-            remarks="all",
             arch_portability=rt.ArchPortability.arch_conditional,
             **kwargs,
         )
@@ -87,6 +87,20 @@ def test_tool_lookup_order(compile_artifact, tmp_path, monkeypatch, selected, ca
     assert f"selected {selected}" in capfd.readouterr().err
 
 
+@pytest.mark.parametrize("with_toolkit", [False, True])
+def test_missing_tool_in_toolkit_and_path(
+    compile_artifact, tmp_path, monkeypatch, capfd, with_toolkit
+):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("CUDA_ROOT", raising=False)
+    toolkit = str(tmp_path / "absent-toolkit") if with_toolkit else ""
+    with pytest.raises(RuntimeError, match="CUDA Tile compilation pipeline failed"):
+        compile_artifact(tileiras_path="", cuda_toolkit_path=toolkit)
+    assert (
+        "tileiras was not found in the CUDA toolkit or PATH" in capfd.readouterr().err
+    )
+
+
 @pytest.mark.parametrize(
     "option,path,match",
     [
@@ -119,6 +133,102 @@ def test_disabled_remarks_skip_assembly(compile_artifact, tmp_path, capfd):
     with pytest.raises(RuntimeError, match="CUDA Tile compilation pipeline failed"):
         compile_artifact(artifact_kind=rt.CudaTileArtifactKind.Cubin, **options)
     assert "configured --tileiras-path is unavailable" in capfd.readouterr().err
+
+
+def test_explicit_tileiras_without_remarks(compile_artifact, tmp_path, capfd):
+    script = tmp_path / "tileiras"
+    default_version = str(rt.BytecodeVersion.default())
+
+    def write_fake(body: str) -> None:
+        script.write_text(f"#!/bin/sh\nset -eu\n{body}\n")
+        script.chmod(0o755)
+
+    write_fake(
+        'if [ "$1" = "--list-versions" ]; then exit 99; fi\n'
+        'for arg in "$@"; do case "$arg" in --output-file=*) out=${arg#--output-file=} ;; esac; done\n'
+        'printf "fake-cubin" > "$out"'
+    )
+    artifact = compile_artifact(
+        remarks="none",
+        artifact_kind=rt.CudaTileArtifactKind.Cubin,
+        tileiras_path=str(script),
+    )
+    assert artifact.get_bytecode() == b"fake-cubin"
+    assert artifact.get_remarks() == ""
+    capfd.readouterr()
+
+    for body, expected, forbidden in [
+        (
+            'if [ "$1" = "--list-versions" ]; then printf "versions:\\n1.x\\n0.0\\n"; exit 0; fi\n'
+            "exit 3",
+            f"tileiras does not support TileIR {default_version}",
+            None,
+        ),
+        (
+            'if [ "$1" = "--list-versions" ]; then exit 7; fi\n'
+            'echo "compile error detail" >&2\n'
+            "exit 4",
+            "tileiras compilation failed with exit code 4; stderr: compile error detail",
+            None,
+        ),
+        (
+            f'if [ "$1" = "--list-versions" ]; then echo "{default_version}"; exit 0; fi\n'
+            "exit 9",
+            "tileiras compilation failed with exit code 9",
+            "stderr:",
+        ),
+        (
+            'for arg in "$@"; do case "$arg" in --output-file=*) : > "${arg#--output-file=}" ;; esac; done',
+            "tileiras produced no cubin",
+            None,
+        ),
+    ]:
+        write_fake(body)
+        with pytest.raises(RuntimeError, match="CUDA Tile compilation pipeline failed"):
+            compile_artifact(
+                remarks="none",
+                artifact_kind=rt.CudaTileArtifactKind.Cubin,
+                tileiras_path=str(script),
+            )
+        err = capfd.readouterr().err
+        assert expected in err
+        if forbidden is not None:
+            assert forbidden not in err
+
+
+def test_remarks_compilation_failure_preserves_diagnostics(
+    compile_artifact, tmp_path, capfd
+):
+    script = tmp_path / "tileiras"
+    default_version = str(rt.BytecodeVersion.default())
+    script.write_text(
+        "#!/bin/sh\nset -eu\n"
+        f'if [ "$1" = "--list-versions" ]; then echo "{default_version}"; exit 0; fi\n'
+        'for arg in "$@"; do case "$arg" in --remarks-output-file=*) rmk=${arg#--remarks-output-file=} ;; esac; done\n'
+        'printf "%s\\n" "--- !Missed {}" > "$rmk"\n'
+        'printf "compile failure diagnostic\\n" >&2\n'
+        "exit 5\n"
+    )
+    script.chmod(0o755)
+
+    remarks_file = tmp_path / "remarks.yaml"
+    with pytest.raises(RuntimeError, match="CUDA Tile compilation pipeline failed"):
+        compile_artifact(
+            tileiras_path=str(script), remarks_output_file=str(remarks_file)
+        )
+    err = capfd.readouterr().err
+    assert "tileiras compilation failed with exit code 5" in err
+    assert err.count("compile failure diagnostic") == 1
+    assert remarks_file.read_text() == "--- !Missed {}\n"
+
+    with pytest.raises(RuntimeError, match="CUDA Tile compilation pipeline failed"):
+        compile_artifact(
+            tileiras_path=str(script),
+            remarks_output_file=str(tmp_path / "missing-dir" / "remarks.yaml"),
+        )
+    err = capfd.readouterr().err
+    assert "tileiras compilation failed with exit code 5" in err
+    assert "; cannot open remark output" in err
 
 
 @pytest.mark.parametrize("enabled", [False, True])
